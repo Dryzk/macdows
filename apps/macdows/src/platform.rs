@@ -42,17 +42,6 @@ mod imp {
     pub fn screen() -> bool {
         unsafe { md_screen() != 0 }
     }
-    pub fn reveal_bundle() {
-        if let Ok(path) = std::env::current_exe()
-            && let Some(bundle) = path.ancestors().nth(3)
-            && bundle.extension().is_some_and(|e| e == "app")
-        {
-            let _ = std::process::Command::new("/usr/bin/open")
-                .arg("-R")
-                .arg(bundle)
-                .status();
-        }
-    }
     pub fn settings(video: bool) {
         unsafe {
             if video {

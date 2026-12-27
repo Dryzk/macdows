@@ -270,12 +270,6 @@ impl App {
                 mark(ui, 27., 18.);
                 label(ui, 70., 34., "Macdows", 23., INK);
                 label(ui, 188., 35., env!("CARGO_PKG_VERSION"), 13., GRAY);
-                #[cfg(target_os = "macos")]
-                if (!self.access || !self.screen)
-                    && button(ui, rect(w - 274., 18., 127., 32.), "定位本应用", INK)
-                {
-                    os::reveal_bundle();
-                }
                 chip(
                     ui,
                     rect(w - 125., 19., 98., 30.),
@@ -431,7 +425,11 @@ impl App {
                     ui,
                     x,
                     430.,
-                    "允许辅助功能后可接收键鼠操作。仅在发送窗口时需要录屏权限。",
+                    match (self.access, self.screen) {
+                        (false, false) => "双向使用键鼠需要辅助功能。从 Mac 拖出窗口需要屏幕录制。",
+                        (false, true) => "允许辅助功能后，就能在两台电脑间共用键鼠。",
+                        _ => "键鼠已就绪。从 Mac 拖出窗口还需要允许屏幕录制。",
+                    },
                     14.,
                     GRAY,
                 );
@@ -460,7 +458,7 @@ impl App {
                     ui,
                     x,
                     500.,
-                    "旧开关已开启时，可点「定位本应用」，在系统设置中重新添加后重启。",
+                    "在系统设置中开启 Macdows，按提示退出并重新打开。",
                     13.,
                     GRAY,
                 );
