@@ -72,15 +72,27 @@ static BOOL bindWindow(CGEventRef event,MdSource source,MdRect frame,MdPoint poi
     setLocal(event,point.x,point.y);
     return CGEventGetIntegerValueField(event,windowID)==source.window;
 }
-static CGEventRef mouseEvent(MdPoint p,int kind,int a,int b,int held,Click *c){
-    if(kind==MD_SCROLL){
-        CGEventRef ev=CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitPixel,2,a/3,b/3);
-        if(ev){
-            CGEventSetIntegerValueField(ev,kCGEventSourceUserData,MD_OWN_POINTER);
-            CGEventSetLocation(ev,CGPointMake(p.x,p.y));
-        }
-        return ev;
+static CGEventRef wheelEvent(MdPoint p,int y,int x,BOOL physical){
+    CGEventRef ev=CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitPixel,2,y/3,x/3);
+    if(ev){
+        if(physical)CGEventSetIntegerValueField(ev,kCGEventSourceUserData,MD_OWN_POINTER);
+        CGEventSetLocation(ev,CGPointMake(p.x,p.y));
+        CGEventSetFlags(ev,0);
     }
+    return ev;
+}
+static int windowWheel(MdSource s,MdRect frame,MdPoint at,int y,int x){
+    // A private PID-directed wheel never goes through the HID path.
+    // Set the window-local fields last and do not reposition the pointer.
+    CGEventRef wheel=wheelEvent((MdPoint){frame.x+at.x,frame.y+at.y},y,x,NO);
+    if(!wheel)return 0;
+    BOOL routed=bindWindow(wheel,s,frame,at);
+    if(routed)CGEventPostToPid(s.pid,wheel);
+    CFRelease(wheel);
+    return routed;
+}
+static CGEventRef mouseEvent(MdPoint p,int kind,int a,int b,int held,Click *c){
+    if(kind==MD_SCROLL)return wheelEvent(p,a,b,YES);
     int button=kind==MD_BUTTON?a:((held&MD_LEFT)?0:(held&MD_RIGHT)?1:(held&MD_MIDDLE)?2:0);
     if(button<0||button>2)return NULL;
     CGEventType downs[]={kCGEventLeftMouseDown,kCGEventRightMouseDown,kCGEventOtherMouseDown};
@@ -501,10 +513,15 @@ int md_over_source(MdSource s,MdPoint p){
     @autoreleasepool{return topOnAuxiliary(s,p);}
 }
 static void putBackPointer(void){
-    if(contact.source.pid && md_on_auxiliary(md_pointer()) &&
-       CGRectContainsPoint(CGDisplayBounds(CGMainDisplayID()),CGPointMake(contact.home.x,contact.home.y))){
-        md_place_cursor(contact.home);
-        CGAssociateMouseAndMouseCursorPosition(true);
+    if(contact.source.pid && md_on_auxiliary(md_pointer())){
+        BOOL primary=CGRectContainsPoint(CGDisplayBounds(CGMainDisplayID()),CGPointMake(contact.home.x,contact.home.y));
+        if(md_pointer_stream()){
+            // Finish the hover with a marked event. An unmarked warp during
+            // a swipe can be reflected back as a physical return gesture.
+            if(primary || md_on_auxiliary(contact.home))md_mouse(contact.home,MD_MOVE,0,0,0);
+        }else if(primary){
+            md_return_cursor(contact.home);
+        }
     }
     contact=(MDContact){0};
 }
@@ -585,17 +602,21 @@ static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,B
         return -1;
     }
     if(kind==MD_SCROLL){
-        // Quartz can route a global wheel event to the previous hover
-        // target after a cursor warp. The original window may not be key.
-        // Address the wheel in window coordinates, without borrowing the
-        // desktop cursor, taking focus or sending a second scroll.
-        CGEventRef wheel=mouseEvent(p,kind,a,b,held,&auxiliaryClicks);
-        if(!wheel)return 0;
-        CGEventSetFlags(wheel,0);
-        BOOL routed=bindWindow(wheel,s,r,pos);
-        if(routed)CGEventPostToPid(s.pid,wheel);
-        CFRelease(wheel);
-        return routed;
+        // Only use a session wheel when a prior real hover is still at
+        // this exact point. Never warp across screens for a wheel event.
+        if(matchContact(s) && contact.hoverUntil>CFAbsoluteTimeGetCurrent() &&
+           !contact.buttons && p.x==contact.at.x && p.y==contact.at.y){
+            MdPoint cursor=md_pointer();
+            if(cursor.x==p.x && cursor.y==p.y){
+                CGEventRef wheel=wheelEvent(p,a,b,YES);
+                if(!wheel)return 0;
+                CGEventPost(kCGSessionEventTap,wheel);
+                CFRelease(wheel);
+                contact.hoverUntil=CFAbsoluteTimeGetCurrent()+.74;
+                return 1;
+            }
+        }
+        return windowWheel(s,r,pos,a,b);
     }
     if(!ongoing&&kind==MD_BUTTON){
         frontSource(s);
@@ -604,7 +625,10 @@ static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,B
     if(!ongoing){
         MdPoint here=md_pointer();
         if(!matchContact(s)||!md_on_auxiliary(here)){
-            if(!CGRectContainsPoint(CGDisplayBounds(CGMainDisplayID()),CGPointMake(here.x,here.y)))return -1;
+            // A trackpad can already be a few points into our display when
+            // the driver starts. Only the active stream owns that position.
+            if(!CGRectContainsPoint(CGDisplayBounds(CGMainDisplayID()),CGPointMake(here.x,here.y)) &&
+               !(md_pointer_stream()&&md_on_auxiliary(here)))return -1;
             contact=(MDContact){.source=s,.home=here,.at=p};
         }
     }
@@ -619,10 +643,19 @@ static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,B
     // Some third-party frameworks query the actual cursor when dispatching
     // a press. A one-time move puts it on the correct virtual surface.
     if(!ongoing&&!hoverMove){
-        md_place_cursor(p);
         MdPoint cursor=md_pointer();
-        if(abs(cursor.x-p.x)>2||abs(cursor.y-p.y)>2||!topOnAuxiliary(s,cursor)){
-            CFRelease(event);putBackPointer();return -1;
+        if(cursor.x!=p.x||cursor.y!=p.y){
+            if(md_pointer_stream()){
+                // A tagged move and the press travel through the same HID
+                // queue in order. Neither contributes to the trackpad delta.
+                md_mouse(p,MD_MOVE,0,0,0);
+            }else{
+                md_place_cursor(p);
+                cursor=md_pointer();
+                if(abs(cursor.x-p.x)>2||abs(cursor.y-p.y)>2||!topOnAuxiliary(s,cursor)){
+                    CFRelease(event);putBackPointer();return -1;
+                }
+            }
         }
     }
     CGEventPost(kCGHIDEventTap,event);
@@ -662,6 +695,7 @@ int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *u
         }
         MdRect r=windowRect(w);
         if(pos.x<0||pos.x>=r.w||pos.y<0||pos.y>=r.h)return 0;
+        if(kind==MD_SCROLL)return windowWheel(s,r,pos,a,b);
         CGPoint p=CGPointMake(r.x+pos.x,r.y+pos.y);
         if(kind==MD_BUTTON && b){
             frontSource(s);

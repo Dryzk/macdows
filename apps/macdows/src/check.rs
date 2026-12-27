@@ -27,6 +27,48 @@ fn advance(ms: u64) {
         pump();
     }
 }
+fn mouse_flags(src: Source, round: u32) -> Option<u32> {
+    let value = src
+        .title()
+        .strip_prefix("Macdows · mouse ")?
+        .parse::<u32>()
+        .ok()?;
+    (value >> 16 == round).then_some(value & 0xffff)
+}
+fn clear_wheel(src: Source, child: &mut impl Write, round: u32) -> Result<(), &'static str> {
+    child
+        .write_all(b"w")
+        .map_err(|_| "self-test child unavailable")?;
+    let start = Instant::now();
+    while mouse_flags(src, round).is_none() {
+        if start.elapsed() > Duration::from_millis(500) {
+            return Err("wheel probe could not reset the test child");
+        }
+        advance(8);
+    }
+    Ok(())
+}
+fn wheel_result(src: Source, round: u32, name: &str, posted: bool) -> u32 {
+    let start = Instant::now();
+    let mut flags = 0;
+    while start.elapsed() < Duration::from_millis(650) {
+        advance(15);
+        flags = mouse_flags(src, round).unwrap_or(flags);
+        if flags & 32 != 0 && start.elapsed() >= Duration::from_millis(75) {
+            break;
+        }
+    }
+    println!(
+        "wheel={name} posted={posted} queue={} addressed={} window={} canvas={} exact={} multiple={}",
+        flags & 256 != 0,
+        flags & 512 != 0,
+        flags & 64 != 0,
+        flags & 128 != 0,
+        flags & 32 != 0,
+        flags & 1024 != 0
+    );
+    flags
+}
 fn frame(cam: &mut Camera, ms: u64) -> Option<Vec<u8>> {
     let t = Instant::now();
     while t.elapsed() < Duration::from_millis(ms) {
@@ -94,33 +136,39 @@ fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
         (right, native::BUTTON, 0, 0, 0),
         (left, native::BUTTON, 1, 1, 2),
         (left, native::BUTTON, 1, 0, 0),
-        (left, native::SCROLL, 120, 0, 0),
     ] {
         accepted &= src.local_target(p, kind, a, b, held, "");
         advance(25);
     }
-    let deadline = Instant::now() + Duration::from_millis(900);
-    let mask = loop {
-        let flags = src
-            .title()
-            .strip_prefix("Macdows · mouse ")
-            .and_then(|n| n.parse::<u8>().ok())
-            .unwrap_or(0);
-        if flags & 63 == 63 || Instant::now() >= deadline {
-            break flags;
-        }
-        advance(30);
-    };
+    let wheel = src.local_target(left, native::SCROLL, 120, 0, 0, "");
+    accepted &= wheel;
+    let mask = wheel_result(src, 0, "after-click", wheel);
+    clear_wheel(src, child, 1)?;
+    accepted &= src.local_target(left, native::MOVE, 0, 0, 0, "");
+    advance(95);
+    let still = native::borrowed() && native::pointer() == Point::new(at.x + left.x, at.y + left.y);
+    let wheel = still && src.local_target(left, native::SCROLL, -120, 0, 0, "");
+    accepted &= wheel;
+    let live = wheel_result(src, 1, "hover", wheel);
+    src.hover_state(false);
+    advance(45);
+    if mask & 32 == 0 || live & 32 == 0 {
+        // Distinguish routing from timing. This third, independent sample
+        // is diagnostic only and can never turn a failed test into a pass.
+        clear_wheel(src, child, 2)?;
+        advance(325);
+        let idle = src.target(left, native::SCROLL, 120, 0, 0, "");
+        wheel_result(src, 2, "idle-window", idle);
+    }
     let downs = unsafe { md_click_count() } - initial;
     println!(
-        "mouse_mask={} click={} drag={} right_click={} scroll={} wheel_window={} wheel_canvas={} virtual_presses={downs}",
+        "mouse_mask={} click={} drag={} right_click={} scroll={} hover_scroll={} virtual_presses={downs}",
         mask & 63,
         mask & 5 == 5,
         mask & 2 != 0,
         mask & 24 == 24,
         mask & 32 != 0,
-        mask & 64 != 0,
-        mask & 128 != 0
+        live & 32 != 0
     );
     let p = Point::new(120, 70);
     accepted &= src.local_target(p, native::BUTTON, 0, 1, 1, "");
@@ -199,10 +247,11 @@ fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
     if !hovered || !left_hover {
         return Err("native hover missing");
     }
-    // The canvas' own position checks are authoritative. The upper two
-    // bits distinguish a missed window from a missed subview in a report.
-    if mask & 63 != 63 || downs != 2 || !accepted {
+    if mask & 31 != 31 || downs != 2 {
         return Err("custom view did not receive exact pointer positions");
+    }
+    if !accepted || mask & 32 == 0 || live & 32 == 0 || (mask | live) & 1024 != 0 {
+        return Err("wheel after click or while hovering did not reach the canvas exactly once");
     }
     if !text_sent || !visible || !changed || !returned {
         return Err("window input or redraw missing");

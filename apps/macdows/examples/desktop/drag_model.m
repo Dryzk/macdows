@@ -73,7 +73,8 @@ static AXError setAttribute(AXUIElementRef el,CFStringRef key,CFTypeRef value){
 static CGEventRef position(CGEventSourceRef src){
     return CGEventCreateMouseEvent(NULL,kCGEventMouseMoved,cursor,kCGMouseButtonLeft);
 }
-static CGError warp(CGPoint p){cursor=p;return kCGErrorSuccess;}
+static unsigned warped,homeMoves;
+static CGError warp(CGPoint p){warped++;cursor=p;return kCGErrorSuccess;}
 static void post(CGEventTapLocation where,CGEventRef event);
 static void postWindow(pid_t pid,CGEventRef event);
 #define CGWindowListCopyWindowInfo inventory
@@ -114,6 +115,10 @@ static void post(CGEventTapLocation where,CGEventRef event){
     assert(CGEventGetIntegerValueField(event,kCGEventSourceUserData)==MD_OWN_POINTER);
     assert(moveCursor(NULL,type,event,NULL)==event);
     cursor=CGEventGetLocation(event);
+    if(type==kCGEventMouseMoved&&!CGRectContainsPoint(frame,cursor)){
+        assert((cursor.x==540 && cursor.y==420)||(cursor.x==1476 && cursor.y==205));
+        homeMoves++;return;
+    }
     assert(CGRectContainsPoint(frame,cursor));
     switch(type){
         case kCGEventMouseMoved:case kCGEventLeftMouseDragged:moves++;break;
@@ -124,7 +129,7 @@ static void post(CGEventTapLocation where,CGEventRef event){
 }
 static void postWindow(pid_t pid,CGEventRef event){
     assert(pid==fixture.pid && CGEventGetType(event)==kCGEventScrollWheel);
-    assert(CGEventGetIntegerValueField(event,kCGEventSourceUserData)==MD_OWN_POINTER);
+    assert(CGEventGetIntegerValueField(event,kCGEventSourceUserData)!=MD_OWN_POINTER);
     assert(CGEventGetIntegerValueField(event,(CGEventField)51)==fixture.window);
     NSEvent *wheel=[NSEvent eventWithCGEvent:event];
     assert(wheel.windowNumber==fixture.window);
@@ -149,9 +154,9 @@ static void sourceTest(void){
 
     atomic_store(&driving,true);atomic_store(&anchored,true);atomic_store(&usingMotionTap,true);
     activeBeat();
-    CGPoint home=cursor;
     MdPoint content={230,160},title={230,20};
     for(int i=0;i<16;i++){
+        CGPoint home=cursor=(i%2==0?CGPointMake(540,420):CGPointMake(1476,205));
         focused=front=NO;
         assert(md_local_target(fixture,content,MD_MOVE,0,0,0,NULL));
         assert(md_local_target(fixture,title,MD_MOVE,0,0,0,NULL));
@@ -176,7 +181,8 @@ static void sourceTest(void){
         MdPoint delta=md_delta();
         assert(!delta.x && !delta.y && md_pointer_stream() && !jobs.count);
     }
-    assert(activations==16 && presses==16 && releases==16 && scrolls==16 && moves==48);
+    assert(activations==16 && presses==16 && releases==16 && scrolls==16 && moves==64);
+    assert(!warped && homeMoves==32);
     printf("Source: 16 hover renewals and leaves, 16 scrolls, 16 click activations and balanced drags, no echo\n");
     stopMotionTap();
     atomic_store(&driving,false);

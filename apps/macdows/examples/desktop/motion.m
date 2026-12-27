@@ -4,6 +4,8 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #include <assert.h>
+#include <unistd.h>
+static pid_t simulatedPID;
 static CGPoint lastPos;
 static int warps,associated,returns,activations;
 // Hold the main queue so we can change ownership before a queued click runs.
@@ -32,7 +34,9 @@ static CGError mdAssociate(boolean_t v){if(v)associated++;return kCGErrorSuccess
 #define CGDisplayHideCursor(...) kCGErrorSuccess
 #define CGDisplayShowCursor(...) ((void)0)
 #define dispatch_async enqueue
+#define getpid() simulatedPID
 #import "../../src/apple_surface.m"
+#undef getpid
 #undef dispatch_async
 static unsigned presses,releases,pauses,blur,timeout,scrolls;
 static int vertical,horizontal,held;
@@ -93,7 +97,7 @@ static void directSwitch(PadTest *test,CGEventRef event){
     assert(activations==before && returns==1 && lastPos.x==at.x && lastPos.y==at.y);
     assert(md_direct_end() && !md_pointer_stream());
     drain();
-    assert(activations==before+1 && returns==2 && lastPos.x==640 && lastPos.y==800);
+    assert(activations==before+1 && returns==1 && lastPos.x==640 && lastPos.y==800);
     assert(atomic_load(&anchored) && (void *)atomic_load(&tapEpoch)!=old);
     test.fakeKey=NO;
     atomic_store(&relative,false);
@@ -122,7 +126,24 @@ int main(){
         backing:NSBackingStoreBuffered defer:NO];
     test.fakeKey=YES;
     pad=test;
-    atomic_store(&driving,true);atomic_store(&relative,true);atomic_store(&anchored,true);
+    atomic_store(&driving,true);
+    atomic_store(&usingMotionTap,true);
+    atomic_store(&anchorX,735);atomic_store(&anchorY,862);
+    for(int i=0;i<128;i++){
+        // A physical entry can be on either side of the seam when the
+        // asynchronous start block runs. Never pull it onto the keyboard UI.
+        lastPos=CGPointMake(1469+i,100+i);
+        atomic_store(&anchored,false);
+        finishPointerStart();
+        MdPoint step=md_delta();
+        assert(md_pointer_stream() && !step.x && !step.y);
+        assert(!warps && !associated && lastPos.x==1469+i && lastPos.y==100+i);
+    }
+    atomic_store(&usingMotionTap,false);
+    MdPoint late=md_delta();
+    assert(!late.x && !late.y && !warps);
+    printf("128 seam starts without repositioning, no panel delta during a late stop\n");
+    atomic_store(&relative,true);atomic_store(&anchored,true);
     MdPoint sum={0};int emitted=0;
     TestMotion *e=[TestMotion new];
     e.kind=NSEventTypeMouseMoved;
@@ -177,6 +198,11 @@ int main(){
         held=0;
     }
     CGEventRef wheel=CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitPixel,2,35,-9);
+    // Native events produced by this test inherit our process ID. The
+    // stream must pass its own PID wheel, then consume a hardware one.
+    simulatedPID=getpid();
+    assert(moveCursor(NULL,kCGEventScrollWheel,wheel,NULL)==wheel && !scrolls);
+    simulatedPID++;
     CGEventSetIntegerValueField(wheel,kCGScrollWheelEventIsContinuous,1);
     CGEventSetIntegerValueField(wheel,kCGScrollWheelEventPointDeltaAxis1,35);
     CGEventSetIntegerValueField(wheel,kCGScrollWheelEventPointDeltaAxis2,-9);
@@ -212,6 +238,7 @@ int main(){
     stopMotionTap();
     if(moveCursor(NULL,kCGEventMouseMoved,event,NULL)!=event)return 9;
     atomic_store(&relative,false);atomic_store(&anchorX,640);atomic_store(&anchorY,800);
+    atomic_store(&pollingPosition,true);
     lastPos=CGPointMake(640,800);sum=(MdPoint){0};emitted=0;
     for(int i=0;i<512;i++){
         lastPos.x+=.25;lastPos.y+=i<256?3.5:-2.125;

@@ -45,7 +45,12 @@ static CGEventRef position(CGEventSourceRef src){
 static CGError warp(CGPoint p){warps++;cursor=p;return kCGErrorSuccess;}
 static CGError associate(boolean_t on){assert(on);restored++;return kCGErrorSuccess;}
 static void toHid(CGEventTapLocation where,CGEventRef event){
-    assert(where==kCGHIDEventTap && !posted);
+    BOOL wheel=CGEventGetType(event)==kCGEventScrollWheel;
+    assert(where==(wheel?kCGSessionEventTap:kCGHIDEventTap) && !posted);
+    if(wheel){
+        assert(CGEventGetIntegerValueField(event,kCGEventSourceUserData)==MD_OWN_POINTER);
+        assert(CGPointEqualToPoint(cursor,CGEventGetLocation(event)));
+    }
     posted=(CGEventRef)CFRetain(event);
     atPost=cursor;
     if(CGEventGetType(event)!=kCGEventScrollWheel)cursor=CGEventGetLocation(event);
@@ -174,6 +179,22 @@ static void bindingControls(void){
     assert([NSEvent eventWithCGEvent:e].windowNumber==fixture.window && mask(e)==31);
     assert(bindWindow(e,fixture,bounds,point));
     checkWheel(e,120,0,YES);
+    // A direct view call alone would miss a broken window binding after
+    // serialization. Exercise our private AppKit queue without ordering the
+    // window onto a display, posting to Quartz, or changing keyboard focus.
+    CFDataRef bytes=CGEventCreateData(NULL,e);
+    assert(bytes);
+    CGEventRef copy=CGEventCreateFromData(NULL,bytes);
+    assert(copy);
+    checkWheel(copy,120,0,YES);
+    MDCheckWindow *destination=(MDCheckWindow *)canvas.window;
+    assert(!destination.visible && !destination.keyWindow);
+    [NSApp postEvent:[NSEvent eventWithCGEvent:copy] atStart:YES];
+    pumpWindow(destination);
+    assert(destination.queuedWheels==1 && destination.addressed && destination.wheel);
+    assert(!destination.visible && !destination.keyWindow);
+    CFRelease(copy);
+    CFRelease(bytes);
     printf("Window hints read back %lld/%lld. Window-local (131,134), canvas (51,74).\n",
         CGEventGetIntegerValueField(e,kCGMouseEventWindowUnderMousePointer),
         CGEventGetIntegerValueField(e,kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent));
@@ -191,7 +212,7 @@ static void compare(int y,int x){
     unsigned h=hid,p=pid,w=warps,r=restored;
     assert(md_local_target(fixture,point,MD_SCROLL,y,x,0,NULL));
     assert(posted && hid==h && pid==p+1);
-    assert(CGEventGetIntegerValueField(posted,kCGEventSourceUserData)==MD_OWN_POINTER);
+    assert(CGEventGetIntegerValueField(posted,kCGEventSourceUserData)!=MD_OWN_POINTER);
     checkWheel(posted,y,x,YES);
     assert(CGPointEqualToPoint(atCreation,home) && CGPointEqualToPoint(atPost,home));
     advance(25);
@@ -202,7 +223,7 @@ static void compare(int y,int x){
     h=hid;p=pid;w=warps;
     assert(md_target(fixture,point,MD_SCROLL,y,x,0,NULL));
     assert(hid==h && pid==p+1 && warps==w && !md_borrowing_pointer());
-    assert(CGEventGetIntegerValueField(posted,kCGEventSourceUserData)==MD_OWN_POINTER);
+    assert(CGEventGetIntegerValueField(posted,kCGEventSourceUserData)!=MD_OWN_POINTER);
     checkWheel(posted,y,x,YES);
     printf("Y/X %d/%d -> %d/%d, local and compatibility routes PID, bound mask %u\n",
         y,x,y/3,x/3,canvas.received);
@@ -231,9 +252,17 @@ static void hoveredWheel(void){
     unsigned h=hid,p=pid,w=warps;
     CGPoint hover=cursor;
     assert(md_local_target(fixture,point,MD_SCROLL,105,-27,0,NULL));
+    assert(hid==h+1 && pid==p && warps==w);
+    checkWheel(posted,105,-27,NO);
+    clearPost();
+    // An old hover cannot redirect the wheel after a physical move.
+    h=hid;
+    cursor.x+=1;
+    assert(md_local_target(fixture,point,MD_SCROLL,105,-27,0,NULL));
     assert(hid==h && pid==p+1 && warps==w);
     checkWheel(posted,105,-27,YES);
     clearPost();
+    cursor=hover;
     advance(25);
     assert(md_borrowing_pointer() && CGPointEqualToPoint(cursor,hover));
     md_hover_state(fixture,0);
@@ -264,7 +293,7 @@ int main(void){
     [NSApplication sharedApplication];
     // The real local canvas needs an owning window for AppKit conversion.
     // Its origin intentionally differs from the mocked Quartz frame.
-    NSWindow *window=[[NSWindow alloc] initWithContentRect:NSMakeRect(64,96,570,352)
+    MDCheckWindow *window=[[MDCheckWindow alloc] initWithContentRect:NSMakeRect(64,96,570,352)
         styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
     window.releasedWhenClosed=NO;
     assert(!window.visible && window.windowNumber>0);

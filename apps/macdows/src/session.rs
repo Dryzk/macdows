@@ -23,6 +23,28 @@ use windows::*;
 #[path = "test_session.rs"]
 mod tests;
 
+// Opt-in support diagnostics. Only fixed transition names and elapsed times
+// reach stderr. No screen positions, app identifiers, keystrokes or frames.
+#[cfg(target_os = "macos")]
+fn route_event(label: &'static str) {
+    static BEGIN: std::sync::LazyLock<Option<Instant>> = std::sync::LazyLock::new(|| {
+        std::env::args_os()
+            .nth(1)
+            .is_some_and(|arg| arg == "--routing-check")
+            .then(Instant::now)
+    });
+    if let Some(t) = *BEGIN {
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr(),
+            "route {} {label}",
+            t.elapsed().as_millis()
+        );
+    }
+}
+#[cfg(not(target_os = "macos"))]
+fn route_event(_: &'static str) {}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Activity {
     #[default]
@@ -559,6 +581,7 @@ impl<D: Desktop> Session<D> {
                 if let Role::Drive(driver) = &mut self.role
                     && driver.seq == seq
                 {
+                    route_event("peer-granted");
                     driver.accepted = true;
                     if driver.buttons & 1 == 0 {
                         driver.carried = None;
@@ -634,6 +657,11 @@ impl<D: Desktop> Session<D> {
             Msg::Reclaim(seq, _) | Msg::Leave(seq) => {
                 if matches!(self.role,Role::Drive(Driver{seq:s,..})|Role::Guest(Guest{seq:s,..}) if seq==s)
                 {
+                    route_event(if matches!(m, Msg::Reclaim(..)) {
+                        "peer-took-over"
+                    } else {
+                        "peer-left"
+                    });
                     self.stop_motion(false);
                 }
             }
@@ -761,6 +789,7 @@ impl<D: Desktop> Session<D> {
             return;
         }
         let seq = self.id();
+        route_event("entered");
         self.role = Role::Drive(Driver {
             seq,
             path,
@@ -792,6 +821,11 @@ impl<D: Desktop> Session<D> {
             let last = driver.path.point();
             match driver.path.advance(delta) {
                 Step::Home(home) => {
+                    route_event(if self.d.continuous_pointer() {
+                        "edge-return-stream"
+                    } else {
+                        "edge-return-fallback"
+                    });
                     // No network round trip is needed to release the local cursor.
                     self.home(home);
                     let pressed = buttons & 1 != 0 && driver.buttons & 1 != 0;
@@ -813,6 +847,7 @@ impl<D: Desktop> Session<D> {
     }
     fn drive(&mut self, mut driver: Driver) {
         if !driver.accepted && driver.started.elapsed() > Duration::from_millis(950) {
+            route_event("peer-timeout");
             self.stop_motion(true);
             self.report("另一台电脑没有响应，键鼠已返回。");
             return;
@@ -856,6 +891,7 @@ impl<D: Desktop> Session<D> {
     fn accept(&mut self, seq: u64, point: Point, carry: Option<Carry>) {
         // Resolve a simultaneous crossing deterministically on both machines.
         if matches!(self.role, Role::Drive(_)) && self.mac {
+            route_event("simultaneous-entry");
             self.stop_motion(true);
         }
         if !matches!(self.role, Role::Local)
@@ -1045,6 +1081,20 @@ impl<D: Desktop> Session<D> {
     }
     pub(crate) fn event(&mut self, e: NativeEvent) {
         if e.kind == native::WATCHDOG || e.at.elapsed() > Duration::from_secs(1) {
+            route_event(if e.kind != native::WATCHDOG {
+                "event-backlog"
+            } else {
+                match e.a {
+                    1 => "stream-timeout",
+                    2 => "stream-disabled",
+                    3 => "stream-heartbeat",
+                    4 => "stream-ended",
+                    5 => "panel-heartbeat",
+                    6 => "fallback-start-failed",
+                    7 => "fallback-position-failed",
+                    _ => "watchdog",
+                }
+            });
             self.stop_motion(true);
             return;
         }
@@ -1094,7 +1144,10 @@ impl<D: Desktop> Session<D> {
                     }
                     self.role = Role::Drive(a);
                 }
-                native::DISMISS | native::BLUR => self.stop_motion(true),
+                native::DISMISS | native::BLUR => {
+                    route_event("control-dismissed");
+                    self.stop_motion(true);
+                }
                 _ => {
                     if let Some(i) = translate(e) {
                         if let Input::Physical(scan, down) = i {

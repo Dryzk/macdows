@@ -4,6 +4,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <Carbon/Carbon.h>
 #import <stdatomic.h>
+#import <unistd.h>
 #import "native.h"
 #import "apple_text.h"
 
@@ -11,6 +12,7 @@ static atomic_int anchorX,anchorY;
 static atomic_int motionX,motionY;
 static atomic_bool relative;
 static atomic_bool usingMotionTap;
+static atomic_bool pollingPosition;
 static _Thread_local double residualX,residualY,previousX,previousY;
 static _Thread_local BOOL havePosition;
 static atomic_bool anchored;
@@ -83,9 +85,6 @@ void md_view_shape(int shape){
 #import "apple_detail.h"
 static __weak NSWindow *prior;
 static id screenObserver;
-// Keep a source alive for this control session only. Repeated raw Quartz
-// warps can suppress real trackpad motion for a quarter second per warp.
-static CGEventSourceRef controlSource;
 static CFMachPortRef motionTap;
 static CFRunLoopSourceRef motionEvents;
 static void addMotion(double x,double y){
@@ -129,11 +128,15 @@ static CGEventRef moveCursor(CGEventTapProxy proxy,CGEventType type,CGEventRef e
     if(!ownsPointer(epoch))return event;
     if(type==kCGEventTapDisabledByTimeout||type==kCGEventTapDisabledByUserInput||
        clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)>atomic_load(&latestBeat)+900*NSEC_PER_MSEC){
-        if(atomic_load(&tapEpoch)==epoch&&atomic_exchange(&usingMotionTap,false))
-            md_emit(MD_PAD,MD_WATCHDOG,0,0,0,0,NULL);
+        if(atomic_load(&tapEpoch)==epoch&&atomic_exchange(&usingMotionTap,false)){
+            int reason=type==kCGEventTapDisabledByTimeout?1:type==kCGEventTapDisabledByUserInput?2:3;
+            md_emit(MD_PAD,MD_WATCHDOG,reason,0,0,0,NULL);
+        }
         return event;
     }
     if(!event||CGEventGetIntegerValueField(event,kCGEventSourceUserData)==MD_OWN_POINTER)return event;
+    if(type==kCGEventScrollWheel &&
+       CGEventGetIntegerValueField(event,kCGEventSourceUnixProcessID)==getpid())return event;
     BOOL down=NO;
     int button=0;
     switch(type){
@@ -209,11 +212,12 @@ static void startMotionTap(void){
             CFRunLoopRemoveSource(loop,source,mode);
             CFRelease(source);
             if(atomic_load(&tapEpoch)==epoch && atomic_exchange(&usingMotionTap,false))
-                md_emit(MD_PAD,MD_WATCHDOG,0,0,0,0,NULL);
+                md_emit(MD_PAD,MD_WATCHDOG,4,0,0,0,NULL);
         }
     });
 }
 static void stopRelative(void){
+    atomic_store(&pollingPosition,false);
     stopMotionTap();
     atomic_store(&relative,false);
     if(pad.detached){
@@ -235,7 +239,6 @@ static void finishPad(void){
     stopRelative();
     unhideCursor();
     [pad orderOut:nil];
-    if(controlSource){CFRelease(controlSource);controlSource=NULL;}
     pad.hadFocus=NO; pad.stopping=NO;
 }
 static void watch(NSUInteger turn){
@@ -244,7 +247,7 @@ static void watch(NSUInteger turn){
         if(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)>atomic_load(&latestBeat)+900*NSEC_PER_MSEC){
             atomic_store(&driving,false);
             finishPad();
-            md_emit(MD_PAD,MD_WATCHDOG,0,0,0,0,NULL);return;
+            md_emit(MD_PAD,MD_WATCHDOG,5,0,0,0,NULL);return;
         }
         watch(turn);
     });
@@ -280,6 +283,7 @@ static void sendPhysical(NSEvent *e){
     }
     md_emit(MD_PAD,MD_PHYSICAL,e.keyCode,down?1:0,0,0,NULL);
 }
+static void startRelative(void);
 @implementation MDControl
 - (BOOL)canBecomeKeyWindow{return YES;}
 - (BOOL)canBecomeMainWindow{return NO;}
@@ -300,8 +304,9 @@ static void sendPhysical(NSEvent *e){
     if(atomic_load(&onOriginal))return;
     self.hint.stringValue=@"鼠标在 Windows · 单击接入键盘";
     if(atomic_load(&anchored)&&atomic_load(&relative)){
+        atomic_store(&anchored,false);
         stopRelative();
-        startMotionTap();
+        startRelative();
     }
 }
 - (void)performClose:(id)sender{md_emit(MD_PAD,MD_DISMISS,1,0,0,0,NULL);}
@@ -486,16 +491,29 @@ void md_init(void){
     });
 }
 void md_poll(void){md_check_pointer();}
+// The panel is only a keyboard endpoint. A working session tap receives
+// pointer deltas wherever the hardware crossed the seam. Warping to the
+// panel here moves the pointer hundreds of points in the opposite direction.
+// Keep both the warp and the association change out of the tap path.
+static void finishPointerStart(void){
+    BOOL fallback=!atomic_load(&usingMotionTap);
+    if(fallback){
+        CGPoint center=CGPointMake(atomic_load(&anchorX),atomic_load(&anchorY));
+        if(CGWarpMouseCursorPosition(center)!=kCGErrorSuccess){
+            md_emit(MD_PAD,MD_WATCHDOG,6,0,0,0,NULL);return;
+        }
+        pad.detached=pad.isKeyWindow && NSApp.isActive &&
+            CGAssociateMouseAndMouseCursorPosition(false)==kCGErrorSuccess;
+        if(!pad.detached)CGAssociateMouseAndMouseCursorPosition(true);
+    }
+    atomic_store(&relative,pad.detached);
+    atomic_store(&pollingPosition,fallback && !pad.detached);
+    atomic_store(&anchored,true);
+}
 static void startRelative(void){
     atomic_store(&motionX,0);atomic_store(&motionY,0);
-    // A single input path survives both deactivation and key-window changes.
-    // Only use the old relative panel if the OS refuses a scoped mouse tap.
     startMotionTap();
-    pad.detached=!atomic_load(&usingMotionTap)&&pad.isKeyWindow&&NSApp.isActive&&
-        CGAssociateMouseAndMouseCursorPosition(false)==kCGErrorSuccess;
-    if(!pad.detached)CGAssociateMouseAndMouseCursorPosition(true);
-    atomic_store(&relative,pad.detached);
-    atomic_store(&anchored,true);
+    finishPointerStart();
 }
 int md_direct_begin(MdSource src,MdPoint at){
     if(!atomic_load(&driving)||!atomic_load(&anchored)||atomic_load(&onOriginal)||
@@ -521,7 +539,6 @@ int md_direct_end(void){
         stopRelative();
         [pad orderFrontRegardless];
         [pad makeKeyWindow];
-        md_return_cursor((MdPoint){atomic_load(&anchorX),atomic_load(&anchorY)});
         if(!pad.hiddenCursor)pad.hiddenCursor=CGDisplayHideCursor(CGMainDisplayID())==kCGErrorSuccess;
         startRelative();
     });
@@ -542,15 +559,10 @@ int md_start_pad(void){
         pad.hint.stringValue=@"正在使用 Windows · 单击接入键盘";
         [pad orderFrontRegardless];
         [pad makeKeyWindow];
-        controlSource=CGEventSourceCreate(kCGEventSourceStateCombinedSessionState);
-        if(controlSource)CGEventSourceSetLocalEventsSuppressionInterval(controlSource,0.);
         NSUInteger turn=++pad.turn;
         watch(turn);
         CGRect r=pad.frame;
         CGPoint center=CGPointMake(round(CGRectGetMidX(r)),round(desktopHeight()-CGRectGetMidY(r)));
-        if(CGWarpMouseCursorPosition(center)!=kCGErrorSuccess){
-            md_emit(MD_PAD,MD_WATCHDOG,0,0,0,0,NULL);return;
-        }
         atomic_store(&anchorX,(int)center.x);
         atomic_store(&anchorY,(int)center.y);
         startRelative();
@@ -570,6 +582,9 @@ MdPoint md_delta(void){
         if(y)atomic_fetch_sub(&motionY,y*1024);
         return (MdPoint){x,y};
     }
+    // A tap may already have stopped while its watchdog message is queued.
+    // Never treat its last physical position as a delta from the panel.
+    if(!atomic_load(&pollingPosition))return (MdPoint){0};
     // Background: integrate the actual position, leaving the cursor alone
     // while it remains inside the panel. Reassociate immediately if we
     // need to recenter so the next hardware report isn't suppressed.
@@ -586,7 +601,7 @@ MdPoint md_delta(void){
     if(!atomic_load(&driving)||!atomic_load(&anchored))return (MdPoint){0};
     if(fabs(q.x-a.x)>=76. || fabs(q.y-a.y)>=14.){
         if(CGWarpMouseCursorPosition(a)!=kCGErrorSuccess){
-            md_emit(MD_PAD,MD_WATCHDOG,0,0,0,0,NULL);return (MdPoint){0};
+            md_emit(MD_PAD,MD_WATCHDOG,7,0,0,0,NULL);return (MdPoint){0};
         }
         CGAssociateMouseAndMouseCursorPosition(true);
         previousX=a.x;previousY=a.y;

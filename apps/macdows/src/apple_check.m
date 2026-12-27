@@ -9,6 +9,8 @@
 // content actually gets the mouse events in window coordinates.
 @interface MDCheckWindow : NSWindow
 @property BOOL wheel;
+@property unsigned queuedWheels;
+@property BOOL addressed;
 @property BOOL finished;
 @end
 @implementation MDCheckWindow
@@ -43,17 +45,22 @@
 }
 @end
 
-void md_check_pump(void){
+static void pumpWindow(MDCheckWindow *target){
     @autoreleasepool{
         NSDate *until=[NSDate dateWithTimeIntervalSinceNow:0.004];
         for(int i=0;i<50;i++){
             NSEvent *e=[NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES];
             if(!e)break;
+            if(target && e.type==NSEventTypeScrollWheel){
+                target.queuedWheels++;
+                target.addressed|=e.windowNumber==target.windowNumber;
+            }
             [NSApp sendEvent:e];
         }
         [NSApp updateWindows];
     }
 }
+void md_check_pump(void){pumpWindow(nil);}
 void md_check_init(void){
     @autoreleasepool{
         [NSApplication sharedApplication];
@@ -87,16 +94,26 @@ void md_editor_check(void){
         printf("%ld\n",(long)test.windowNumber);fflush(stdout);
         CFAbsoluteTime deadline=CFAbsoluteTimeGetCurrent()+20;
         BOOL ok=NO;
-        unsigned last=0;
+        unsigned last=0,round=0;
         while(!test.finished && CFAbsoluteTimeGetCurrent()<deadline){
-            md_check_pump();
-            // The self-test's private pipe may only minimize this child.
+            pumpWindow(test);
+            // This private pipe controls just this disposable editor.
             struct pollfd fd={.fd=STDIN_FILENO,.events=POLLIN};
             if(poll(&fd,1,0)>0 && (fd.revents&POLLIN)){
                 char cmd;
-                if(read(fd.fd,&cmd,1)==1 && cmd=='m')[test miniaturize:nil];
+                if(read(fd.fd,&cmd,1)==1){
+                    if(cmd=='m')[test miniaturize:nil];
+                    if(cmd=='w'){
+                        round++;
+                        canvas.received&=31;
+                        canvas.wheel=test.wheel=test.addressed=NO;
+                        test.queuedWheels=0;
+                    }
+                }
             }
-            unsigned status=canvas.received | (test.wheel?64:0) | (canvas.wheel?128:0);
+            unsigned status=canvas.received | (test.wheel?64:0) | (canvas.wheel?128:0) |
+                (test.queuedWheels?256:0) | (test.addressed?512:0) |
+                (test.queuedWheels>1?1024:0) | (round<<16);
             if(last!=status && !ok){
                 last=status;
                 test.title=[NSString stringWithFormat:@"Macdows · mouse %u",status];
