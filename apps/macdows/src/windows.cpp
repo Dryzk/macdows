@@ -1,0 +1,220 @@
+// Win32 integration for a user-initiated title-bar drag. A remote replica
+// addresses only the recorded HWND and its children, never the system cursor.
+#include "native.h"
+#include <windows.h>
+#include <windowsx.h>
+#include <dwmapi.h>
+#include <algorithm>
+#include <string>
+#include <cwchar>
+
+namespace {
+HWND checked(MdSource src) {
+    HWND hwnd=(HWND)(uintptr_t)src.window;
+    DWORD pid=0;
+    if (!hwnd || !src.pid || !GetWindowThreadProcessId(hwnd,&pid) || pid!=src.pid || GetAncestor(hwnd,GA_ROOT)!=hwnd) return nullptr;
+    return hwnd;
+}
+RECT bounds(HWND w) {
+    RECT r{};
+    if (FAILED(DwmGetWindowAttribute(w,DWMWA_EXTENDED_FRAME_BOUNDS,&r,sizeof r)) ||
+        r.right<=r.left || r.bottom<=r.top) GetWindowRect(w,&r);
+    return r;
+}
+MdRect rect(RECT r) { return {(int)r.left,(int)r.top,int(r.right-r.left),int(r.bottom-r.top)}; }
+std::wstring wide(const char *s) {
+    if(!s||!*s)return {};
+    int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s,-1,nullptr,0);
+    if(n<2 || n>4096)return {};
+    std::wstring w(n,L'\0');
+    MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s,-1,w.data(),n);
+    w.pop_back();
+    return w;
+}
+bool owned(HWND root,HWND candidate){
+    if(!candidate)return false;
+    DWORD pid=0,other=0;
+    GetWindowThreadProcessId(root,&pid);
+    GetWindowThreadProcessId(candidate,&other);
+    return pid==other && (candidate==root||IsChild(root,candidate));
+}
+HWND child(HWND root,POINT screen){
+    HWND target=root;
+    for(int i=0;i<24;i++){
+        POINT p=screen;
+        ScreenToClient(target,&p);
+        HWND next=ChildWindowFromPointEx(target,p,CWP_SKIPDISABLED|CWP_SKIPINVISIBLE|CWP_SKIPTRANSPARENT);
+        if(!next||next==target||!owned(root,next))break;
+        target=next;
+    }
+    return target;
+}
+struct Route {
+    HWND root{},lastClick{},grab{},hover{};
+    DWORD lastTime{};
+    MdPoint down{};
+    int lastButton{-1};
+};
+thread_local Route route;
+UINT winKey(int v) {
+    if(v>=0x20 && v<=0x7e)return static_cast<UINT>(toupper(v));
+    return v>=256 && v<512 ? static_cast<UINT>(v-256):0;
+}
+}
+MdScreen md_display(){
+    POINT p{};
+    MONITORINFO info{sizeof(info)};
+    GetMonitorInfoW(MonitorFromPoint(p,MONITOR_DEFAULTTOPRIMARY),&info);
+    return {GetSystemMetrics(SM_CXSCREEN),GetSystemMetrics(SM_CYSCREEN),int((GetDpiForSystem()*1000+48)/96),rect(info.rcWork)};
+}
+MdPoint md_pointer(){POINT p{};GetCursorPos(&p);return {(int)p.x,(int)p.y};}
+int md_buttons(){
+    return (GetAsyncKeyState(VK_LBUTTON)<0?MD_LEFT:0) |
+        (GetAsyncKeyState(VK_RBUTTON)<0?MD_RIGHT:0) |
+        (GetAsyncKeyState(VK_MBUTTON)<0?MD_MIDDLE:0);
+}
+void md_place_cursor(MdPoint p){SetCursorPos(p.x,p.y);}
+void md_mouse(MdPoint p,int kind,int a,int b,int) {
+    INPUT ev{};ev.type=INPUT_MOUSE;
+    auto &m=ev.mi;
+    if(kind==MD_MOVE) {
+        // Center the indicated physical pixel in the normalized virtual desktop.
+        int x=p.x-GetSystemMetrics(SM_XVIRTUALSCREEN);
+        int y=p.y-GetSystemMetrics(SM_YVIRTUALSCREEN);
+        m.dx=LONG(((int64_t)x*65536+32768)/std::max(1,GetSystemMetrics(SM_CXVIRTUALSCREEN)));
+        m.dy=LONG(((int64_t)y*65536+32768)/std::max(1,GetSystemMetrics(SM_CYVIRTUALSCREEN)));
+        m.dwFlags=MOUSEEVENTF_MOVE|MOUSEEVENTF_ABSOLUTE|MOUSEEVENTF_VIRTUALDESK;
+    }else if(kind==MD_BUTTON){
+        if(a==0)m.dwFlags=b?MOUSEEVENTF_LEFTDOWN:MOUSEEVENTF_LEFTUP;
+        else if(a==1)m.dwFlags=b?MOUSEEVENTF_RIGHTDOWN:MOUSEEVENTF_RIGHTUP;
+        else if(a==2)m.dwFlags=b?MOUSEEVENTF_MIDDLEDOWN:MOUSEEVENTF_MIDDLEUP;
+        else return;
+    }else if(kind==MD_SCROLL){
+        m.dwFlags=a?MOUSEEVENTF_WHEEL:MOUSEEVENTF_HWHEEL;
+        m.mouseData=(DWORD)(a?a:b);
+    }else return;
+    SendInput(1,&ev,sizeof(ev));
+}
+MdSource md_pick(MdPoint p){
+    HWND hwnd=GetAncestor(WindowFromPoint({p.x,p.y}),GA_ROOT);
+    if(!hwnd||hwnd==GetDesktopWindow()||hwnd==GetShellWindow()||!IsWindowVisible(hwnd)||IsIconic(hwnd))return {};
+    DWORD pid=0; GetWindowThreadProcessId(hwnd,&pid);
+    if(!pid||pid==GetCurrentProcessId())return {};
+    const LONG_PTR style=GetWindowLongPtrW(hwnd,GWL_STYLE);
+    if((style&WS_CHILD)||(!(style&WS_CAPTION)&&!(style&WS_THICKFRAME)))return {};
+    if(GetWindowLongPtrW(hwnd,GWL_EXSTYLE)&(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW))return {};
+    BOOL cloaked=FALSE;DwmGetWindowAttribute(hwnd,DWMWA_CLOAKED,&cloaked,sizeof cloaked);
+    if(cloaked)return {};
+    auto r=bounds(hwnd);
+    if(r.right-r.left<120||r.bottom-r.top<64)return {};
+    const int maxHeight=MulDiv(75,GetDpiForWindow(hwnd),96);
+    if(p.y<r.top||p.y>r.top+maxHeight)return {};
+    return {(uint32_t)(uintptr_t)hwnd,(uint32_t)pid};
+}
+int md_bounds_of(MdSource s,MdRect *out){
+    HWND h=checked(s);
+    if(!h)return 0;
+    *out=rect(bounds(h));
+    return (IsIconic(h)||!IsWindowVisible(h))?-1:1;
+}
+int md_caption(MdSource s,char *out,int size){
+    auto h=checked(s);
+    if(!h||size<2)return 0;
+    wchar_t buf[180]{};
+    int n=GetWindowTextW(h,buf,180);
+    return n>0?WideCharToMultiByte(CP_UTF8,0,buf,n,out,size-1,nullptr,nullptr):0;
+}
+void md_end_drag(MdSource s){
+    auto h=checked(s);if(!h)return;
+    DWORD_PTR unused=0;
+    SendMessageTimeoutW(h,WM_CANCELMODE,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,35,&unused);
+}
+int md_place(MdSource s,MdRect r,int mode){
+    auto h=checked(s); if(!h)return 0;
+    if(mode==MD_RESTORE && (IsIconic(h)||IsZoomed(h))) ShowWindowAsync(h,SW_RESTORE);
+    if(mode!=MD_RESTORE && (IsIconic(h)||IsZoomed(h)))return 0;
+    RECT raw{};if(!GetWindowRect(h,&raw))return 0;
+    RECT visible=bounds(h);
+    int x=r.x,y=r.y;
+    if(mode==MD_PARK){
+        // Outside the *entire* virtual desktop, including any secondary screen.
+        x=GetSystemMetrics(SM_XVIRTUALSCREEN)+GetSystemMetrics(SM_CXVIRTUALSCREEN)+48;
+        y=std::max(10,GetSystemMetrics(SM_YVIRTUALSCREEN)+20);
+    }
+    UINT flags=SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_NOSENDCHANGING;
+    if(mode!=MD_PARK)flags|=SWP_NOZORDER;
+    if(mode!=MD_RESIZE)flags|=SWP_NOSIZE;
+    int width=r.w+(raw.right-raw.left)-(visible.right-visible.left);
+    int height=r.h+(raw.bottom-raw.top)-(visible.bottom-visible.top);
+    // A hung application must not block the control thread or retain the cursor.
+    if(IsHungAppWindow(h)||mode==MD_FOLLOW)flags|=SWP_ASYNCWINDOWPOS;
+    if(!SetWindowPos(h,mode==MD_PARK?HWND_BOTTOM:HWND_TOP,x+raw.left-visible.left,
+        y+raw.top-visible.top,width,height,flags))return 0;
+    if(mode==MD_RESTORE){
+        SetWindowPos(h,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS);
+        SetForegroundWindow(h);
+    }
+    return 1;
+}
+int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *utf8){
+    HWND root=checked(s);
+    if(!root||!IsWindowVisible(root)||IsIconic(root)) return 0;
+    if(route.root!=root){route={};route.root=root;}
+    RECT r=bounds(root);
+    POINT p{r.left+pos.x,r.top+pos.y};
+    HWND target=owned(root,route.grab)?route.grab:child(root,p);
+    if(kind==MD_KEY||kind==MD_TEXT){
+        GUITHREADINFO info{sizeof(info)};
+        if(GetGUIThreadInfo(GetWindowThreadProcessId(root,nullptr),&info)&&owned(root,info.hwndFocus))target=info.hwndFocus;
+        else if(owned(root,route.lastClick))target=route.lastClick;
+        if(kind==MD_TEXT){
+            for(wchar_t ch:wide(utf8))if(!PostMessageW(target,WM_CHAR,ch,1))return 0;
+            return 1;
+        }
+        const UINT key=winKey(a);
+        if(!key)return 0;
+        if(b&MD_PRIMARY){
+            switch(key){
+                case 'A':return PostMessageW(target,EM_SETSEL,0,-1);
+                case 'C':return PostMessageW(target,WM_COPY,0,0);
+                case 'V':return PostMessageW(target,WM_PASTE,0,0);
+                case 'X':return PostMessageW(target,WM_CUT,0,0);
+                case 'Z':return PostMessageW(target,WM_UNDO,0,0);
+                default:return 0;
+            }
+        }
+        LPARAM params=1|(MapVirtualKeyW(key,MAPVK_VK_TO_VSC)<<16);
+        return PostMessageW(target,WM_KEYDOWN,key,params)&&PostMessageW(target,WM_KEYUP,key,params|0xc0000000);
+    }
+    int flags=((held&MD_LEFT)?MK_LBUTTON:0)|((held&MD_RIGHT)?MK_RBUTTON:0)|((held&MD_MIDDLE)?MK_MBUTTON:0);
+    if(kind==MD_SCROLL){
+        return PostMessageW(target,a?WM_MOUSEWHEEL:WM_MOUSEHWHEEL,MAKEWPARAM(flags,(short)(a?a:b)),MAKELPARAM(p.x,p.y));
+    }
+    POINT client=p; ScreenToClient(target,&client);
+    auto xy=MAKELPARAM(client.x,client.y);
+    if(kind==MD_MOVE){
+        if(route.hover!=target&&owned(root,route.hover))PostMessageW(route.hover,WM_MOUSELEAVE,0,0);
+        route.hover=target;
+        return PostMessageW(target,WM_MOUSEMOVE,flags,xy);
+    }
+    if(kind!=MD_BUTTON||a<0||a>2)return 0;
+    static constexpr UINT down[]={WM_LBUTTONDOWN,WM_RBUTTONDOWN,WM_MBUTTONDOWN};
+    static constexpr UINT up[]={WM_LBUTTONUP,WM_RBUTTONUP,WM_MBUTTONUP};
+    static constexpr UINT dbl[]={WM_LBUTTONDBLCLK,WM_RBUTTONDBLCLK,WM_MBUTTONDBLCLK};
+    UINT msg=b?down[a]:up[a];
+    if(b){
+        const DWORD when=GetTickCount();
+        if(route.lastClick==target && route.lastButton==a && when-route.lastTime<GetDoubleClickTime()
+           && abs(pos.x-route.down.x)<GetSystemMetrics(SM_CXDOUBLECLK) && abs(pos.y-route.down.y)<GetSystemMetrics(SM_CYDOUBLECLK)
+           && (GetClassLongPtrW(target,GCL_STYLE)&CS_DBLCLKS))msg=dbl[a];
+        route.grab=target;route.lastClick=target;route.down=pos;route.lastButton=a;
+        route.lastTime=msg==dbl[a]?0:when;
+    }else if(!held)route.grab=nullptr;
+    return PostMessageW(target,msg,flags,xy);
+}
+void md_forget(MdSource s){
+    if(route.root==checked(s)){
+        if(owned(route.root,route.grab)) PostMessageW(route.grab,WM_CANCELMODE,0,0);
+        route={};
+    }
+}

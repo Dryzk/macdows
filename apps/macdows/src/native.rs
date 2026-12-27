@@ -1,0 +1,289 @@
+//! The only boundary that deals in native window identifiers. No HWND, PID,
+//! CGWindowID or arbitrary native event number is accepted from the network.
+use macdows_core::{Point, Rect, Screen};
+use std::{
+    collections::VecDeque,
+    ffi::{CStr, CString, c_char, c_void},
+    sync::Mutex,
+    time::Instant,
+};
+
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub window: u32,
+    pub pid: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Pixels {
+    base: *const u8,
+    w: i32,
+    h: i32,
+    stride: i32,
+}
+
+pub const MOVE: i32 = 1;
+pub const BUTTON: i32 = 2;
+pub const SCROLL: i32 = 3;
+pub const TEXT: i32 = 4;
+pub const KEY: i32 = 5;
+pub const BLUR: i32 = 6;
+pub const DISMISS: i32 = 7;
+pub const SIZE: i32 = 8;
+pub const WATCHDOG: i32 = 9;
+pub const ACTIVATE: i32 = 10;
+pub const ZOOM: i32 = 11;
+
+#[repr(i32)]
+#[derive(PartialEq, Debug, Clone, Copy)]
+pub enum Placement {
+    Follow,
+    Park,
+    Restore,
+    Resize,
+}
+#[repr(i32)]
+#[derive(PartialEq, Debug, Clone, Copy)]
+pub enum ViewState {
+    Transit,
+    Window,
+    Drop,
+}
+
+unsafe extern "C" {
+    fn md_display() -> Screen;
+    fn md_pointer() -> Point;
+    fn md_buttons() -> i32;
+    fn md_mouse(p: Point, kind: i32, a: i32, b: i32, held: i32);
+    fn md_place_cursor(p: Point);
+    fn md_pick(p: Point) -> Source;
+    fn md_bounds_of(src: Source, r: *mut Rect) -> i32;
+    fn md_caption(src: Source, out: *mut c_char, n: i32) -> i32;
+    fn md_end_drag(src: Source);
+    fn md_place(src: Source, r: Rect, mode: Placement) -> i32;
+    fn md_forget(src: Source);
+    fn md_target(
+        src: Source,
+        p: Point,
+        kind: i32,
+        a: i32,
+        b: i32,
+        held: i32,
+        text: *const c_char,
+    ) -> i32;
+    fn md_camera(src: Source) -> *mut c_void;
+    fn md_next_frame(cam: *mut c_void, out: *mut Pixels) -> i32;
+    fn md_close_camera(cam: *mut c_void);
+    fn md_init();
+    fn md_poll();
+    fn md_shutdown();
+    fn md_start_pad() -> i32;
+    fn md_stop_pad(p: Point);
+    fn md_delta() -> Point;
+    fn md_view_position(r: Rect, phase: ViewState, name: *const c_char);
+    fn md_view_pixels(bgra: *const u8, w: i32, h: i32);
+    fn md_view_hide();
+    fn md_view_minimize();
+    fn md_view_at(p: Point) -> i32;
+}
+pub fn screen() -> Screen {
+    unsafe { md_display() }
+}
+pub fn pointer() -> Point {
+    unsafe { md_pointer() }
+}
+pub fn buttons() -> u8 {
+    unsafe { md_buttons() as u8 & 7 }
+}
+pub fn mouse(p: Point, kind: i32, a: i32, b: i32, held: u8) {
+    unsafe { md_mouse(p, kind, a, b, held.into()) }
+}
+pub fn warp(p: Point) {
+    unsafe { md_place_cursor(p) }
+}
+pub fn pick(p: Point) -> Option<Source> {
+    let s = unsafe { md_pick(p) };
+    (s.window != 0 && s.pid != 0 && s.pid != std::process::id()).then_some(s)
+}
+impl Source {
+    pub fn geometry(self) -> Option<Rect> {
+        let mut r = Rect::default();
+        let status = unsafe { md_bounds_of(self, &mut r) };
+        (status == 1 && r.valid()).then_some(r)
+    }
+    pub fn title(self) -> String {
+        let mut b = [0u8; 768];
+        let n = unsafe { md_caption(self, b.as_mut_ptr().cast(), b.len() as i32) };
+        if n <= 0 || n as usize > b.len() {
+            return "Macdows".into();
+        }
+        let t: String = String::from_utf8_lossy(&b[..n as usize])
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(128)
+            .collect();
+        if t.is_empty() { "Macdows".into() } else { t }
+    }
+    pub fn place(self, r: Rect, mode: Placement) -> bool {
+        r.valid() && unsafe { md_place(self, r, mode) != 0 }
+    }
+    pub fn end_drag(self) {
+        unsafe { md_end_drag(self) }
+    }
+    pub fn forget(self) {
+        unsafe { md_forget(self) }
+    }
+    pub fn target(self, p: Point, kind: i32, a: i32, b: i32, held: u8, text: &str) -> bool {
+        let Ok(t) = CString::new(text) else {
+            return false;
+        };
+        unsafe { md_target(self, p, kind, a, b, held.into(), t.as_ptr()) != 0 }
+    }
+}
+pub struct Camera(*mut c_void);
+pub struct Shot<'a> {
+    pub bytes: &'a [u8],
+    pub w: usize,
+    pub h: usize,
+    pub stride: usize,
+}
+impl Camera {
+    pub fn new(src: Source) -> Option<Self> {
+        let h = unsafe { md_camera(src) };
+        if h.is_null() { None } else { Some(Camera(h)) }
+    }
+    /// The mapped surface is valid until the next mutable read or drop.
+    pub fn next_frame(&mut self) -> Result<Option<Shot<'_>>, ()> {
+        let mut pixels = Pixels::default();
+        match unsafe { md_next_frame(self.0, &mut pixels) } {
+            0 => Ok(None),
+            1 if !pixels.base.is_null()
+                && (1..=16384).contains(&pixels.w)
+                && (1..=16384).contains(&pixels.h)
+                && (4 * pixels.w..=131072).contains(&pixels.stride) =>
+            {
+                let (w, h, stride) = (pixels.w as usize, pixels.h as usize, pixels.stride as usize);
+                let bytes =
+                    unsafe { std::slice::from_raw_parts(pixels.base, stride * (h - 1) + 4 * w) };
+                Ok(Some(Shot {
+                    bytes,
+                    w,
+                    h,
+                    stride,
+                }))
+            }
+            _ => Err(()),
+        }
+    }
+}
+impl Drop for Camera {
+    fn drop(&mut self) {
+        unsafe { md_close_camera(self.0) }
+    }
+}
+
+#[derive(Debug)]
+pub struct NativeEvent {
+    pub view: bool,
+    pub kind: i32,
+    pub a: i32,
+    pub b: i32,
+    pub p: Point,
+    pub text: String,
+    pub at: Instant,
+}
+static QUEUE: Mutex<VecDeque<NativeEvent>> = Mutex::new(VecDeque::new());
+#[unsafe(no_mangle)]
+unsafe extern "C" fn md_emit(
+    target: i32,
+    kind: i32,
+    a: i32,
+    b: i32,
+    x: i32,
+    y: i32,
+    utf8: *const c_char,
+) {
+    let text = if utf8.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(utf8) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    let Ok(mut q) = QUEUE.lock() else { return };
+    let view = target == 1;
+    if kind == MOVE && q.back().is_some_and(|v| v.view == view && v.kind == MOVE) {
+        q.pop_back();
+    }
+    if q.len() >= 512 {
+        q.clear();
+        q.push_back(NativeEvent {
+            view: false,
+            kind: WATCHDOG,
+            a: 0,
+            b: 0,
+            p: Point::default(),
+            text: String::new(),
+            at: Instant::now(),
+        });
+        return;
+    }
+    q.push_back(NativeEvent {
+        view,
+        kind,
+        a,
+        b,
+        p: Point::new(x, y),
+        text,
+        at: Instant::now(),
+    });
+}
+pub fn next_event() -> Option<NativeEvent> {
+    QUEUE.lock().ok()?.pop_front()
+}
+pub fn init() {
+    QUEUE.lock().unwrap().clear();
+    unsafe { md_init() }
+}
+pub fn poll() {
+    unsafe { md_poll() }
+}
+pub fn shutdown() {
+    unsafe { md_shutdown() }
+}
+pub fn start_pad() -> bool {
+    unsafe { md_start_pad() != 0 }
+}
+pub fn stop_pad(p: Point) {
+    unsafe { md_stop_pad(p) }
+}
+pub fn delta() -> Point {
+    unsafe { md_delta() }
+}
+pub fn display(r: Rect, phase: ViewState, title: &str) {
+    let Ok(t) = CString::new(title) else {
+        return;
+    };
+    if r.valid() {
+        unsafe { md_view_position(r, phase, t.as_ptr()) }
+    }
+}
+pub fn image(pixels: &[u8], w: i32, h: i32) {
+    if (1..=4096).contains(&w) && (1..=4096).contains(&h) && pixels.len() == (w * h * 4) as usize {
+        unsafe { md_view_pixels(pixels.as_ptr(), w, h) }
+    }
+}
+pub fn hide() {
+    unsafe { md_view_hide() }
+}
+pub fn minimize() {
+    unsafe { md_view_minimize() }
+}
+pub fn view_at(p: Point) -> bool {
+    unsafe { md_view_at(p) != 0 }
+}
+#[cfg(all(test, windows))]
+#[path = "test_windows.rs"]
+mod test_windows;

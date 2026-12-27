@@ -1,0 +1,56 @@
+#pragma once
+#include <stdint.h>
+#include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef struct { int x,y; } MdPoint;
+typedef struct { int x,y,w,h; } MdRect;
+typedef struct { int w,h,scale; MdRect work; } MdScreen;
+typedef struct { uint32_t window,pid; } MdSource;
+typedef struct { const uint8_t *pixels; int w,h,stride; } MdPixels;
+// Only windows owned by this app (the control strip and remote window)
+// forward their UI events. No keys are recorded outside those windows.
+enum { MD_PAD=0, MD_VIEW=1 };
+enum { MD_MOVE=1, MD_BUTTON, MD_SCROLL, MD_TEXT, MD_KEY, MD_BLUR,
+       MD_DISMISS, MD_SIZE, MD_WATCHDOG, MD_ACTIVATE, MD_ZOOM };
+enum { MD_SHIFT=1, MD_PRIMARY=2, MD_ALT=4, MD_CTRL=8 };
+enum { MD_LEFT=1, MD_RIGHT=2, MD_MIDDLE=4 };
+enum { MD_FOLLOW=0, MD_PARK=1, MD_RESTORE=2, MD_RESIZE=3 };
+enum { MD_TRANSIT=0, MD_WINDOW=1, MD_DROP=2 };
+
+// Async notifications from owned windows to the session thread.
+void md_emit(int target,int kind,int a,int b,int c,int d,const char *utf8);
+MdScreen md_display(void);
+MdPoint md_pointer(void);
+int md_buttons(void);
+void md_place_cursor(MdPoint p);
+// Normal desktop input, used only by the paired machine's active cursor.
+void md_mouse(MdPoint p,int kind,int a,int b,int held);
+// Native source window. All changes revalidate both the window ID and owner.
+MdSource md_pick(MdPoint p);
+int md_bounds_of(MdSource s,MdRect *out);
+int md_caption(MdSource s,char *out,int size);
+void md_end_drag(MdSource s);
+int md_place(MdSource s,MdRect rect,int mode);
+int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *utf8);
+void md_forget(MdSource s);
+void *md_camera(MdSource s);
+int md_next_frame(void *camera,MdPixels *frame);
+void md_close_camera(void *camera);
+
+// Desktop clients create these windows lazily, only after mutual approval.
+void md_init(void);
+void md_poll(void);
+void md_shutdown(void);
+int md_start_pad(void);
+void md_stop_pad(MdPoint p);
+MdPoint md_delta(void);
+void md_view_position(MdRect r,int phase,const char *title);
+void md_view_pixels(const uint8_t *bgra,int w,int h);
+void md_view_hide(void);
+void md_view_minimize(void);
+int md_view_at(MdPoint p);
+#ifdef __cplusplus
+}
+#endif

@@ -1,4 +1,7 @@
 fn main() {
+    println!("cargo:rerun-if-changed=src/native.h");
+    #[cfg(windows)]
+    native_windows();
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows" {
         println!("cargo:rerun-if-changed=../../packaging/macdows.ico");
         let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
@@ -33,26 +36,34 @@ fn main() {
         return;
     }
     let out = std::env::var("OUT_DIR").unwrap();
-    let obj = format!("{out}/apple.o");
     let lib = format!("{out}/libmacdows_apple.a");
-    assert!(
-        std::process::Command::new("clang")
-            .args([
-                "-mmacosx-version-min=14.0",
-                "-fobjc-arc",
-                "-O2",
-                "-c",
-                "src/apple.m",
-                "-o",
-                &obj
-            ])
-            .status()
-            .unwrap()
-            .success()
-    );
+    let mut objs = vec![];
+    for name in ["apple", "apple_camera", "apple_desktop", "apple_surface"] {
+        let src = format!("src/{name}.m");
+        let obj = format!("{out}/{name}.o");
+        println!("cargo:rerun-if-changed={src}");
+        assert!(
+            std::process::Command::new("clang")
+                .args([
+                    "-mmacosx-version-min=14.0",
+                    "-fobjc-arc",
+                    "-Wall",
+                    "-O2",
+                    "-c",
+                    &src,
+                    "-o",
+                    &obj
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+        objs.push(obj);
+    }
     assert!(
         std::process::Command::new("ar")
-            .args(["rcs", &lib, &obj])
+            .args(["rcs", &lib])
+            .args(objs)
             .status()
             .unwrap()
             .success()
@@ -64,7 +75,47 @@ fn main() {
         "CoreGraphics",
         "ApplicationServices",
         "ScreenCaptureKit",
+        "CoreMedia",
+        "CoreVideo",
+        "QuartzCore",
+        "Carbon",
     ] {
         println!("cargo:rustc-link-lib=framework={framework}");
+    }
+}
+
+#[cfg(windows)]
+fn native_windows() {
+    for (file, lib) in [
+        ("capture", "capture"),
+        ("windows", "desktop"),
+        ("surface", "surface"),
+    ] {
+        let src = format!("src/{file}.cpp");
+        println!("cargo:rerun-if-changed={src}");
+
+        cc::Build::new()
+            .cpp(true)
+            .file(src)
+            .flag("/std:c++20")
+            .flag("/utf-8")
+            .flag("/EHsc")
+            .define("UNICODE", None)
+            .define("_UNICODE", None)
+            .define("NOMINMAX", None)
+            .compile(lib);
+    }
+    for lib in [
+        "windowsapp",
+        "d3d11",
+        "dxgi",
+        "d2d1",
+        "dwmapi",
+        "winmm",
+        "user32",
+        "gdi32",
+        "ole32",
+    ] {
+        println!("cargo:rustc-link-lib={lib}");
     }
 }
