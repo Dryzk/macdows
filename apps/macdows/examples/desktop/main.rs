@@ -1,0 +1,466 @@
+//! Opt-in Windows ↔ Mac test executable. The only possible source is its own
+//! disposable editor. This adapter has no OS desktop mouse or keyboard injection.
+//! No real user keystrokes, clipboard data or desktop screenshots are used.
+#![allow(dead_code)]
+#[cfg(windows)]
+mod editor;
+#[path = "../../src/media.rs"]
+mod media;
+#[path = "../../src/native.rs"]
+mod native;
+#[path = "../../src/platform.rs"]
+mod platform;
+#[path = "../../src/session.rs"]
+mod session;
+#[path = "../../src/wire.rs"]
+mod wire;
+
+use macdows_core::{Edge, Point, Rect, Screen};
+#[cfg(windows)]
+use native::NativeEvent;
+use native::{Placement, Source, ViewState};
+use platform::{Desktop, Stream, System};
+#[cfg(windows)]
+use session::Activity;
+use session::Session;
+use std::{
+    net::{Ipv4Addr, TcpStream},
+    thread,
+    time::{Duration, Instant},
+};
+use wire::{Input, Layout, Link, Msg, Video};
+
+const MAC: bool = cfg!(target_os = "macos");
+const PORT: u16 = 45971;
+const TEST_TEXT: &str = "Macdows    Windows → Mac    窗口可编辑  012345";
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn md_lab_init();
+    fn md_lab_pump();
+    fn md_lab_surface(r: *mut Rect) -> i32;
+    fn md_lab_edit() -> i32;
+    fn md_lab_export() -> i32;
+}
+fn connect() -> Link {
+    let ip = std::env::var("MACDOWS_TEST_IP")
+        .unwrap()
+        .parse::<Ipv4Addr>()
+        .unwrap();
+    let context = std::env::var("MACDOWS_TEST_CONTEXT").expect("missing per-run context");
+    assert!(context.len() >= 32 && wire::lan(ip));
+    let socket = if MAC {
+        let l = std::net::TcpListener::bind(("0.0.0.0", PORT)).unwrap();
+        l.set_nonblocking(true).unwrap();
+        let started = Instant::now();
+        eprintln!("Fixture ready");
+        loop {
+            if let Ok((s, addr)) = l.accept()
+                && addr.ip() == ip
+            {
+                break s;
+            }
+            assert!(started.elapsed() < Duration::from_secs(25));
+            thread::sleep(Duration::from_millis(20));
+        }
+    } else {
+        TcpStream::connect_timeout(&(ip, PORT).into(), Duration::from_secs(5)).unwrap()
+    };
+    socket.set_nonblocking(false).unwrap();
+    let prologue = format!("macdows-disposable-editor/{context}");
+    let mut link = Link::open_with_context(socket, !MAC, prologue.as_bytes()).unwrap();
+    link.approve();
+    assert_eq!(
+        link.rx.recv_timeout(Duration::from_secs(4)).unwrap(),
+        Msg::Approve
+    );
+    link.agreed = true;
+    link
+}
+struct Isolated {
+    system: System,
+    #[cfg(windows)]
+    editor: editor::Fixture,
+    sample: Point,
+    delta: Point,
+    buttons: u8,
+    placed: Option<(Rect, ViewState)>,
+    frames: usize,
+    first: Option<Instant>,
+    pixels: Vec<u8>,
+    hits: usize,
+}
+impl Isolated {
+    fn new() -> Self {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            md_lab_init();
+        }
+        let s = Self {
+            system: System::init(),
+            #[cfg(windows)]
+            editor: editor::Fixture::new(),
+            sample: Point::new(520, 310),
+            delta: Point::default(),
+            buttons: 0,
+            placed: None,
+            frames: 0,
+            first: None,
+            pixels: vec![],
+            hits: 0,
+        };
+        for _ in 0..15 {
+            pump();
+        }
+        eprintln!(
+            "{} desktop {:?} unlocked={} AX={} capture={}",
+            if MAC { "Mac" } else { "Windows" },
+            s.screen(),
+            native::unlocked(),
+            platform::access(),
+            platform::screen()
+        );
+        s
+    }
+    fn ours(&self) -> Source {
+        #[cfg(windows)]
+        {
+            self.editor.src
+        }
+        #[cfg(target_os = "macos")]
+        {
+            panic!("no capture or targeted input on Mac in this test")
+        }
+    }
+}
+impl Desktop for Isolated {
+    type Feed = Stream;
+    fn screen(&self) -> Screen {
+        self.system.screen()
+    }
+    // This test operates in its own in-memory cursor space with zero OS input.
+    fn unlocked(&self) -> bool {
+        true
+    }
+    fn permissions(&self) -> (bool, bool) {
+        (true, !MAC)
+    }
+    fn sample(&self) -> (Point, u8) {
+        (self.sample, self.buttons)
+    }
+    fn grab(&mut self) -> bool {
+        true
+    }
+    fn delta(&mut self) -> (Point, u8) {
+        (std::mem::take(&mut self.delta), self.buttons)
+    }
+    fn release(&mut self, p: Point) {
+        self.sample = p;
+    }
+    fn input(&mut self, p: Point, _held: u8, action: Option<&Input>) {
+        assert!(
+            action.is_none(),
+            "input escaped the intended surface: {action:?} {p:?} in {:?}",
+            self.placed
+        );
+        self.sample = p;
+    }
+    fn pick(&self, p: Point) -> Option<Source> {
+        if MAC {
+            return None;
+        }
+        let src = self.ours();
+        src.geometry().filter(|r| r.contains(p)).map(|_| src)
+    }
+    fn geometry(&self, src: Source) -> Option<Rect> {
+        assert_eq!(src, self.ours());
+        src.geometry()
+    }
+    fn title(&self, src: Source) -> String {
+        assert_eq!(src, self.ours());
+        src.title()
+    }
+    fn stream(&mut self, src: Source, id: u64, video: Video) -> Self::Feed {
+        assert_eq!(src, self.ours());
+        self.system.stream(src, id, video)
+    }
+    fn end_drag(&mut self, src: Source) {
+        assert_eq!(src, self.ours());
+        src.end_drag();
+    }
+    fn place(&mut self, src: Source, r: Rect, mode: Placement) -> bool {
+        assert_eq!(src, self.ours());
+        src.place(r, mode)
+    }
+    fn target(&mut self, src: Source, p: Point, held: u8, i: Option<&Input>) -> bool {
+        assert_eq!(src, self.ours());
+        // No clipboard actions or shortcuts, only this run's known test text.
+        assert!(match i {
+            Some(Input::Text(s)) => s == "AppKit" || s == TEST_TEXT,
+            None | Some(Input::Button(0, _) | Input::Scroll(_, _)) => true,
+            _ => false,
+        });
+        if i.is_some() {
+            self.hits += 1;
+        }
+        self.system.target(src, p, held, i)
+    }
+    fn forget(&mut self, src: Source) {
+        assert_eq!(src, self.ours());
+        src.forget();
+    }
+    fn hit(&self, p: Point) -> bool {
+        let hit = self.system.hit(p);
+        eprintln!("surface hit {p:?} in {:?} => {hit}", self.placed);
+        hit
+    }
+    fn show(&mut self, r: Rect, phase: ViewState, title: &str) {
+        if !MAC {
+            panic!("Only the Mac may present the test window");
+        }
+        self.placed = Some((r, phase));
+        self.system.show(r, phase, title);
+    }
+    fn image(&mut self, f: &media::Frame) {
+        if !MAC {
+            panic!("Only the Mac may present the test window");
+        }
+        assert!(
+            f.w >= 675 && f.w <= 750 && f.h > 400 && f.h <= 460,
+            "incorrect DPI crop {} x {}",
+            f.w,
+            f.h
+        );
+        self.frames += 1;
+        if self.first.is_none() {
+            eprintln!("first image {} × {}", f.w, f.h);
+            self.first = Some(Instant::now());
+        }
+        self.pixels.clone_from(f.pixels.as_ref());
+        self.system.image(f);
+    }
+    fn hide(&mut self, clear: bool) {
+        if !MAC {
+            panic!("Only the Mac may present the test window");
+        }
+        self.placed = None;
+        self.system.hide(clear);
+    }
+    fn minimize(&mut self) {
+        panic!("unexpected minimize")
+    }
+}
+fn pump() {
+    #[cfg(windows)]
+    {
+        native::poll();
+        thread::sleep(Duration::from_millis(2));
+    }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        md_lab_pump();
+    }
+}
+type Lab = Session<Isolated>;
+fn run_until(s: &mut Lab, timeout: u64, exit: impl Fn(&Lab) -> bool) {
+    let t = Instant::now();
+    loop {
+        pump();
+        assert!(s.step(), "disconnected unexpectedly");
+        if exit(s) {
+            return;
+        }
+        assert!(
+            t.elapsed() < Duration::from_millis(timeout),
+            "timeout {:?} {:?}",
+            s.status(),
+            s.d.placed
+        );
+    }
+}
+fn run_ms(s: &mut Lab, n: u64) {
+    let t = Instant::now();
+    run_until(s, n + 4000, |_| t.elapsed() >= Duration::from_millis(n));
+}
+fn main() {
+    let mut s = Lab::new(
+        Isolated::new(),
+        connect(),
+        Layout {
+            mac: Edge::Right,
+            revision: 1,
+        },
+        MAC,
+    );
+    run_until(&mut s, 4500, |s| s.status().ready);
+    run(&mut s);
+    eprintln!("end to end editor test OK");
+}
+
+#[cfg(windows)]
+fn run(s: &mut Lab) {
+    let src = s.d.ours();
+    let surface = s.d.screen();
+    let r = src.geometry().unwrap();
+    let pos = |x: i32| Point::new(x, 712);
+    let place = |x: i32| r.at(x - 270, 692);
+    let start = surface.w - 484;
+    assert!(src.place(place(start), Placement::Follow));
+    pump();
+    s.d.sample = pos(start);
+    s.d.buttons = 1;
+    run_ms(s, 50);
+    let start_time = Instant::now();
+    for n in 0..14 {
+        let x = start + 28 * (n + 1);
+        assert!(src.place(place(x), Placement::Follow));
+        s.d.sample = pos(x);
+        run_ms(s, 9);
+    }
+    run_until(s, 1000, |x| x.status().sending.is_some());
+    run_ms(s, 420);
+    let edge = surface.w - 1;
+    assert!(src.place(place(edge), Placement::Follow));
+    s.d.sample = pos(edge);
+    run_until(s, 1000, |x| x.status().activity == Activity::Driving);
+    for _ in 0..20 {
+        s.d.delta = Point::new(42, 1);
+        run_ms(s, 8);
+    }
+    s.d.buttons = 0;
+    run_until(s, 3000, |_| {
+        src.geometry().is_some_and(|r| r.x >= surface.w)
+    });
+    eprintln!(
+        "real editor outside source display {:?}, elapsed {:?}",
+        src.geometry(),
+        start_time.elapsed()
+    );
+    run_ms(s, 570);
+    eprintln!("AppKit typing observed: {:?}", s.d.editor.text());
+    s.d.delta = Point::new(0, 145);
+    run_ms(s, 40);
+    s.d.buttons = 1;
+    run_ms(s, 50);
+    s.d.buttons = 0;
+    run_ms(s, 40);
+    let then = Instant::now();
+    s.event(NativeEvent {
+        view: false,
+        kind: native::TEXT,
+        a: 0,
+        b: 0,
+        p: Point::default(),
+        text: TEST_TEXT.into(),
+        at: then,
+    });
+    run_until(s, 2400, |s| s.d.editor.text().contains(TEST_TEXT));
+    eprintln!(
+        "typed in actual offscreen editor: {:?} after {:?}, {} inputs",
+        s.d.editor.text(),
+        then.elapsed(),
+        s.d.hits
+    );
+    assert!(src.geometry().unwrap().x >= surface.w);
+    run_ms(s, 700);
+    s.d.delta = Point::new(0, -145);
+    run_ms(s, 60);
+    s.d.buttons = 1;
+    run_ms(s, 50);
+    for _ in 0..19 {
+        s.d.delta = Point::new(-42, 0);
+        run_ms(s, 10);
+    }
+    run_until(s, 1500, |_| src.geometry().is_some_and(|r| r.x < surface.w));
+    s.d.delta = Point::new(-180, 0);
+    run_ms(s, 100);
+    s.d.sample = Point::new(775, 254);
+    run_ms(s, 80);
+    s.d.buttons = 0;
+    run_until(s, 1200, |s| s.status().sending.is_none());
+    let arrived = src.geometry().unwrap();
+    eprintln!("editor arrived back at {arrived:?}");
+    assert!(arrived.contains(Point::new(775, 254)));
+    assert!(s.d.editor.text().contains(TEST_TEXT));
+    // The Mac closes the test link after observing the NSWindow disappear.
+    let finishing = Instant::now();
+    while s.step() {
+        pump();
+        assert!(finishing.elapsed() < Duration::from_secs(3));
+    }
+}
+#[cfg(target_os = "macos")]
+fn run(s: &mut Lab) {
+    let mut transit = false;
+    let mut dropped = None;
+    let mut baseline = vec![];
+    let mut edits = None;
+    let mut saved = false;
+    let mut restored = false;
+    let start = Instant::now();
+    loop {
+        pump();
+        if !s.step() {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(14));
+        let mut rect = Rect::default();
+        let state = unsafe { md_lab_surface(&mut rect) };
+        assert!(state >= 0, "unexpected NSWindow title bar");
+        if !transit && state == 1 {
+            transit = true;
+            eprintln!(
+                "native split window at {rect:?}, elapsed {:?}",
+                start.elapsed()
+            );
+        }
+        if dropped.is_none()
+            && state == 2
+            && s.d
+                .placed
+                .is_some_and(|(_, phase)| phase == ViewState::Drop)
+        {
+            dropped = Some(Instant::now());
+            eprintln!("borderless NSWindow at {rect:?}");
+        }
+        if let Some(t) = dropped {
+            if t.elapsed() > Duration::from_millis(210) && edits.is_none() {
+                baseline = s.d.pixels.clone();
+                while native::next_event().is_some() {}
+                let result = unsafe { md_lab_edit() };
+                // Consume only our own synthetic events before the AppKit loop runs again.
+                while let Some(ev) = native::next_event() {
+                    if ev.view
+                        && (ev.kind == native::BUTTON
+                            || (ev.kind == native::TEXT && ev.text == "AppKit"))
+                    {
+                        s.event(ev);
+                    }
+                }
+                eprintln!("native view accepted synthetic click + key (2=both): {result}");
+                edits = Some(result);
+            }
+            if !saved && t.elapsed() > Duration::from_millis(1050) {
+                let changed =
+                    s.d.pixels
+                        .iter()
+                        .zip(&baseline)
+                        .filter(|(a, b)| a != b)
+                        .count();
+                eprintln!(
+                    "changed editor bytes displayed: {changed}, frames received {} after {:?}",
+                    s.d.frames,
+                    t.elapsed()
+                );
+                assert!(changed > 250);
+                saved = unsafe { md_lab_export() } == 1;
+                assert!(saved);
+            }
+            if saved && state == 0 && s.status().receiving.is_none() {
+                restored = true;
+                break;
+            }
+        }
+    }
+    assert!(transit && saved && restored);
+}

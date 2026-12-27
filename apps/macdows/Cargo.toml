@@ -4,15 +4,24 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+desktop-test = []
+
+[[example]]
+name = "desktop"
+required-features = ["desktop-test"]
+
+[[example]]
+name = "edge"
+required-features = ["desktop-test"]
+
 [dependencies]
 macdows-core = { path = "../../crates/macdows-core" }
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow"] }
-enigo = { version = "0.6.1", default-features = false }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 snow = "0.10.3"
-xcap = "0.11"
 if-addrs = "0.16.0"
 jpeg-encoder = { version = "0.7.1", features = ["simd"] }
 zune-jpeg = "0.5.19"

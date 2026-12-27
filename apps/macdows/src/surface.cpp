@@ -60,7 +60,8 @@ struct State{
     int phase=MD_TRANSIT;
     POINT anchor{};
     bool active=false,focused=false,closing=false,clipped=false;
-    bool tracking=false;
+    bool requested=false;
+    RECT limit{};
     int held=0;
     wchar_t high=0;
     Renderer renderer;
@@ -81,7 +82,8 @@ void drawPad(HWND hwnd,HDC dc){
         DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Microsoft YaHei UI");
     HGDIOBJ prev=SelectObject(dc,font);
     SetTextColor(dc,RGB(224,239,255));SetBkMode(dc,TRANSPARENT);
-    DrawTextW(dc,L"正在使用 Mac    ·    Esc 返回",-1,&rc,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+    const auto label=st.focused?L"正在使用 Mac    ·    Esc 返回":L"鼠标在 Mac   ·   单击接入键盘";
+    DrawTextW(dc,label,-1,&rc,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
     SelectObject(dc,prev);DeleteObject(font);
 }
 bool key(HWND hwnd,UINT message,WPARAM w){
@@ -140,15 +142,21 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         return TRUE;
     }
     if(msg==WM_SETFOCUS){
-        if(pad)st.focused=true;
         if(!pad && st.phase!=MD_TRANSIT)md_emit(MD_VIEW,MD_ACTIVATE,0,0,0,0,nullptr);
     }
     if(msg==WM_KILLFOCUS && !st.closing){
         if(pad && st.clipped){ClipCursor(nullptr);st.clipped=false;}
         st.high=0;
-        md_emit(target,MD_BLUR,0,0,0,0,nullptr);
+        if(!pad||st.focused)md_emit(target,MD_BLUR,0,0,0,0,nullptr);
     }
     if((pad&&!st.active)||(!pad&&st.phase==MD_TRANSIT))return DefWindowProcW(hwnd,msg,w,l);
+    if(pad && !st.focused){
+        if(msg==WM_MOUSEACTIVATE)return MA_ACTIVATE;
+        if(msg==WM_MOUSEMOVE && !st.requested){
+            st.requested=true;
+            SetForegroundWindow(hwnd);
+        }
+    }
     if(msg==WM_CHAR||msg==WM_SYSCHAR||msg==WM_KEYDOWN||msg==WM_SYSKEYDOWN){
         if(key(hwnd,msg,w))return 0;
     }
@@ -215,18 +223,18 @@ int md_start_pad(){
     auto s=md_display();
     int w=238*s.scale/1000,h=54*s.scale/1000;
     int x=s.work.x+(s.work.w-w)/2,y=s.work.y+s.work.h-h-18;
-    st.prev=GetForegroundWindow();st.focused=false;
+    st.prev=GetForegroundWindow();st.focused=false;st.requested=false;
     st.active=true;
     st.anchor={x+w/2,y+h/2};
-    SetWindowPos(st.pad,HWND_TOPMOST,x,y,w,h,SWP_SHOWWINDOW);
-    SetForegroundWindow(st.pad);
-    if(GetForegroundWindow()==st.pad)SetFocus(st.pad);
-    UpdateWindow(st.pad);
-    SetCursorPos(st.anchor.x,st.anchor.y);
-    SetCursor(nullptr);
-    if(GetForegroundWindow()==st.pad){
-        RECT box{x+2,y+2,x+w-2,y+h-2};st.clipped=ClipCursor(&box)!=0;
+    st.limit={x+2,y+2,x+w-2,y+h-2};
+    if(!SetWindowPos(st.pad,HWND_TOPMOST,x,y,w,h,SWP_NOACTIVATE|SWP_SHOWWINDOW)
+        || !SetCursorPos(st.anchor.x,st.anchor.y)){
+        st.active=false;ShowWindow(st.pad,SW_HIDE);return 0;
     }
+    SetForegroundWindow(st.pad);
+    if(GetForegroundWindow()==st.pad){SetFocus(st.pad);st.focused=true;}
+    UpdateWindow(st.pad);
+    SetCursor(nullptr);
     return IsWindowVisible(st.pad)!=0;
 }
 void md_stop_pad(MdPoint p){
@@ -246,6 +254,16 @@ void md_stop_pad(MdPoint p){
 }
 MdPoint md_delta(){
     if(!st.active)return {};
+    // Foreground activation may finish asynchronously. Never confuse a
+    // pending request with a real focus loss. The mouse can always return
+    // even if activation is deferred until the first natural click.
+    if(GetForegroundWindow()==st.pad){
+        if(!st.focused){
+            st.focused=true;SetFocus(st.pad);
+            InvalidateRect(st.pad,nullptr,FALSE);
+        }
+        if(!st.clipped)st.clipped=ClipCursor(&st.limit)!=0;
+    }
     if(GetAsyncKeyState(VK_ESCAPE)<0){
         md_emit(MD_PAD,MD_DISMISS,0,0,0,0,nullptr);return {};
     }
@@ -293,6 +311,11 @@ void md_view_hide(){
     }
 }
 void md_view_minimize(){if(st.view)ShowWindow(st.view,SW_MINIMIZE);}
+void md_view_conceal(){
+    if(st.view){st.phase=MD_TRANSIT;st.held=0;
+        if(GetCapture()==st.view)ReleaseCapture();
+        ShowWindow(st.view,SW_HIDE);}
+}
 void md_shutdown(){
     md_stop_pad({md_display().w/2,md_display().h/2});
     st.closing=true;

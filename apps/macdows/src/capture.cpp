@@ -28,7 +28,7 @@ struct Camera {
     void *pixels{};
     int dibw{},dibh{};
     ULONGLONG last{};
-    bool gpu=false;
+    bool gpu=false,preview=false,attempted=false;
     com_ptr<ID3D11Device> device;
     com_ptr<ID3D11DeviceContext> ctx;
     com_ptr<ID3D11Texture2D> staging;
@@ -95,14 +95,26 @@ struct Camera {
     int read(MdPixels *out){
         DWORD pid=0;
         if(!GetWindowThreadProcessId(window,&pid)||pid!=owner.pid)return -1;
+        RECT r{};GetWindowRect(window,&r);
+        const bool gone=MonitorFromRect(&r,MONITOR_DEFAULTTONULL)==nullptr;
+        if(!preview||gone){
+            // Give the first slice a frame before D3D device setup. Once
+            // fully parked, never interleave stale DWM frames with fresh GDI
+            // paints: alternating producers can make text appear to blink.
+            preview=true;
+            last=GetTickCount64();
+            if(paint(out)==1)return 1;
+        }
+        if(!attempted){
+            attempted=true;
+            try{start(window);gpu=true;}catch(...){gpu=false;}
+        }
         if(gpu){
             try{
                 if(next(out)==1){last=GetTickCount64();return 1;}
             }catch(...){gpu=false;}
         }
         auto now=GetTickCount64();
-        RECT r{};GetWindowRect(window,&r);
-        const bool gone=MonitorFromRect(&r,MONITOR_DEFAULTTONULL)==nullptr;
         if(!gpu||now-last>=(gone?16u:110u)){
             last=now;return paint(out);
         }
@@ -150,6 +162,9 @@ struct Camera {
 };
 }
 void *md_camera(MdSource src){
+    // Extended DWM bounds are physical pixels. Without a matching DPI
+    // context, GetWindowRect can report logical coordinates on this worker.
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     auto hwnd=(HWND)(uintptr_t)src.window;
     DWORD owner=0;
     if(!src.window||!src.pid||!GetWindowThreadProcessId(hwnd,&owner)||owner!=src.pid)return nullptr;
@@ -159,7 +174,6 @@ void *md_camera(MdSource src){
     try{
         auto cap=std::make_unique<Camera>();
         cap->window=hwnd;cap->owner=src;
-        try{cap->start(hwnd);cap->gpu=true;}catch(...){cap->gpu=false;}
         return cap.release();
     }catch(...){winrt::uninit_apartment();return nullptr;}
 }

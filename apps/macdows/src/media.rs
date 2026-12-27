@@ -58,7 +58,7 @@ impl Frame {
         for (y, row) in dst.chunks_exact_mut(w * 4).enumerate() {
             let top = &src.bytes[(4 * y + 1) * src.h / (4 * h) * src.stride..];
             let bottom = &src.bytes[(4 * y + 3) * src.h / (4 * h) * src.stride..];
-            for (&(a, b), p) in lut.iter().zip(row.chunks_exact_mut(4)) {
+            for (&(a, b), p) in lut.iter().zip(row.as_chunks_mut::<4>().0) {
                 for k in 0..3 {
                     p[k] = ((top[a + k] as u16
                         + top[b + k] as u16
@@ -168,7 +168,7 @@ impl Encoder {
         let mut samples = 0;
         let mut uniform = 0;
         if !small {
-            for group in raw.chunks_exact(12).step_by(347) {
+            for group in raw.as_chunks::<12>().0.iter().step_by(347) {
                 uniform += usize::from(group[0..3] == group[4..7] && group[0..3] == group[8..11]);
                 samples += 1;
             }

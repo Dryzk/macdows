@@ -31,7 +31,6 @@ pub const TEXT: i32 = 4;
 pub const KEY: i32 = 5;
 pub const BLUR: i32 = 6;
 pub const DISMISS: i32 = 7;
-pub const SIZE: i32 = 8;
 pub const WATCHDOG: i32 = 9;
 pub const ACTIVATE: i32 = 10;
 pub const ZOOM: i32 = 11;
@@ -57,11 +56,13 @@ unsafe extern "C" {
     fn md_pointer() -> Point;
     fn md_buttons() -> i32;
     fn md_mouse(p: Point, kind: i32, a: i32, b: i32, held: i32);
-    fn md_place_cursor(p: Point);
+    fn md_keyboard(key: i32, modifiers: i32, utf8: *const c_char);
+    fn md_unlocked() -> i32;
     fn md_pick(p: Point) -> Source;
     fn md_bounds_of(src: Source, r: *mut Rect) -> i32;
     fn md_caption(src: Source, out: *mut c_char, n: i32) -> i32;
     fn md_end_drag(src: Source);
+    fn md_moving(src: Source) -> i32;
     fn md_place(src: Source, r: Rect, mode: Placement) -> i32;
     fn md_forget(src: Source);
     fn md_target(
@@ -85,6 +86,7 @@ unsafe extern "C" {
     fn md_view_position(r: Rect, phase: ViewState, name: *const c_char);
     fn md_view_pixels(bgra: *const u8, w: i32, h: i32);
     fn md_view_hide();
+    fn md_view_conceal();
     fn md_view_minimize();
     fn md_view_at(p: Point) -> i32;
 }
@@ -100,14 +102,22 @@ pub fn buttons() -> u8 {
 pub fn mouse(p: Point, kind: i32, a: i32, b: i32, held: u8) {
     unsafe { md_mouse(p, kind, a, b, held.into()) }
 }
-pub fn warp(p: Point) {
-    unsafe { md_place_cursor(p) }
+pub fn keyboard(key: u16, modifiers: u8, text: &str) {
+    if let Ok(s) = CString::new(text) {
+        unsafe { md_keyboard(key as i32, modifiers as i32, s.as_ptr()) }
+    }
+}
+pub fn unlocked() -> bool {
+    unsafe { md_unlocked() != 0 }
 }
 pub fn pick(p: Point) -> Option<Source> {
     let s = unsafe { md_pick(p) };
     (s.window != 0 && s.pid != 0 && s.pid != std::process::id()).then_some(s)
 }
 impl Source {
+    pub fn moving(self) -> bool {
+        unsafe { md_moving(self) != 0 }
+    }
     pub fn geometry(self) -> Option<Rect> {
         let mut r = Rect::default();
         let status = unsafe { md_bounds_of(self, &mut r) };
@@ -277,6 +287,9 @@ pub fn image(pixels: &[u8], w: i32, h: i32) {
 }
 pub fn hide() {
     unsafe { md_view_hide() }
+}
+pub fn conceal() {
+    unsafe { md_view_conceal() }
 }
 pub fn minimize() {
     unsafe { md_view_minimize() }

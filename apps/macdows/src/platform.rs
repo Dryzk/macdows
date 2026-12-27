@@ -1,13 +1,22 @@
-use crate::net::Input;
-use eframe::egui::{self, Event};
-use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
+//! Production desktop adapter. Session tests supply a pair of isolated desktops,
+//! so their simulated keys cannot reach applications on the developer's machines.
+use crate::{
+    media::{Encoder, Frame},
+    native::{self, Camera, Placement, Source, ViewState},
+    wire::{Input, Video},
+};
+use macdows_core::{Point, Rect, Screen};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
 
 #[cfg(windows)]
 mod imp {
-    use windows_sys::Win32::{
-        Foundation::POINT,
-        UI::{Input::KeyboardAndMouse::GetAsyncKeyState, WindowsAndMessaging::*},
-    };
     pub fn access() -> bool {
         true
     }
@@ -15,32 +24,6 @@ mod imp {
         true
     }
     pub fn settings(_: bool) {}
-    pub fn down() -> bool {
-        unsafe { GetAsyncKeyState(1) < 0 }
-    }
-    pub fn size() -> (i32, i32) {
-        unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
-    }
-    pub fn cursor() -> (i32, i32) {
-        unsafe {
-            let mut p = POINT::default();
-            GetCursorPos(&mut p);
-            (p.x, p.y)
-        }
-    }
-    pub fn warp(x: i32, y: i32) {
-        unsafe {
-            SetCursorPos(x, y);
-        }
-    }
-    pub fn activate(id: u32, _pid: u32) {
-        unsafe {
-            SetForegroundWindow(id as usize as _);
-        }
-    }
-    pub fn hit(id: u32, x: i32, y: i32) -> bool {
-        unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) as usize as u32 == id }
-    }
 }
 #[cfg(target_os = "macos")]
 mod imp {
@@ -48,11 +31,7 @@ mod imp {
         fn md_access() -> i32;
         fn md_screen() -> i32;
         fn md_request_screen();
-        fn md_down() -> i32;
-        fn md_bounds(w: *mut i32, h: *mut i32);
-        fn md_cursor(x: *mut i32, y: *mut i32);
-        fn md_warp(x: i32, y: i32);
-        fn md_activate(pid: i32);
+        fn md_request_access();
     }
     pub fn access() -> bool {
         unsafe { md_access() != 0 }
@@ -61,10 +40,12 @@ mod imp {
         unsafe { md_screen() != 0 }
     }
     pub fn settings(video: bool) {
-        if video {
-            unsafe { md_request_screen() }
-        } else {
-            let _ = enigo::Enigo::new(&enigo::Settings::default());
+        unsafe {
+            if video {
+                md_request_screen()
+            } else {
+                md_request_access()
+            }
         }
         let pane = if video {
             "ScreenCapture"
@@ -77,185 +58,234 @@ mod imp {
             ))
             .status();
     }
-    pub fn down() -> bool {
-        unsafe { md_down() != 0 }
-    }
-    pub fn size() -> (i32, i32) {
-        let (mut w, mut h) = (0, 0);
-        unsafe { md_bounds(&mut w, &mut h) };
-        (w, h)
-    }
-    pub fn cursor() -> (i32, i32) {
-        let (mut x, mut y) = (0, 0);
-        unsafe { md_cursor(&mut x, &mut y) };
-        (x, y)
-    }
-    pub fn warp(x: i32, y: i32) {
-        unsafe { md_warp(x, y) }
-    }
-    pub fn activate(_: u32, pid: u32) {
-        unsafe { md_activate(pid as i32) }
-    }
-    pub fn hit(id: u32, x: i32, y: i32) -> bool {
-        xcap::Window::all()
-            .unwrap_or_default()
-            .into_iter()
-            .find(|w| {
-                let (Ok(l), Ok(t), Ok(a), Ok(b)) = (w.x(), w.y(), w.width(), w.height()) else {
-                    return false;
-                };
-                (l..l + a as i32).contains(&x) && (t..t + b as i32).contains(&y)
-            })
-            .and_then(|w| w.id().ok())
-            == Some(id)
-    }
 }
 pub use imp::*;
 
-pub fn translate(e: &Event) -> Option<Input> {
-    match e {
-        Event::Text(t) | Event::Ime(egui::ImeEvent::Commit(t))
-            if t.len() <= 1024 && !t.contains('\0') =>
-        {
-            Some(Input::Text(t.clone()))
-        }
-        Event::Copy => Some(Input::Key("C".into(), true, false, false)),
-        Event::Cut => Some(Input::Key("X".into(), true, false, false)),
-        Event::Paste(_) => Some(Input::Key("V".into(), true, false, false)),
-        Event::Key {
-            key,
-            pressed: true,
-            modifiers: m,
-            ..
-        } => {
-            let name = format!("{key:?}");
-            if special(&name).is_some() || (m.command || m.alt) && name.len() == 1 {
-                Some(Input::Key(name, m.command, m.shift, m.alt))
-            } else {
-                None
-            }
-        }
-        Event::PointerButton {
-            button, pressed, ..
-        } => {
-            let b = match button {
-                egui::PointerButton::Primary => 0,
-                egui::PointerButton::Secondary => 1,
-                egui::PointerButton::Middle => 2,
-                _ => return None,
-            };
-            Some(Input::Button(b, *pressed))
-        }
-        Event::MouseWheel { unit, delta, .. } if delta.y != 0.0 => {
-            let dy = if *unit == egui::MouseWheelUnit::Point {
-                delta.y / 30.
-            } else {
-                delta.y
-            };
-            Some(Input::Scroll(
-                (-dy.signum() * dy.abs().round().clamp(1., 6.)) as i32,
-            ))
-        }
-        _ => None,
+pub trait Feed {
+    fn healthy(&self) -> bool;
+}
+struct Monitor {
+    stopped: AtomicBool,
+    alive: AtomicU64,
+    start: Instant,
+}
+impl Monitor {
+    fn now(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64
     }
 }
-fn special(k: &str) -> Option<Key> {
-    Some(match k {
-        "ArrowLeft" => Key::LeftArrow,
-        "ArrowRight" => Key::RightArrow,
-        "ArrowDown" => Key::DownArrow,
-        "ArrowUp" => Key::UpArrow,
-        "Tab" => Key::Tab,
-        "Backspace" => Key::Backspace,
-        "Enter" => Key::Return,
-        "Delete" => Key::Delete,
-        "Home" => Key::Home,
-        "End" => Key::End,
-        "PageUp" => Key::PageUp,
-        "PageDown" => Key::PageDown,
-        _ => return None,
-    })
-}
-const BUTTONS: [Button; 3] = [Button::Left, Button::Right, Button::Middle];
-pub struct Controls {
-    device: Enigo,
-    held: [bool; 3],
-}
-impl Controls {
-    pub fn new() -> Option<Self> {
-        let device = Enigo::new(&Settings {
-            open_prompt_to_get_permissions: false,
-            ..Default::default()
-        })
-        .ok()?;
-        Some(Self {
-            device,
-            held: [false; 3],
-        })
-    }
-    pub fn release(&mut self) {
-        for (i, b) in BUTTONS.iter().enumerate() {
-            if self.held[i] {
-                let _ = self.device.button(*b, Direction::Release);
-                self.held[i] = false;
-            }
-        }
-    }
-    pub fn move_to(&mut self, x: i32, y: i32) {
-        let _ = self.device.move_mouse(x, y, Coordinate::Abs);
-    }
-    pub fn apply(&mut self, input: Input) {
-        use Direction::{Click, Press, Release};
-        match input {
-            Input::Scroll(n) => {
-                let _ = self.device.scroll(n.clamp(-10, 10), Axis::Vertical);
-            }
-            Input::Button(b, down) if b < 3 => {
-                let idx = b as usize;
-                if self.held[idx] != down {
-                    let _ = self
-                        .device
-                        .button(BUTTONS[idx], if down { Press } else { Release });
-                    self.held[idx] = down;
-                }
-            }
-            Input::Text(s) if s.len() <= 1024 && !s.contains('\0') => {
-                let _ = self.device.text(&s);
-            }
-            Input::Key(k, cmd, shift, alt) => {
-                let Some(key) = special(&k).or_else(|| {
-                    if k.len() == 1 && (cmd || alt) && k.as_bytes()[0].is_ascii_alphabetic() {
-                        Some(Key::Unicode(k.as_bytes()[0].to_ascii_lowercase() as char))
-                    } else {
-                        None
-                    }
-                }) else {
-                    return;
-                };
-                let command = if cfg!(target_os = "macos") {
-                    Key::Meta
-                } else {
-                    Key::Control
-                };
-                let mods = [(cmd, command), (shift, Key::Shift), (alt, Key::Alt)];
-                for (active, m) in mods {
-                    if active {
-                        let _ = self.device.key(m, Press);
-                    }
-                }
-                let _ = self.device.key(key, Click);
-                for (active, m) in mods.into_iter().rev() {
-                    if active {
-                        let _ = self.device.key(m, Release);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-}
-impl Drop for Controls {
+pub struct Stream(Arc<Monitor>);
+impl Drop for Stream {
     fn drop(&mut self) {
-        self.release();
+        self.0.stopped.store(true, Ordering::Release);
+    }
+}
+impl Feed for Stream {
+    fn healthy(&self) -> bool {
+        !self.0.stopped.load(Ordering::Acquire)
+            && self
+                .0
+                .now()
+                .saturating_sub(self.0.alive.load(Ordering::Acquire))
+                < 3500
+    }
+}
+impl Stream {
+    fn start(src: Source, id: u64, video: Video) -> Self {
+        let work = Arc::new(Monitor {
+            stopped: AtomicBool::new(false),
+            alive: AtomicU64::new(0),
+            start: Instant::now(),
+        });
+        let status = work.clone();
+        thread::spawn(move || {
+            capture(src, id, video, &status);
+            status.stopped.store(true, Ordering::Release);
+        });
+        Self(work)
+    }
+}
+fn capture(src: Source, id: u64, video: Video, status: &Monitor) {
+    let Some(mut cam) = Camera::new(src) else {
+        return;
+    };
+    let mut encoder = Encoder::default();
+    let mut failed = 0;
+    let mut first = true;
+    while !status.stopped.load(Ordering::Acquire) {
+        let cycle = Instant::now();
+        status.alive.store(status.now(), Ordering::Release);
+        if first && status.now() > 3000 {
+            break;
+        }
+        if !video.ready() {
+            thread::sleep(Duration::from_millis(2));
+            continue;
+        }
+        let delay = match cam.next_frame() {
+            Err(()) => {
+                failed += 1;
+                if failed >= 5 {
+                    break;
+                }
+                20
+            }
+            Ok(None) => 5,
+            Ok(Some(frame)) => {
+                failed = 0;
+                match encoder.encode(&frame) {
+                    Ok(Some(packet)) => {
+                        if status.stopped.load(Ordering::Acquire) || !video.push(id, packet) {
+                            break;
+                        }
+                        first = false;
+                    }
+                    Err(_) => break,
+                    Ok(None) => {}
+                }
+                16
+            }
+        };
+        if let Some(time) = Duration::from_millis(delay).checked_sub(cycle.elapsed()) {
+            thread::sleep(time);
+        }
+    }
+}
+
+pub trait Desktop {
+    type Feed: Feed;
+    fn screen(&self) -> Screen;
+    fn unlocked(&self) -> bool;
+    fn permissions(&self) -> (bool, bool);
+    fn sample(&self) -> (Point, u8);
+    fn grab(&mut self) -> bool;
+    fn delta(&mut self) -> (Point, u8);
+    fn release(&mut self, p: Point);
+    fn input(&mut self, p: Point, held: u8, action: Option<&Input>);
+
+    fn pick(&self, p: Point) -> Option<Source>;
+    fn geometry(&self, src: Source) -> Option<Rect>;
+    fn title(&self, src: Source) -> String;
+    fn stream(&mut self, src: Source, id: u64, video: Video) -> Self::Feed;
+    fn end_drag(&mut self, src: Source);
+    fn moving(&self, _src: Source) -> bool {
+        false
+    }
+    fn place(&mut self, src: Source, r: Rect, mode: Placement) -> bool;
+    fn target(&mut self, src: Source, p: Point, held: u8, input: Option<&Input>) -> bool;
+    fn forget(&mut self, src: Source);
+
+    fn hit(&self, p: Point) -> bool;
+    fn show(&mut self, r: Rect, phase: ViewState, title: &str);
+    fn image(&mut self, f: &Frame);
+    fn hide(&mut self, clear: bool);
+    fn minimize(&mut self);
+}
+
+pub struct System;
+impl System {
+    pub fn init() -> Self {
+        native::init();
+        Self
+    }
+}
+impl Drop for System {
+    fn drop(&mut self) {
+        native::shutdown();
+    }
+}
+
+fn command(input: Option<&Input>) -> (i32, i32, i32, &str) {
+    match input {
+        None => (native::MOVE, 0, 0, ""),
+        Some(Input::Text(s)) => (native::TEXT, 0, 0, s),
+        Some(Input::Key(k, m)) => (native::KEY, *k as i32, *m as i32, ""),
+        Some(Input::Button(n, b)) => (native::BUTTON, *n as i32, *b as i32, ""),
+        Some(Input::Scroll(y, x)) => (native::SCROLL, *y, *x, ""),
+    }
+}
+impl Desktop for System {
+    type Feed = Stream;
+    fn screen(&self) -> Screen {
+        native::screen()
+    }
+    fn unlocked(&self) -> bool {
+        native::unlocked()
+    }
+    fn permissions(&self) -> (bool, bool) {
+        (access(), screen())
+    }
+    fn sample(&self) -> (Point, u8) {
+        (native::pointer(), native::buttons())
+    }
+    fn grab(&mut self) -> bool {
+        native::start_pad()
+    }
+    fn delta(&mut self) -> (Point, u8) {
+        (native::delta(), native::buttons())
+    }
+    fn release(&mut self, p: Point) {
+        native::stop_pad(p)
+    }
+    fn input(&mut self, p: Point, held: u8, action: Option<&Input>) {
+        match action {
+            Some(Input::Text(t)) => native::keyboard(0, 0, t),
+            Some(Input::Key(k, m)) => native::keyboard(*k, *m, ""),
+            _ => {
+                let (kind, a, b, _) = command(action);
+                native::mouse(p, kind, a, b, held);
+                #[cfg(windows)]
+                if kind == native::SCROLL && a != 0 && b != 0 {
+                    native::mouse(p, kind, 0, b, held);
+                }
+            }
+        }
+    }
+    fn pick(&self, p: Point) -> Option<Source> {
+        native::pick(p)
+    }
+    fn geometry(&self, src: Source) -> Option<Rect> {
+        src.geometry()
+    }
+    fn title(&self, src: Source) -> String {
+        src.title()
+    }
+    fn stream(&mut self, src: Source, id: u64, video: Video) -> Stream {
+        Stream::start(src, id, video)
+    }
+    fn end_drag(&mut self, src: Source) {
+        src.end_drag()
+    }
+    fn moving(&self, src: Source) -> bool {
+        src.moving()
+    }
+    fn place(&mut self, src: Source, r: Rect, mode: Placement) -> bool {
+        src.place(r, mode)
+    }
+    fn target(&mut self, src: Source, p: Point, held: u8, input: Option<&Input>) -> bool {
+        let (k, a, b, text) = command(input);
+        src.target(p, k, a, b, held, text)
+    }
+    fn forget(&mut self, src: Source) {
+        src.forget()
+    }
+    fn hit(&self, p: Point) -> bool {
+        native::view_at(p)
+    }
+    fn show(&mut self, r: Rect, phase: ViewState, title: &str) {
+        native::display(r, phase, title)
+    }
+    fn image(&mut self, f: &Frame) {
+        native::image(&f.pixels, f.w as i32, f.h as i32)
+    }
+    fn hide(&mut self, clear: bool) {
+        if clear {
+            native::hide()
+        } else {
+            native::conceal()
+        }
+    }
+    fn minimize(&mut self) {
+        native::minimize()
     }
 }

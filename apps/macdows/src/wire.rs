@@ -121,6 +121,8 @@ pub enum Msg {
         source: Rect,
     },
     Place(u64, Rect, Aspect),
+    Presented(u64),
+    Size(u64, i32, i32),
     End(u64),
     Point(u64, u16, u16, Option<Input>),
     Resize(u64, i32, i32),
@@ -250,9 +252,9 @@ fn read_block(s: &mut TcpStream) -> Result<Vec<u8>> {
     Ok(b)
 }
 
-fn handshake(s: &mut TcpStream, initiator: bool) -> Result<(String, Cipher)> {
-    let builder = snow::Builder::new("Noise_NN_25519_ChaChaPoly_BLAKE2s".parse()?)
-        .prologue(b"macdows-pair-v2")?;
+fn handshake(s: &mut TcpStream, initiator: bool, context: &[u8]) -> Result<(String, Cipher)> {
+    let builder =
+        snow::Builder::new("Noise_NN_25519_ChaChaPoly_BLAKE2s".parse()?).prologue(context)?;
     let mut h = if initiator {
         builder.build_initiator()?
     } else {
@@ -483,11 +485,18 @@ pub struct Link {
     socket: TcpStream,
 }
 impl Link {
-    fn open(mut socket: TcpStream, initiator: bool) -> Result<Self> {
+    fn open(socket: TcpStream, initiator: bool) -> Result<Self> {
+        Self::open_with_context(socket, initiator, b"macdows-pair-v2")
+    }
+    pub(crate) fn open_with_context(
+        mut socket: TcpStream,
+        initiator: bool,
+        context: &[u8],
+    ) -> Result<Self> {
         socket.set_read_timeout(Some(Duration::from_secs(3)))?;
         socket.set_write_timeout(Some(Duration::from_secs(2)))?;
         socket.set_nodelay(true)?;
-        let (code, c) = handshake(&mut socket, initiator)?;
+        let (code, c) = handshake(&mut socket, initiator, context)?;
         let (queue, commands) = mpsc::sync_channel(512);
         let (events, rx) = mpsc::sync_channel(512);
         let (video, frames) = mpsc::sync_channel::<(u64, Vec<u8>)>(2);
@@ -629,7 +638,7 @@ pub mod tests {
     }
     fn image(w: usize, h: usize, seed: usize) -> Vec<u8> {
         let mut v = vec![0; w * h * 4];
-        for (i, p) in v.chunks_exact_mut(4).enumerate() {
+        for (i, p) in v.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let x = i % w;
             let y = (i / w) + seed;
             let color = if y % 50 < 3 {

@@ -7,7 +7,8 @@
 #import "native.h"
 
 static atomic_int mx,my;
-static atomic_bool driving,hitView;
+static atomic_bool driving;
+static atomic_int viewNumber;
 static atomic_uint_fast64_t latestBeat;
 static MdRect work;
 static int screenW,screenH;
@@ -149,7 +150,6 @@ static void watch(NSUInteger turn){
         }
         if(down && !self.isKeyWindow)[self makeKeyAndOrderFront:nil];
         if(move){
-            atomic_store(&hitView,true);
             md_emit(MD_VIEW,MD_MOVE,0,0,x,y,NULL);
         }else if(e.buttonNumber<=2){
             md_emit(MD_VIEW,MD_BUTTON,(int)e.buttonNumber,down?MIN(2,(int)e.clickCount):0,x,y,NULL);
@@ -251,6 +251,7 @@ void md_view_position(MdRect r,int phase,const char *name){
             if(title)view.title=title;
             BOOL transit=phase==MD_TRANSIT;
             view.ignoresMouseEvents=transit;
+            view.hasShadow=!transit;
             view.phase=phase;
             if(view.level!=(transit?NSFloatingWindowLevel:NSNormalWindowLevel))view.level=transit?NSFloatingWindowLevel:NSNormalWindowLevel;
             [view setFrame:nsRect(r) display:NO animate:NO];
@@ -260,6 +261,7 @@ void md_view_position(MdRect r,int phase,const char *name){
                 [NSApp activate];
                 view.phase=MD_WINDOW;
             }else if(!view.isVisible && !view.isMiniaturized)[view orderFrontRegardless];
+            atomic_store(&viewNumber,transit?0:(int)view.windowNumber);
         });
     }
 }
@@ -295,11 +297,39 @@ void md_view_hide(void){
         if(view.isMiniaturized)[view deminiaturize:nil];
         [view orderOut:nil];
         view.contentView.layer.contents=nil;
-        view.phase=MD_TRANSIT;atomic_store(&hitView,false);
+        view.phase=MD_TRANSIT;atomic_store(&viewNumber,0);
     });
 }
 void md_view_minimize(void){ dispatch_async(dispatch_get_main_queue(),^{[view miniaturize:nil];}); }
-int md_view_at(MdPoint p){return atomic_load(&hitView);}
+void md_view_conceal(void){
+    atomic_store(&viewNumber,0);
+    dispatch_async(dispatch_get_main_queue(),^{
+        view.phase=MD_TRANSIT;
+        [view orderOut:nil];
+    });
+}
+int md_view_at(MdPoint p){
+    int target=atomic_load(&viewNumber);if(!target)return 0;
+    @autoreleasepool{
+        NSArray *windows=CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
+        for(NSDictionary *w in windows){
+            if([w[(id)kCGWindowLayer] intValue]>NSStatusWindowLevel || [w[(id)kCGWindowAlpha] doubleValue]<0.01)continue;
+            CGRect bounds=CGRectZero;
+            CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds],&bounds);
+            if(CGRectContainsPoint(bounds,CGPointMake(p.x,p.y))){
+                BOOL match=[w[(id)kCGWindowNumber] intValue]==target;
+#ifdef MD_DESKTOP_TEST
+                if(!match)fprintf(stderr,"view behind another layer (level %d, own %d), own AppKit rect %.0f %.0f %.0f %.0f, level %ld, same id %d\n",
+                    [w[(id)kCGWindowLayer] intValue], [w[(id)kCGWindowOwnerPID] intValue]==NSProcessInfo.processInfo.processIdentifier,
+                    view.frame.origin.x,desktopHeight()-NSMaxY(view.frame),view.frame.size.width,view.frame.size.height,
+                    (long)view.level,view.windowNumber==target);
+#endif
+                return match;
+            }
+        }
+        return 0;
+    }
+}
 void md_shutdown(void){
     atomic_store(&driving,false);
     dispatch_async(dispatch_get_main_queue(),^{
@@ -309,3 +339,64 @@ void md_shutdown(void){
         @synchronized(lock){if(pending)CGImageRelease(pending);pending=NULL;queued=NO;}
     });
 }
+
+#ifdef MD_DESKTOP_TEST
+// Only linked into the opt-in integration build. Exercise the real NSWindow
+// on AppKit's main thread. Events are delivered to this view alone.
+void md_lab_init(void){
+    @autoreleasepool{
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        [NSApp finishLaunching];
+    }
+}
+void md_lab_pump(void){
+    @autoreleasepool{
+        NSDate *until=[NSDate dateWithTimeIntervalSinceNow:0.002];
+        for(int i=0;i<64;i++){
+            NSEvent *e=[NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until
+                    inMode:NSDefaultRunLoopMode dequeue:YES];
+            if(!e)break;
+            [NSApp sendEvent:e];
+        }
+        [NSApp updateWindows];
+    }
+}
+int md_lab_surface(MdRect *out){
+    @autoreleasepool{
+        if(!view.isVisible||!view.contentView.layer.contents)return 0;
+        if((view.styleMask&NSWindowStyleMaskTitled)!=0)return -1;
+        NSRect r=view.frame;
+        *out=(MdRect){round(r.origin.x),round(desktopHeight()-NSMaxY(r)),round(r.size.width),round(r.size.height)};
+        return view.phase==MD_TRANSIT?1:2;
+    }
+}
+int md_lab_export(void){
+    @autoreleasepool{
+        // Read this test window's own bitmap. No desktop screenshot is requested.
+        CGImageRef frame=(__bridge CGImageRef)view.contentView.layer.contents;
+        if(!frame||CFGetTypeID(frame)!=CGImageGetTypeID())return 0;
+        NSBitmapImageRep *bitmap=[[NSBitmapImageRep alloc] initWithCGImage:frame];
+        NSData *data=[bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        return [data writeToFile:@"remote-editor.png" atomically:YES];
+    }
+}
+int md_lab_edit(void){
+    @autoreleasepool{
+        if(!view.isVisible ||view.phase!=MD_WINDOW)return 0;
+        NSPoint p=NSMakePoint(view.frame.size.width*.27,view.frame.size.height*.61);
+        for(int i=0;i<2;i++){
+            NSEvent *e=[NSEvent mouseEventWithType:i?NSEventTypeLeftMouseUp:NSEventTypeLeftMouseDown
+              location:p modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+              windowNumber:view.windowNumber context:nil eventNumber:i+1 clickCount:1 pressure:1];
+            [view sendEvent:e];
+        }
+        if(!view.isKeyWindow||!NSApp.isActive)return 1;
+        NSEvent *e=[NSEvent keyEventWithType:NSEventTypeKeyDown location:p modifierFlags:0
+            timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:view.windowNumber context:nil
+            characters:@"AppKit" charactersIgnoringModifiers:@"AppKit" isARepeat:NO keyCode:kVK_ANSI_A];
+        [view sendEvent:e];
+        return 2;
+    }
+}
+#endif

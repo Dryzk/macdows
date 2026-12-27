@@ -27,11 +27,14 @@ int md_buttons(void);
 void md_place_cursor(MdPoint p);
 // Normal desktop input, used only by the paired machine's active cursor.
 void md_mouse(MdPoint p,int kind,int a,int b,int held);
+void md_keyboard(int key,int modifiers,const char *utf8);
+int md_unlocked(void);
 // Native source window. All changes revalidate both the window ID and owner.
 MdSource md_pick(MdPoint p);
 int md_bounds_of(MdSource s,MdRect *out);
 int md_caption(MdSource s,char *out,int size);
 void md_end_drag(MdSource s);
+int md_moving(MdSource s);
 int md_place(MdSource s,MdRect rect,int mode);
 int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *utf8);
 void md_forget(MdSource s);
@@ -49,6 +52,7 @@ MdPoint md_delta(void);
 void md_view_position(MdRect r,int phase,const char *title);
 void md_view_pixels(const uint8_t *bgra,int w,int h);
 void md_view_hide(void);
+void md_view_conceal(void);
 void md_view_minimize(void);
 int md_view_at(MdPoint p);
 #ifdef __cplusplus

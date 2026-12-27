@@ -44,6 +44,7 @@ fn main() {
         println!("cargo:rerun-if-changed={src}");
         assert!(
             std::process::Command::new("clang")
+                .args(std::env::var_os("CARGO_FEATURE_DESKTOP_TEST").map(|_| "-DMD_DESKTOP_TEST"))
                 .args([
                     "-mmacosx-version-min=14.0",
                     "-fobjc-arc",

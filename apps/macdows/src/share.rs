@@ -1,282 +1,873 @@
-use crate::{
-    net::{Input, Video},
-    platform::{self, Controls},
-};
-use eframe::egui;
-use std::{
-    io::Cursor,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::{Duration, Instant},
-};
-use xcap::Window;
+//! A dragged window keeps its original process. Each peer owns only local OS
+//! identifiers. The two Grab values describe complementary pieces at the seam.
+use super::*;
+const NORMAL: Rect = Rect::new(0, 0, 65536, 65536);
 
-#[derive(Clone)]
-pub struct Source {
-    pub win: Window,
+pub(super) struct Outgoing<F> {
+    pub id: u64,
     pub title: String,
-    pub id: u32,
-    pub pid: u32,
+    src: Source,
+    home: Rect,
+    size: Rect,
+    stream: F,
+    detached: bool,
+    presented: bool,
+    parked: bool,
+    wants_park: bool,
+    checked: Instant,
+    started: Instant,
+    held: u8,
+    cursor: Point,
 }
-pub fn windows() -> Vec<Source> {
-    Window::all()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|win| {
-            let pid = win.pid().ok()?;
-            if pid == std::process::id()
-                || win.is_minimized().ok()?
-                || win.width().ok()? < 100
-                || win.height().ok()? < 70
-            {
-                return None;
-            }
-            let title = win.title().unwrap_or_default();
-            let title = if title.trim().is_empty() {
-                win.app_name().ok()?
-            } else {
-                title
-            };
-            if title.trim().is_empty() {
-                return None;
-            }
-            Some(Source {
-                pid,
-                title: title.chars().filter(|c| !c.is_control()).take(90).collect(),
-                id: win.id().ok()?,
-                win,
-            })
-        })
-        .collect()
+pub(super) struct Portal {
+    pub id: u64,
+    pub title: String,
+    original: Rect,
+    rect: Rect,
+    phase: Option<ViewState>,
+    frame: bool,
+    pub focus: bool,
+    zoomed: Option<Rect>,
+    held: u8,
+    cursor: Point,
+    last_title: Option<(Instant, Point)>,
 }
-impl Source {
-    pub fn valid(&self) -> bool {
-        self.win.pid().ok() == Some(self.pid) && self.win.is_minimized().ok() == Some(false)
+impl Portal {
+    pub fn interactive(&self) -> bool {
+        self.frame && self.phase == Some(ViewState::Window)
     }
-    pub fn point(&self, x: u16, y: u16, action: Option<Input>, device: &mut Controls) -> bool {
-        if matches!(action, Some(Input::Button(_, false))) {
-            device.release();
-            return true;
+    fn place(&mut self, d: &mut impl Desktop, r: Rect, phase: Option<ViewState>) {
+        if self.phase == phase && self.rect == r && phase != Some(ViewState::Drop) {
+            return;
         }
-        let w = &self.win;
-        if !self.valid() || !w.is_focused().unwrap_or(false) {
-            device.release();
-            return false;
+        self.phase = phase;
+        self.rect = r;
+        if self.frame {
+            self.present(d);
         }
-        let (Ok(l), Ok(t), Ok(width), Ok(height)) = (w.x(), w.y(), w.width(), w.height()) else {
-            return false;
+    }
+    fn present(&mut self, d: &mut impl Desktop) {
+        if let Some(phase) = self.phase {
+            if phase == ViewState::Transit {
+                self.focus = false;
+            }
+            d.show(self.rect, phase, &self.title);
+            if phase == ViewState::Drop {
+                self.phase = Some(ViewState::Window);
+                self.focus = true;
+            }
+        } else {
+            d.hide(false);
+            self.focus = false;
+        }
+    }
+    fn update(&mut self, p: Point, input: Option<Input>) -> Msg {
+        self.cursor = self.rect.bound(p);
+        if let Some(Input::Button(n, pressed)) = &input {
+            if *pressed {
+                self.held |= 1 << n;
+            } else {
+                self.held &= !(1 << n);
+            }
+        }
+        let q = self.rect.map(self.cursor, NORMAL);
+        Msg::Point(self.id, q.x as u16, q.y as u16, input)
+    }
+}
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Hand {
+    pub c: Carry,
+    native: bool,
+    last: Option<(Rect, Rect, Aspect)>,
+}
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Probe {
+    src: Source,
+    start: Point,
+    window: Rect,
+    confirmed: bool,
+    last: Option<(Instant, Point)>,
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Hit {
+    Title,
+    Minimize,
+    Zoom,
+    Close,
+}
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Gesture {
+    Title { start: Point, grab: Grab, hit: Hit },
+    Resize { start: Point, r: Rect, sides: u8 },
+}
+const LEFT: u8 = 1;
+const TOP: u8 = 2;
+const RIGHT: u8 = 4;
+const BOTTOM: u8 = 8;
+
+fn good_size(w: i32, h: i32) -> bool {
+    (60..=16384).contains(&w) && (40..=16384).contains(&h) && (w as i64 * h as i64) <= 50_000_000
+}
+fn resized(mut r: Rect, start: Point, p: Point, sides: u8, screen: Screen) -> Rect {
+    let dx = p.x - start.x;
+    let dy = p.y - start.y;
+    let min_w = screen.px(190).min(r.w).min(screen.work.w);
+    let min_h = screen.px(110).min(r.h).min(screen.work.h);
+    if sides & LEFT != 0 {
+        let end = r.right();
+        r.x = (r.x + dx).clamp(screen.work.x.min(end - min_w), end - min_w);
+        r.w = end - r.x;
+    }
+    if sides & TOP != 0 {
+        let end = r.bottom();
+        r.y = (r.y + dy).clamp(screen.work.y.min(end - min_h), end - min_h);
+        r.h = end - r.y;
+    }
+    if sides & RIGHT != 0 {
+        r.w = (r.w + dx).clamp(min_w, (screen.work.right() - r.x).max(min_w));
+    }
+    if sides & BOTTOM != 0 {
+        r.h = (r.h + dy).clamp(min_h, (screen.work.bottom() - r.y).max(min_h));
+    }
+    r
+}
+fn title_hit(original: Rect, pt: Point, s: Screen, mac: bool) -> Option<Hit> {
+    let x = pt.x * 1000 / s.scale;
+    let y = pt.y * 1000 / s.scale;
+    if mac {
+        if (5..=30).contains(&y) && (5..=63).contains(&x) {
+            return Some(if x < 25 {
+                Hit::Close
+            } else if x < 45 {
+                Hit::Minimize
+            } else {
+                Hit::Zoom
+            });
+        }
+    } else if y <= 32 {
+        let right = (original.w - pt.x) * 1000 / s.scale;
+        if right < 138 {
+            return Some(if right < 46 {
+                Hit::Close
+            } else if right < 92 {
+                Hit::Zoom
+            } else {
+                Hit::Minimize
+            });
+        }
+    }
+    (y < if mac { 38 } else { 36 }).then_some(Hit::Title)
+}
+
+impl<D: Desktop> Session<D> {
+    pub(super) fn press(&mut self, p: Point) {
+        self.probe = None;
+        if !self.here.video || self.out.is_some() || self.on_view(p) {
+            return;
+        }
+        if let Some(src) = self.d.pick(p)
+            && let Some(window) = self.d.geometry(src)
+            && window.contains(p)
+            && good_size(window.w, window.h)
+            && p.y - window.y <= self.here.screen.px(75)
+        {
+            self.probe = Some(Probe {
+                src,
+                start: p,
+                window,
+                confirmed: false,
+                last: None,
+            });
+        }
+    }
+    fn check_drag(&mut self, p: Point) {
+        let Some(mut test) = self.probe else {
+            return;
         };
-        let px = l + crate::scale(x, width as i32);
-        let py = t + crate::scale(y, height as i32);
-        if !platform::hit(self.id, px, py) {
-            device.release();
+        let a = self.here.screen;
+        let e = self.edge();
+        let at_seam = e.depth(p, a) == 0;
+        if (!at_seam && test.start.distance(p) < a.px(4) as u32)
+            || test
+                .last
+                .is_some_and(|(t, q)| q == p && t.elapsed() < Duration::from_millis(12))
+        {
+            return;
+        }
+        let Some(r) = self.d.geometry(test.src) else {
+            self.probe = None;
+            return;
+        };
+        if !good_size(r.w, r.h) {
+            self.probe = None;
+            return;
+        }
+        let dx = p.x - test.start.x;
+        let dy = p.y - test.start.y;
+        let wx = r.x - test.window.x;
+        let wy = r.y - test.window.y;
+        let follows = (wx.abs() >= a.px(3) && dx.signum() == wx.signum()
+            || wy.abs() >= a.px(3) && dy.signum() == wy.signum())
+            && p.x >= r.x - a.px(90)
+            && p.x < r.right() + a.px(90)
+            && p.y >= r.y - a.px(65)
+            && p.y <= r.y + a.px(135);
+        let same_size = test.window.w == r.w && test.window.h == r.h;
+        let unmaximized =
+            test.window.w >= a.work.w - a.px(12) && test.window.h >= a.work.h - a.px(12);
+        let window_travel = e.depth(test.window.origin(), a) - e.depth(r.origin(), a);
+        let native_move = self.d.moving(test.src);
+        // A rapid fling may have moved the cursor to the edge before our
+        // first sample of the down state. Reconstruct the grab from the
+        // window that caught up, only after seeing it move in that direction.
+        let coalesced = at_seam
+            && window_travel >= a.px(4)
+            && r.contains(p)
+            && p.y - r.y < a.px(75)
+            && test.start.distance(p) < a.px(4) as u32;
+        if (follows || native_move || coalesced)
+            && (same_size || unmaximized && r.w < test.window.w)
+        {
+            test.confirmed = true;
+        }
+        test.last = Some((Instant::now(), p));
+        self.probe = Some(test);
+        let towards = (e.depth(test.start, a) - e.depth(p, a)).max(window_travel);
+        if !test.confirmed || towards < a.px(4) || self.out.is_some() {
+            return;
+        }
+        let grab = if same_size && !coalesced {
+            Grab::new(
+                r,
+                Point::new(
+                    r.x + test.start.x - test.window.x,
+                    r.y + test.start.y - test.window.y,
+                ),
+            )
+        } else {
+            Grab::new(r, p)
+        };
+        let spill = e.overflow(grab.under(p), a);
+        if spill < a.px(4) && e.depth(p, a) > a.px(1) {
+            return;
+        }
+        let id = self.id();
+        let title = self.d.title(test.src);
+        let home = r.at(test.window.x, test.window.y).fit(a.work);
+        self.send(Msg::Offer {
+            id,
+            title: title.clone(),
+            source: r,
+        });
+        let stream = self.d.stream(test.src, id, self.link.video.clone());
+        self.out = Some(Outgoing {
+            id,
+            src: test.src,
+            title,
+            home,
+            size: r,
+            stream,
+            detached: false,
+            presented: false,
+            parked: false,
+            wants_park: false,
+            checked: Instant::now(),
+            started: Instant::now(),
+            held: 0,
+            cursor: Point::default(),
+        });
+        let c = Carry {
+            id,
+            here: grab,
+            there: grab.on(a, self.peer.unwrap().screen),
+        };
+        self.hand = Some(Hand {
+            c,
+            native: true,
+            last: None,
+        });
+        self.probe = None;
+    }
+    pub(super) fn drag(&mut self, p: Point) {
+        if let Some(gesture) = self.gesture {
+            let Some(v) = &mut self.view else {
+                self.gesture = None;
+                return;
+            };
+            match gesture {
+                Gesture::Resize { start, r, sides } => {
+                    let r = resized(r, start, p, sides, self.here.screen);
+                    v.place(&mut self.d, r, Some(ViewState::Window));
+                }
+                Gesture::Title {
+                    start,
+                    grab,
+                    hit: Hit::Title,
+                } if start.distance(p) >= self.here.screen.px(3) as u32 => {
+                    self.gesture = None;
+                    let mut g = grab;
+                    if let Some(r) = v.zoomed.take() {
+                        let at = v.rect.map(start, r);
+                        g = Grab::new(r, at);
+                    }
+                    let offset = g.original.at(0, 0).map(g.offset, v.original.at(0, 0));
+                    let c = Carry {
+                        id: v.id,
+                        here: g,
+                        there: Grab {
+                            original: v.original,
+                            offset,
+                        },
+                    };
+                    self.hand = Some(Hand {
+                        c,
+                        native: false,
+                        last: None,
+                    });
+                }
+                _ => {}
+            }
+        }
+        if self.probe.is_some() {
+            self.check_drag(p);
+        }
+        if self.hand.is_some() {
+            self.follow(p);
+        }
+    }
+    pub(super) fn follow(&mut self, p: Point) {
+        let Some(hand) = self.hand else {
+            return;
+        };
+        let c = hand.c;
+        let here = c.here.under(p);
+        let a = self.here.screen;
+        let b = self.peer.unwrap().screen;
+        let edge = self.edge();
+        let there = c.here.other(p, edge, a, b, c.there);
+        let aspect = if edge.overflow(here, a) > 0 {
+            Aspect::Slice
+        } else {
+            Aspect::Park
+        };
+        let next = (here, there, aspect);
+        if hand.last == Some(next) {
+            return;
+        }
+        if !hand.native {
+            if let Some(v) = &mut self.view
+                && v.id == c.id
+            {
+                v.place(&mut self.d, here, Some(ViewState::Window));
+            } else if let Some(o) = &mut self.out
+                && o.id == c.id
+            {
+                o.wants_park = false;
+                o.parked = false;
+                if !self.d.place(o.src, here, Placement::Follow) {
+                    self.failed(c.id);
+                    return;
+                }
+            }
+        }
+        if hand
+            .last
+            .is_none_or(|(_, r, k)| k != aspect || (k == Aspect::Slice && r != there))
+        {
+            self.send(Msg::Place(c.id, there, aspect));
+        }
+        if let Some(h) = &mut self.hand {
+            h.last = Some(next);
+        }
+    }
+    pub(super) fn depart(&mut self) -> Option<Carry> {
+        let hand = self.hand.take()?;
+        let id = hand.c.id;
+        if let Some(o) = &mut self.out
+            && o.id == id
+        {
+            if hand.native {
+                self.d.end_drag(o.src);
+            }
+            o.detached = true;
+        } else if let Some(v) = &mut self.view
+            && v.id == id
+        {
+            // This surface will now be the trailing, click-through slice.
+            v.place(&mut self.d, v.rect, Some(ViewState::Transit));
+        }
+        self.gesture = None;
+        self.probe = None;
+        Some(hand.c.reversed())
+    }
+    pub(super) fn attach(&mut self, c: Carry) -> bool {
+        if !c.valid() || self.hand.is_some() {
             return false;
         }
-        device.move_to(px, py);
-        if let Some(action) = action {
-            device.apply(action);
+        let same = |a: Rect, b: Rect| a.w == b.w && a.h == b.h;
+        if let Some(v) = &mut self.view
+            && v.id == c.id
+        {
+            if !same(c.there.original, v.original) {
+                return false;
+            }
+            v.zoomed = None;
+        } else if let Some(o) = &mut self.out
+            && o.id == c.id
+            && o.detached
+        {
+            if !same(c.here.original, o.size) {
+                return false;
+            }
+            o.parked = false;
+            o.wants_park = false;
+        } else {
+            return false;
         }
+        self.gesture = None;
+        self.probe = None;
+        self.hand = Some(Hand {
+            c,
+            native: false,
+            last: None,
+        });
         true
     }
-}
-pub struct Capture {
-    pub id: u64,
-    pub src: Source,
-    running: Arc<AtomicBool>,
-}
-impl Capture {
-    pub fn start(id: u64, src: Source, out: Video) -> Self {
-        let running = Arc::new(AtomicBool::new(true));
-        let keep = running.clone();
-        let copy = src.clone();
-        platform::activate(src.id, src.pid);
-        std::thread::spawn(move || {
-            let mut camera = Camera::new(&copy);
-            let mut failures = 0;
-            while keep.load(Ordering::Acquire) && copy.valid() {
-                let now = Instant::now();
-                if let Some(bytes) = camera.frame(&copy) {
-                    if !keep.load(Ordering::Acquire) {
-                        break;
+    pub(super) fn release(&mut self, p: Point) {
+        self.probe = None;
+        if self.hand.is_some() {
+            self.drop_here(p);
+        } else if self.gesture.is_some() {
+            self.view_release(p, 0);
+        }
+    }
+    pub(super) fn drop_here(&mut self, p: Point) {
+        let Some(hand) = self.hand.take() else {
+            return;
+        };
+        let id = hand.c.id;
+        let final_rect = hand.c.here.under(p).fit(self.here.screen.work);
+        if let Some(v) = &mut self.view
+            && v.id == id
+        {
+            v.place(&mut self.d, final_rect, Some(ViewState::Drop));
+            self.send(Msg::Place(id, hand.c.there.original, Aspect::Drop));
+        } else {
+            // A native drag released before the cursor crossed belongs to its OS.
+            self.end(id, (!hand.native).then_some(final_rect), true);
+        }
+    }
+
+    pub(super) fn window_message(&mut self, m: Msg) {
+        match m {
+            Msg::Offer { id, title, source } => {
+                if self.view.is_some()
+                    || !self.other_id(id)
+                    || !source.valid()
+                    || !good_size(source.w, source.h)
+                    || title.len() > 768
+                    || title.chars().any(|c| c.is_control())
+                    || !self.peer.is_some_and(|p| p.video)
+                {
+                    self.send(Msg::Unavailable(id));
+                    return;
+                }
+                self.view = Some(Portal {
+                    id,
+                    title,
+                    original: source,
+                    rect: source,
+                    phase: None,
+                    frame: false,
+                    focus: false,
+                    zoomed: None,
+                    held: 0,
+                    cursor: Point::default(),
+                    last_title: None,
+                });
+            }
+            Msg::Place(id, r, mode) if r.valid() => {
+                if self.hand.is_some_and(|h| h.c.id == id) {
+                    return;
+                }
+                if let Some(v) = &mut self.view
+                    && v.id == id
+                {
+                    if mode != Aspect::Drop {
+                        let state = (mode == Aspect::Slice).then_some(ViewState::Transit);
+                        v.place(&mut self.d, r, state);
                     }
-                    *out.lock().unwrap() = Some((id, bytes));
-                    failures = 0;
-                } else {
-                    failures += 1;
-                    if failures > 5 {
-                        break;
+                } else if let Some(o) = &mut self.out
+                    && o.id == id
+                    && o.detached
+                {
+                    if mode == Aspect::Slice {
+                        o.wants_park = false;
+                        o.parked = false;
+                        let r = o.size.at(r.x, r.y);
+                        if !self.d.place(o.src, r, Placement::Follow) {
+                            self.failed(id);
+                        }
+                    } else {
+                        o.wants_park = true;
+                        self.park();
                     }
                 }
-                std::thread::sleep(Duration::from_millis(75).saturating_sub(now.elapsed()));
             }
-            keep.store(false, Ordering::Release);
-        });
-        Self { id, src, running }
-    }
-    pub fn alive(&self) -> bool {
-        self.running.load(Ordering::Acquire)
-    }
-}
-impl Drop for Capture {
-    fn drop(&mut self) {
-        self.running.store(false, Ordering::Release);
-    }
-}
-
-#[cfg(windows)]
-struct Camera;
-#[cfg(windows)]
-impl Camera {
-    fn new(_: &Source) -> Self {
-        Self
-    }
-    fn frame(&mut self, src: &Source) -> Option<Vec<u8>> {
-        use image::DynamicImage;
-        let mut pic = DynamicImage::ImageRgba8(src.win.capture_image().ok()?);
-        if pic.width() > 1440 || pic.height() > 960 {
-            pic = pic.thumbnail(1440, 960);
-        }
-        let mut bytes = Vec::new();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 77)
-            .encode_image(&pic.to_rgb8())
-            .ok()?;
-        (bytes.len() < 1_900_000).then_some(bytes)
-    }
-}
-#[cfg(target_os = "macos")]
-unsafe extern "C" {
-    fn md_filter(id: u32, pid: i32) -> *mut std::ffi::c_void;
-    fn md_jpeg(
-        filter: *mut std::ffi::c_void,
-        w: i32,
-        h: i32,
-        bytes: *mut u8,
-        capacity: usize,
-    ) -> usize;
-    fn md_release(filter: *mut std::ffi::c_void);
-}
-#[cfg(target_os = "macos")]
-struct Camera(*mut std::ffi::c_void);
-#[cfg(target_os = "macos")]
-impl Camera {
-    fn new(src: &Source) -> Self {
-        Self(unsafe { md_filter(src.id, src.pid as i32) })
-    }
-    fn frame(&mut self, src: &Source) -> Option<Vec<u8>> {
-        if self.0.is_null() {
-            return None;
-        }
-        let (w, h) = (src.win.width().ok()? as i32, src.win.height().ok()? as i32);
-        if w <= 0 || h <= 0 {
-            return None;
-        }
-        let mut bytes = vec![0; 1_900_000];
-        let n = unsafe { md_jpeg(self.0, w, h, bytes.as_mut_ptr(), bytes.len()) };
-        bytes.truncate(n);
-        (n > 0).then_some(bytes)
-    }
-}
-#[cfg(target_os = "macos")]
-impl Drop for Camera {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { md_release(self.0) }
+            Msg::Presented(id) => {
+                if let Some(o) = &mut self.out
+                    && o.id == id
+                {
+                    o.presented = true;
+                    self.park();
+                }
+            }
+            Msg::Point(id, x, y, input) => {
+                if input.as_ref().is_some_and(|i| !i.valid()) {
+                    return;
+                }
+                let Some(o) = &mut self.out else {
+                    return;
+                };
+                if id != o.id || !o.detached || !o.presented || !o.parked {
+                    return;
+                }
+                let pt = NORMAL.map(Point::new(x.into(), y.into()), o.size.at(0, 0));
+                if let Some(Input::Button(n, pressed)) = &input {
+                    if (o.held & (1 << n) != 0) == *pressed {
+                        return;
+                    }
+                    o.held ^= 1 << n;
+                }
+                o.cursor = pt;
+                if !self.d.target(o.src, pt, o.held, input.as_ref()) && input.is_some() {
+                    self.report("应用没有接收这次输入。可拖回原屏继续操作。");
+                }
+            }
+            Msg::Resize(id, w, h) if good_size(w, h) => {
+                if let Some(o) = &mut self.out
+                    && o.id == id
+                    && o.detached
+                    && o.parked
+                    && o.presented
+                    && w <= self.here.screen.w * 2
+                    && h <= self.here.screen.h * 2
+                    && let Some(r) = self.d.geometry(o.src)
+                {
+                    let target = Rect { w, h, ..r };
+                    if self.d.place(o.src, target, Placement::Resize) {
+                        o.size = target;
+                        o.checked = Instant::now();
+                        self.send(Msg::Size(id, w, h));
+                    }
+                }
+            }
+            Msg::Size(id, w, h) if good_size(w, h) => {
+                if let Some(v) = &mut self.view
+                    && v.id == id
+                {
+                    v.original.w = w;
+                    v.original.h = h;
+                }
+            }
+            _ => {}
         }
     }
-}
-
-pub fn decode(bytes: &[u8]) -> Option<egui::ColorImage> {
-    let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Jpeg);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(1600);
-    limits.max_image_height = Some(1100);
-    limits.max_alloc = Some(24 * 1024 * 1024);
-    reader.limits(limits);
-    let rgba = reader.decode().ok()?.into_rgba8();
-    Some(egui::ColorImage::from_rgba_unmultiplied(
-        [rgba.width() as _, rgba.height() as _],
-        &rgba,
-    ))
-}
-pub struct Viewer {
-    pub id: u64,
-    pub title: String,
-    pub texture: Option<egui::TextureHandle>,
-    pub active: bool,
-    pub last: (u16, u16),
-    pub pressed: bool,
-}
-impl Viewer {
-    pub fn new(id: u64, title: String) -> Self {
-        Self {
-            id,
-            title,
-            texture: None,
-            active: false,
-            last: (0, 0),
-            pressed: false,
+    fn park(&mut self) {
+        let Some(o) = &mut self.out else {
+            return;
+        };
+        if !o.detached || !o.presented || !o.wants_park || o.parked {
+            return;
+        }
+        let id = o.id;
+        if self.d.place(o.src, o.size, Placement::Park) {
+            o.parked = true;
+            o.checked = Instant::now();
+        } else {
+            self.failed(id);
         }
     }
-    pub fn frame(&mut self, ctx: &egui::Context, jpeg: &[u8]) {
-        if let Some(pic) = decode(jpeg) {
-            if let Some(t) = &mut self.texture {
-                t.set(pic, egui::TextureOptions::LINEAR);
+    pub(super) fn update_windows(&mut self) {
+        if let Some((id, f)) = self.link.take_frame()
+            && let Some(v) = &mut self.view
+            && v.id == id
+        {
+            self.d.image(&f);
+            if !v.frame {
+                v.frame = true;
+                v.present(&mut self.d);
+                self.send(Msg::Presented(id));
+            }
+        }
+        let Some(o) = &mut self.out else {
+            return;
+        };
+        let id = o.id;
+        if !o.stream.healthy() || (!o.presented && o.started.elapsed() > Duration::from_secs(4)) {
+            self.failed(id);
+            return;
+        }
+        if o.checked.elapsed() > Duration::from_millis(220) {
+            o.checked = Instant::now();
+            let Some(now) = self.d.geometry(o.src) else {
+                self.failed(id);
+                return;
+            };
+            let s = self.here.screen;
+            if o.parked && now.right() > 0 && now.bottom() > 0 && now.x < s.w && now.y < s.h {
+                // A user recalled the real window from the dock, or this app
+                // refuses to move outside the desktop. Do not fight the user.
+                self.end(id, Some(now.fit(s.work)), true);
+                self.report("原窗口已在本机显示，已结束这次传送。");
+                return;
+            }
+            if now.w != o.size.w || now.h != o.size.h {
+                o.size = now;
+                self.send(Msg::Size(id, now.w, now.h));
+            }
+        }
+    }
+    fn failed(&mut self, id: u64) {
+        self.send(Msg::Unavailable(id));
+        self.end(id, None, false);
+        self.report("无法继续传送这个窗口，请检查应用和屏幕录制权限。");
+    }
+    pub(super) fn end(&mut self, id: u64, position: Option<Rect>, notify: bool) {
+        let mut found = false;
+        if self.out.as_ref().is_some_and(|o| o.id == id) {
+            found = true;
+            let mut o = self.out.take().unwrap();
+            drop(o.stream);
+            for i in 0..3 {
+                if o.held & (1 << i) != 0 {
+                    o.held &= !(1 << i);
+                    self.d
+                        .target(o.src, o.cursor, o.held, Some(&Input::Button(i, false)));
+                }
+            }
+            if o.detached {
+                let mut rect = position.unwrap_or(o.home);
+                rect.w = o.size.w;
+                rect.h = o.size.h;
+                let work = self.here.screen.work;
+                if rect.w > work.w || rect.h > work.h {
+                    rect = rect.fit(work);
+                    self.d.place(o.src, rect, Placement::Resize);
+                }
+                if !self.d.place(o.src, rect.fit(work), Placement::Restore) {
+                    self.report("窗口已关闭或无法复位，请从原应用重新打开。");
+                }
+            }
+            self.d.forget(o.src);
+        }
+        if self.view.as_ref().is_some_and(|v| v.id == id) {
+            self.view = None;
+            self.gesture = None;
+            self.d.hide(true);
+            found = true;
+        }
+        if self.hand.is_some_and(|h| h.c.id == id) {
+            self.hand = None;
+        }
+        if let Role::Drive(d) = &mut self.role
+            && d.carried == Some(id)
+        {
+            d.carried = None;
+        }
+        if found && notify {
+            self.send(Msg::End(id));
+        }
+    }
+    pub(super) fn on_view(&self, p: Point) -> bool {
+        self.view
+            .as_ref()
+            .is_some_and(|v| v.interactive() && v.rect.contains(p))
+            && self.d.hit(p)
+    }
+    pub(super) fn view_send(&mut self, p: Point, input: Option<Input>) {
+        if let Some(v) = &mut self.view
+            && v.interactive()
+        {
+            let msg = v.update(p, input);
+            self.send(msg);
+        }
+    }
+    pub(super) fn cancel_presses(&mut self) {
+        if let Some(v) = &mut self.view {
+            for i in 0..3 {
+                if v.held & (1 << i) != 0 {
+                    let m = v.update(v.cursor, Some(Input::Button(i, false)));
+                    self.link.send(m);
+                }
+            }
+        }
+    }
+    fn resize_source(&self) {
+        if let Some(v) = &self.view
+            && let Some(peer) = self.peer
+        {
+            let size = |n: i32| {
+                (n * peer.screen.scale + self.here.screen.scale / 2) / self.here.screen.scale
+            };
+            let w = size(v.rect.w).clamp(100, peer.screen.w * 2);
+            let h = size(v.rect.h).clamp(70, peer.screen.h * 2);
+            self.send(Msg::Resize(v.id, w, h));
+        }
+    }
+    fn zoom(&mut self) {
+        if let Some(v) = &mut self.view {
+            let work = self.here.screen.work;
+            let r = if let Some(r) = v.zoomed.take() {
+                r.fit(work)
             } else {
-                self.texture = Some(ctx.load_texture("window", pic, egui::TextureOptions::LINEAR));
-            }
+                v.zoomed = Some(v.rect);
+                work
+            };
+            v.place(&mut self.d, r, Some(ViewState::Drop));
+            self.resize_source();
         }
     }
-}
 
-#[cfg(all(test, windows))]
-mod capture_tests {
-    use super::*;
-    use windows_sys::Win32::UI::WindowsAndMessaging::*;
-    #[test]
-    #[ignore = "requires an interactive Windows session"]
-    fn capture_only_our_native_test_window() {
-        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
-        let title: Vec<u16> = "Macdows capture test\0".encode_utf16().collect();
-        let hwnd = unsafe {
-            CreateWindowExW(
-                WS_EX_NOACTIVATE,
-                class.as_ptr(),
-                title.as_ptr(),
-                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                80,
-                80,
-                384,
-                240,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null(),
-            )
+    pub(super) fn view_press(&mut self, p: Point, button: u8, double: bool, bring_forward: bool) {
+        let Some(v) = &mut self.view else {
+            return;
         };
-        assert!(!hwnd.is_null());
-        let (_, win) = Window::all()
-            .unwrap()
-            .into_iter()
-            .enumerate()
-            .find(|(_, w)| {
-                w.pid().ok() == Some(std::process::id())
-                    && w.id().ok() == Some(hwnd as usize as u32)
-            })
-            .unwrap();
-        let src = Source {
-            win,
-            pid: std::process::id(),
-            id: hwnd as usize as u32,
-            title: "Macdows capture test".into(),
-        };
-        let jpeg = Camera::new(&src).frame(&src).unwrap();
-        unsafe {
-            DestroyWindow(hwnd);
+        if !v.interactive() {
+            return;
         }
-        let pic = decode(&jpeg).unwrap();
-        assert!(pic.width() > 300 && pic.height() > 150);
-        assert!(pic.pixels.iter().any(|p| p.r() > 100));
+        if bring_forward && !v.focus {
+            v.place(&mut self.d, v.rect, Some(ViewState::Drop));
+        }
+        v.focus = true;
+        if button == 0 && v.held == 0 {
+            self.probe = None;
+            let screen = self.here.screen;
+            let r = v.rect;
+            let border = screen.px(5).max(3);
+            let mut sides = 0;
+            if p.x - r.x < border {
+                sides |= LEFT;
+            }
+            if p.y - r.y < border {
+                sides |= TOP;
+            }
+            if r.right() - p.x <= border {
+                sides |= RIGHT;
+            }
+            if r.bottom() - p.y <= border {
+                sides |= BOTTOM;
+            }
+            if sides != 0 && v.zoomed.is_none() {
+                self.gesture = Some(Gesture::Resize { start: p, r, sides });
+                return;
+            }
+            let pt = r.map(p, v.original.at(0, 0));
+            if let Some(hit) = title_hit(v.original, pt, self.peer.unwrap().screen, !self.mac) {
+                let twice = double
+                    || v.last_title.is_some_and(|(t, q)| {
+                        t.elapsed() < Duration::from_millis(425)
+                            && p.distance(q) <= screen.px(5) as u32
+                    });
+                if twice && hit == Hit::Title {
+                    v.last_title = None;
+                    self.zoom();
+                } else {
+                    self.gesture = Some(Gesture::Title {
+                        start: p,
+                        grab: Grab::new(r, p),
+                        hit,
+                    });
+                }
+                return;
+            }
+        }
+        self.view_send(p, Some(Input::Button(button, true)));
+    }
+    pub(super) fn view_release(&mut self, p: Point, button: u8) {
+        if button == 0 {
+            if self.hand.is_some() {
+                self.drop_here(p);
+                return;
+            }
+            if let Some(g) = self.gesture.take() {
+                match g {
+                    Gesture::Resize { .. } => self.resize_source(),
+                    Gesture::Title { start, hit, .. }
+                        if start.distance(p) <= self.here.screen.px(4) as u32 =>
+                    {
+                        match hit {
+                            Hit::Title => {
+                                if let Some(v) = &mut self.view {
+                                    v.last_title = Some((Instant::now(), p));
+                                }
+                                // Many apps draw real tabs and controls inside the title area.
+                                self.view_send(p, Some(Input::Button(0, true)));
+                                self.view_send(p, Some(Input::Button(0, false)));
+                            }
+                            Hit::Zoom => self.zoom(),
+                            Hit::Minimize => self.d.minimize(),
+                            Hit::Close => self.command(Command::Return),
+                        }
+                    }
+                    _ => {}
+                }
+                return;
+            }
+        }
+        if self
+            .view
+            .as_ref()
+            .is_some_and(|v| v.held & (1 << button) != 0)
+        {
+            self.view_send(p, Some(Input::Button(button, false)));
+        }
+    }
+    pub(super) fn view_event(&mut self, e: NativeEvent) {
+        let Some(v) = &mut self.view else {
+            return;
+        };
+        if e.kind == native::BLUR {
+            v.focus = false;
+            self.cancel_presses();
+            self.gesture = None;
+            return;
+        }
+        if !v.interactive() {
+            return;
+        }
+        let p = e.p;
+        match e.kind {
+            native::ACTIVATE => v.focus = true,
+            native::DISMISS if e.a != 0 => self.command(Command::Return),
+            native::DISMISS => self.stop_motion(true),
+            native::ZOOM => self.zoom(),
+            native::BUTTON if (0..=2).contains(&e.a) => {
+                if e.b > 0 {
+                    self.view_press(p, e.a as u8, e.b > 1, false);
+                } else {
+                    self.view_release(p, e.a as u8);
+                }
+            }
+            native::MOVE => {
+                if self.gesture.is_some() || self.hand.is_some() {
+                    if matches!(self.role, Role::Local) {
+                        self.drag(p);
+                    }
+                } else if !matches!(self.role,Role::Guest(g) if g.over_view!=0) {
+                    self.view_send(p, None);
+                }
+            }
+            _ => {
+                let point = if e.kind == native::SCROLL {
+                    p
+                } else {
+                    v.cursor
+                };
+                if let Some(i) = translate(e) {
+                    self.view_send(point, Some(i));
+                }
+            }
+        }
     }
 }

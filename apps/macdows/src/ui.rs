@@ -1,7 +1,5 @@
 use super::*;
-use egui::{
-    Align2, Color32 as C, FontId as Font, Pos2, Rect, RichText, Stroke, Ui, Vec2, pos2, vec2,
-};
+use egui::{Align2, Color32 as C, FontId as Font, Pos2, Rect, Stroke, Ui, pos2, vec2};
 
 const INK: C = C::from_rgb(25, 37, 61);
 const GRAY: C = C::from_rgb(84, 101, 126);
@@ -258,7 +256,10 @@ fn diagram(ui: &Ui, x: f32, y: f32, right: bool, paired: bool, remote: bool) {
 }
 impl App {
     pub fn draw(&mut self, ctx: &egui::Context) {
-        let controlling = matches!(self.mode, Mode::Control { .. });
+        let controlling = self
+            .status
+            .as_ref()
+            .is_some_and(|s| s.activity == Activity::Driving);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(C::WHITE))
             .show(ctx, |ui| {
@@ -281,17 +282,24 @@ impl App {
                     self.paired(),
                 );
                 let bottom = h - 34.;
-                if self.choices.is_some() {
-                    self.picker(ui, size);
+
+                if self.paired() {
+                    if self.layout.mac.horizontal() {
+                        diagram(
+                            ui,
+                            x,
+                            68.,
+                            self.layout.local(MAC) == Edge::Right,
+                            true,
+                            controlling,
+                        );
+                    } else {
+                        vertical(ui, x, 68., self.layout.mac == Edge::Top, controlling);
+                    }
+                    self.home(ui, w);
                 } else {
-                    diagram(ui, x, 68., self.right, self.paired(), controlling);
-                    if controlling {
-                        center(ui, x, 321., format!("正在控制 {PEER}"), 27., INK);
-                        center(ui, x, 373., "移回连接边缘，或按 Esc 返回本机", 17., BLUE);
-                        center(ui, x, 422., "切换到其他应用也会结束本次控制", 14., GRAY);
-                    } else if self.paired() {
-                        self.home(ui, w);
-                    } else if self.link.is_some() {
+                    diagram(ui, x, 68., !MAC, false, false);
+                    if self.link.is_some() {
                         self.pair(ui, w);
                     } else {
                         self.welcome(ui, w);
@@ -326,18 +334,6 @@ impl App {
                     GRAY,
                 );
             });
-        if let (Some(view), Some(link)) = (&mut self.viewer, &self.link) {
-            let allow = self.peer_ready && matches!(self.mode, Mode::Local);
-            let alert = if self.msg.is_empty() {
-                None
-            } else {
-                Some(self.msg.as_str())
-            };
-            if show_viewer(ctx, view, link, allow, alert) {
-                link.send(Msg::Close(view.id));
-                self.viewer = None;
-            }
-        }
     }
     fn welcome(&mut self, ui: &mut Ui, w: f32) {
         let x = w / 2.;
@@ -451,7 +447,7 @@ impl App {
             ui,
             x,
             382.,
-            "仅在两边完全一致时确认。配对后对方可控制本机键鼠，窗口由你手动共享。",
+            "两边一致再确认。连接后键鼠可双向跨屏，拖到交界处的窗口会传给对方。",
             14.,
             GRAY,
         );
@@ -473,283 +469,193 @@ impl App {
             self.disconnect("已取消配对。");
         }
     }
+
     fn home(&mut self, ui: &mut Ui, w: f32) {
-        let right = w - 28.;
-        let x = 30.;
-        let dir = if self.right { "右" } else { "左" };
-        let name = match self.mode {
-            Mode::Receiving => format!("{PEER} 正在控制这台电脑"),
-            Mode::Request(_) => "等待对方响应…".into(),
-            _ => format!("{PEER} 在本机{dir}侧"),
+        let x = w / 2.;
+        let Some(s) = self.status.clone() else {
+            return;
         };
-        label(ui, x, 284., name, 20., INK);
-        label(
-            ui,
-            x,
-            315.,
-            if self.controls.is_none() {
-                "本机已暂停键鼠共享"
-            } else if !self.peer_ready {
-                "等待对方开启键鼠共享"
-            } else {
-                "鼠标移到连接边缘即可切换，按 Esc 返回"
-            },
-            14.,
-            GRAY,
-        );
-        if button(ui, rect(right - 253., 275., 106., 39.), "交换左右", INK) {
-            self.stop_control();
-            self.right = !self.right;
-            self.send(Msg::Layout(!self.right));
-        }
-        if matches!(self.mode, Mode::Receiving) {
-            if button(ui, rect(right - 136., 275., 136., 39.), "收回控制", RED) {
-                self.stop_control();
-            }
-        } else if self.peer_ready && self.controls.is_some() {
+        center(ui, x, 278., "Mac 在 Windows 的哪一侧？", 17., INK);
+        for (i, (edge, name)) in [
+            (Edge::Left, "左边"),
+            (Edge::Right, "右边"),
+            (Edge::Top, "上方"),
+            (Edge::Bottom, "下方"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let color = if self.layout.mac == edge { BLUE } else { INK };
             if button(
                 ui,
-                rect(right - 136., 275., 136., 39.),
-                &format!("控制 {PEER}"),
-                BLUE,
+                rect(x - 197. + 101. * i as f32, 299., 91., 38.),
+                name,
+                color,
             ) {
-                self.request(os::cursor().1);
-            }
-        } else if self.controls.is_none()
-            && button(ui, rect(right - 136., 275., 136., 39.), "启用键鼠", BLUE)
-        {
-            if self.access {
-                self.toggle(true);
-            } else {
-                os::settings(false);
+                self.choose(edge);
             }
         }
-        ui.painter().line_segment(
-            [pos2(x, 341.), pos2(right, 341.)],
-            Stroke::new(1.0f32, BORDER),
-        );
-        if let Some(cap) = &self.sharing {
-            label(ui, x, 372., "正在共享窗口", 19., GREEN);
-            label(ui, x, 402., trim(&cap.src.title, 32), 14., GRAY);
-            if button(ui, rect(right - 136., 365., 136., 39.), "停止共享", RED) {
-                self.stop_share();
-            }
-        } else {
-            label(ui, x, 372., "共享一个窗口", 19., INK);
-            if self.screen {
-                ui.put(
-                    rect(x - 2., 386., 390., 33.),
-                    egui::Checkbox::new(
-                        &mut self.drag_enabled,
-                        RichText::new(format!("允许拖动标题栏到{dir}边缘时自动共享")).size(14.),
-                    ),
-                );
-                if button(ui, rect(right - 136., 365., 136., 39.), "选择窗口", BLUE) {
-                    self.choices = Some(share::windows());
+        if !s.ready {
+            center(
+                ui,
+                x,
+                368.,
+                "需要在 Mac 允许辅助功能，才能双向使用键鼠",
+                16.,
+                INK,
+            );
+            if MAC && !self.access {
+                if button(ui, rect(x - 88., 392., 176., 38.), "打开辅助功能设置", BLUE) {
+                    os::settings(false);
                 }
             } else {
-                label(
+                center(
                     ui,
                     x,
-                    402.,
-                    "请允许录制屏幕。如果授权后未生效，请重启客户端。",
+                    406.,
+                    "已允许时，请退出并重新打开 Macdows。",
                     14.,
                     GRAY,
                 );
-                if button(
+            }
+        } else {
+            let live = match s.activity {
+                Activity::Local => "鼠标越过相邻边缘就能切换电脑".into(),
+                Activity::Driving => format!("正在使用 {PEER}，沿原路移回即可返回"),
+                Activity::Receiving => format!("{PEER} 的键鼠正在这里使用"),
+            };
+            center(ui, x, 366., live, 17., INK);
+            if MAC && !self.screen {
+                text(
                     ui,
-                    rect(right - 136., 365., 136., 39.),
-                    "打开权限设置",
-                    BLUE,
-                ) {
+                    pos2(x - 10., 410.),
+                    Align2::RIGHT_CENTER,
+                    "从 Mac 拖出窗口需要录屏权限",
+                    14.,
+                    GRAY,
+                );
+                if button(ui, rect(x + 10., 391., 144., 38.), "允许录制屏幕", BLUE) {
                     os::settings(true);
                 }
+            } else if !s.peer_video {
+                center(
+                    ui,
+                    x,
+                    404.,
+                    "可将本机窗口拖到 Mac。从 Mac 拖出需要在那边允许屏幕录制。",
+                    14.,
+                    GRAY,
+                );
+            } else if s.sending.is_some() || s.receiving.is_some() {
+                let mut labels = Vec::new();
+                if let Some(ref t) = s.sending {
+                    labels.push(format!("已移出  {}", trim(t, 16)));
+                }
+                if let Some(ref t) = s.receiving {
+                    labels.push(format!("已移入  {}", trim(t, 16)));
+                }
+                center(ui, x, 404., labels.join("    ·    "), 14., BLUE);
+            } else {
+                center(
+                    ui,
+                    x,
+                    405.,
+                    "按住窗口标题栏拖过边缘，松手后继续使用。按 Esc 可让键鼠回到本机。",
+                    14.,
+                    GRAY,
+                );
             }
         }
-        if self.controls.is_some() && button(ui, rect(x, 445., 114., 36.), "暂停键鼠", INK) {
-            self.toggle(false);
+        let n = 1 + usize::from(s.sending.is_some()) + usize::from(s.receiving.is_some());
+        let mut left = x - n as f32 * 68. + 5.;
+        for (enabled, label, cmd) in [
+            (s.sending.is_some(), "取回窗口", Command::Recall),
+            (s.receiving.is_some(), "送回窗口", Command::Return),
+        ] {
+            if enabled {
+                if button(ui, rect(left, 450., 126., 38.), label, INK) {
+                    self.command(cmd);
+                }
+                left += 136.;
+            }
         }
-        if button(ui, rect(right - 114., 445., 114., 36.), "断开连接", RED) {
-            self.disconnect("已断开连接。");
-        }
-    }
-    fn picker(&mut self, ui: &mut Ui, size: Vec2) {
-        label(
-            ui,
-            28.,
-            93.,
-            format!("选择要发送到 {PEER} 的窗口"),
-            21.,
-            INK,
-        );
-        if button(ui, rect(size.x - 205., 74., 82., 36.), "刷新", INK) {
-            self.choices = Some(share::windows());
-        }
-        if button(ui, rect(size.x - 112., 74., 82., 36.), "返回", INK) {
-            self.choices = None;
-            return;
-        }
-        label(
-            ui,
-            28.,
-            131.,
-            "共享后请保持源窗口在前台。关闭对端预览或点击停止共享即可结束。",
-            14.,
-            GRAY,
-        );
-        let mut selected = None;
-        ui.scope_builder(
-            egui::UiBuilder::new().max_rect(rect(28., 158., size.x - 56., size.y - 228.)),
-            |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let list = self.choices.as_ref().unwrap();
-                        if list.is_empty() {
-                            ui.label("没有可共享的窗口，请先打开一个应用并点击刷新。");
-                        }
-                        for source in list {
-                            if ui
-                                .add_sized(
-                                    [ui.available_width(), 43.],
-                                    egui::Button::new(
-                                        RichText::new(trim(&source.title, 43)).size(15.),
-                                    )
-                                    .fill(PALE)
-                                    .corner_radius(8),
-                                )
-                                .clicked()
-                            {
-                                selected = Some(source.clone());
-                            }
-                        }
-                    });
-            },
-        );
-        if let Some(src) = selected {
-            self.start_share(src);
+        if button(ui, rect(left, 450., 126., 38.), "断开连接", RED) {
+            self.disconnect("已取回本机窗口。");
         }
     }
 }
-
-fn show_viewer(
-    ctx: &egui::Context,
-    viewer: &mut Viewer,
-    link: &Link,
-    allow: bool,
-    note: Option<&str>,
-) -> bool {
-    let id = viewer.id;
-    let builder = egui::ViewportBuilder::default()
-        .with_title(format!("{}  ·  {}  |  Macdows", viewer.title, PEER))
-        .with_inner_size([870., 580.])
-        .with_min_inner_size([400., 260.])
-        .with_active(true);
-    ctx.show_viewport_immediate(
-        egui::ViewportId::from_hash_of(("viewer", id)),
-        builder,
-        |ctx, _| {
-            let mut close = ctx.input(|i| i.viewport().close_requested());
-            let focused = ctx.input(|i| i.focused);
-            let point = |p: (u16, u16), input| link.send(Msg::Point(id, p.0, p.1, input));
-            if !allow || !focused || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                if viewer.pressed {
-                    point(viewer.last, Some(net::Input::Button(0, false)));
-                    viewer.pressed = false;
-                }
-                viewer.active = false;
-            }
-            egui::TopBottomPanel::top("viewer-head")
-                .exact_height(45.)
-                .frame(egui::Frame::NONE.fill(C::WHITE))
-                .show(ctx, |ui| {
-                    let w = ui.max_rect().width();
-                    let status = if let Some(msg) = note {
-                        msg
-                    } else if !allow {
-                        "正在查看窗口"
-                    } else if viewer.active {
-                        "正在操作   ·   Esc 退出输入"
-                    } else {
-                        "点击画面开始操作"
-                    };
-                    label(
-                        ui,
-                        13.,
-                        22.,
-                        trim(status, 25),
-                        14.,
-                        if viewer.active { GREEN } else { INK },
-                    );
-                    if button(ui, rect(w - 101., 6., 92., 33.), "结束共享", RED) {
-                        close = true;
-                    }
-                });
-            egui::CentralPanel::default()
-                .frame(egui::Frame::NONE.fill(C::from_rgb(16, 24, 40)))
-                .show(ctx, |ui| {
-                    let area = ui.max_rect();
-                    let Some(t) = viewer.texture.as_ref() else {
-                        text(
-                            ui,
-                            area.center(),
-                            Align2::CENTER_CENTER,
-                            "正在接收窗口…",
-                            18.,
-                            C::WHITE,
-                        );
-                        return;
-                    };
-                    let v = t.size_vec2();
-                    let r = Rect::from_center_size(
-                        area.center(),
-                        v * (area.width() / v.x).min(area.height() / v.y),
-                    );
-                    ui.painter()
-                        .image(t.id(), r, rect(0., 0., 1., 1.), C::WHITE);
-                    if !allow || !focused {
-                        return;
-                    }
-                    let mapped = |pos: Pos2| {
-                        let rel = (pos - r.min) / r.size();
-                        (
-                            (rel.x.clamp(0., 1.) * 65535.).round() as u16,
-                            (rel.y.clamp(0., 1.) * 65535.).round() as u16,
-                        )
-                    };
-                    let mut moved = false;
-                    for e in ctx.input(|i| i.events.clone()) {
-                        match &e {
-                            egui::Event::PointerMoved(pos)
-                                if viewer.active && (r.contains(*pos) || viewer.pressed) =>
-                            {
-                                viewer.last = mapped(*pos);
-                                moved = true;
-                            }
-                            egui::Event::PointerButton { pos, pressed, .. } => {
-                                if *pressed {
-                                    viewer.active = r.contains(*pos);
-                                }
-                                if viewer.active || viewer.pressed {
-                                    viewer.pressed = *pressed;
-                                    viewer.last = mapped(*pos);
-                                    point(viewer.last, os::translate(&e));
-                                    moved = false;
-                                }
-                            }
-                            _ if viewer.active => {
-                                if let Some(a) = os::translate(&e) {
-                                    point(viewer.last, Some(a));
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    if moved {
-                        point(viewer.last, None);
-                    }
-                });
-            close
-        },
-    )
+fn vertical(ui: &Ui, x: f32, y: f32, mac_top: bool, remote: bool) {
+    let p = ui.painter();
+    p.rect_filled(
+        rect(26., y, ui.max_rect().width() - 52., 184.),
+        16,
+        C::from_rgb(241, 246, 255),
+    );
+    let cx = x - 24.;
+    for (top, offset) in [(true, 42.), (false, 140.)] {
+        let mac = mac_top == top;
+        let cy = y + offset;
+        let r = rect(cx - 52., cy - 27., 104., 54.);
+        p.rect_filled(r, 5, INK);
+        let area = r.shrink(3.);
+        let draw = p.with_clip_rect(area);
+        let (base, wave, band) = if mac {
+            (
+                C::from_rgb(255, 193, 146),
+                C::from_rgb(232, 114, 110),
+                C::from_rgb(151, 94, 167),
+            )
+        } else {
+            (
+                C::from_rgb(151, 205, 253),
+                C::from_rgb(82, 154, 252),
+                C::from_rgb(61, 100, 214),
+            )
+        };
+        draw.rect_filled(area, 3, base);
+        draw.circle_filled(pos2(cx + 20., cy + 45.), 58., wave);
+        draw.circle_filled(pos2(cx - 20., cy + 61.), 61., band);
+        if mac {
+            p.rect_filled(rect(cx - 60., cy + 26., 120., 4.), 2, GRAY);
+            p.rect_filled(rect(cx - 10., cy - 26., 20., 5.), 1, INK);
+        } else {
+            p.rect_filled(rect(cx - 9., cy + 25., 18., 8.), 1, GRAY);
+            p.rect_filled(rect(cx - 21., cy + 32., 42., 3.), 1, GRAY);
+        }
+        let name = if mac { "Mac" } else { "Windows" };
+        let local = mac == MAC;
+        label(
+            ui,
+            cx + 78.,
+            cy,
+            if local {
+                format!("{name}  ·  本机")
+            } else {
+                name.into()
+            },
+            15.,
+            if local { BLUE } else { INK },
+        );
+        if local != remote {
+            p.add(egui::Shape::convex_polygon(
+                vec![
+                    pos2(cx - 7., cy - 11.),
+                    pos2(cx - 5., cy + 8.),
+                    pos2(cx + 8., cy + 2.),
+                ],
+                C::WHITE,
+                Stroke::NONE,
+            ));
+            p.line_segment(
+                [pos2(cx, cy + 2.), pos2(cx + 6., cy + 12.)],
+                Stroke::new(3.0f32, C::WHITE),
+            );
+        }
+    }
+    for dir in [-1., 1.] {
+        let a = pos2(cx - 4. * dir, y + 93. + 9. * dir);
+        for d in [vec2(0., 18. * dir), vec2(4., 4. * dir), vec2(-4., 4. * dir)] {
+            p.line_segment([a, a - d], Stroke::new(1.8f32, BLUE));
+        }
+    }
 }

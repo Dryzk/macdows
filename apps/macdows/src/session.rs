@@ -1,0 +1,792 @@
+//! The session runs independently of dashboard redraws. Only the machine with a
+//! physical pointer in flight integrates deltas. It can always come home locally.
+use crate::{
+    native::{self, NativeEvent, Placement, Source, ViewState},
+    platform::{Desktop, Feed, System},
+    wire::{Aspect, Carry, Input, Layout, Link, Msg},
+};
+use macdows_core::{Edge, EdgeGate, Grab, Point, Rect, Screen, Step, Travel};
+use std::{
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, TryRecvError},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+#[path = "share.rs"]
+mod windows;
+use windows::*;
+#[cfg(test)]
+#[path = "test_session.rs"]
+mod tests;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Activity {
+    #[default]
+    Local,
+    Driving,
+    Receiving,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub activity: Activity,
+    pub layout: Layout,
+    pub ready: bool,
+    pub peer_video: bool,
+    pub sending: Option<String>,
+    pub receiving: Option<String>,
+    pub notice: Option<(Instant, &'static str)>,
+}
+impl Status {
+    fn new(layout: Layout) -> Self {
+        Self {
+            layout,
+            ready: false,
+            activity: Activity::Local,
+            peer_video: false,
+            sending: None,
+            receiving: None,
+            notice: None,
+        }
+    }
+}
+#[derive(Copy, Clone)]
+pub enum Command {
+    Layout(Layout),
+    Recall,
+    Return,
+    Local,
+    Stop,
+}
+pub struct Service {
+    status: Arc<Mutex<Status>>,
+    tx: mpsc::Sender<Command>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+impl Service {
+    pub fn start(link: Link, layout: Layout) -> Self {
+        assert!(link.paired());
+        let status = Arc::new(Mutex::new(Status::new(layout)));
+        let (tx, rx) = mpsc::channel();
+        let state = status.clone();
+        let worker = thread::spawn(move || {
+            let mut session = Session::new(System::init(), link, layout, crate::MAC);
+            let mut reported = Instant::now() - Duration::from_secs(1);
+            loop {
+                let start = Instant::now();
+                for command in rx.try_iter() {
+                    if matches!(command, Command::Stop) {
+                        return;
+                    }
+                    session.command(command);
+                }
+                native::poll();
+                while let Some(event) = native::next_event() {
+                    session.event(event);
+                }
+                if !session.step() {
+                    return;
+                }
+                if reported.elapsed() > Duration::from_millis(40) {
+                    *state.lock().unwrap() = session.status();
+                    reported = Instant::now();
+                }
+                let period = if session.ready() {
+                    Duration::from_micros(3600)
+                } else {
+                    Duration::from_millis(15)
+                };
+                if let Some(d) = period.checked_sub(start.elapsed()) {
+                    thread::sleep(d);
+                }
+            }
+        });
+        Self {
+            status,
+            tx,
+            worker: Some(worker),
+        }
+    }
+    pub fn snapshot(&self) -> Option<Status> {
+        if self.worker.as_ref()?.is_finished() {
+            return None;
+        }
+        Some(self.status.lock().ok()?.clone())
+    }
+    pub fn send(&self, cmd: Command) {
+        let _ = self.tx.send(cmd);
+    }
+}
+impl Drop for Service {
+    fn drop(&mut self) {
+        self.send(Command::Stop);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+struct Display {
+    screen: Screen,
+    access: bool,
+    video: bool,
+}
+impl Display {
+    fn read(d: &impl Desktop) -> Self {
+        let (access, video) = d.permissions();
+        Self {
+            screen: d.screen(),
+            access,
+            video,
+        }
+    }
+}
+#[derive(Debug, Copy, Clone)]
+struct Driver {
+    seq: u64,
+    path: Travel,
+    buttons: u8,
+    started: Instant,
+    accepted: bool,
+    carried: Option<u64>,
+}
+#[derive(Debug, Copy, Clone)]
+struct Guest {
+    seq: u64,
+    point: Point,
+    buttons: u8,
+    /// Physical button presses injected on this machine must each be released once.
+    injected: u8,
+    over_view: u8,
+    last_motion: Instant,
+    actual: Point,
+}
+#[derive(Debug, Copy, Clone, Default)]
+enum Role {
+    #[default]
+    Local,
+    Drive(Driver),
+    Guest(Guest),
+}
+pub(crate) struct Session<D: Desktop> {
+    pub(crate) d: D,
+    link: Link,
+    mac: bool,
+    layout: Layout,
+    here: Display,
+    peer: Option<Display>,
+    role: Role,
+    gate: EdgeGate,
+    last_buttons: u8,
+    pending_return: Option<(u64, Instant)>,
+    serial: u64,
+    checked: Instant,
+    checked_lock: Instant,
+    notice: Option<(Instant, &'static str)>,
+    out: Option<Outgoing<D::Feed>>,
+    view: Option<Portal>,
+    probe: Option<Probe>,
+    hand: Option<Hand>,
+    gesture: Option<Gesture>,
+}
+impl<D: Desktop> Session<D> {
+    pub(crate) fn new(d: D, link: Link, layout: Layout, mac: bool) -> Self {
+        let here = Display::read(&d);
+        let session = Self {
+            last_buttons: d.sample().1,
+            d,
+            link,
+            mac,
+            layout,
+            here,
+            peer: None,
+            role: Role::Local,
+            gate: EdgeGate::default(),
+            pending_return: None,
+            serial: if mac { 2 } else { 1 },
+            checked: Instant::now(),
+            checked_lock: Instant::now() - Duration::from_secs(1),
+            notice: None,
+            out: None,
+            view: None,
+            probe: None,
+            hand: None,
+            gesture: None,
+        };
+        session.announce();
+        session
+    }
+    fn id(&mut self) -> u64 {
+        let n = self.serial;
+        self.serial += 2;
+        n
+    }
+    fn other_id(&self, n: u64) -> bool {
+        n != 0 && (n % 2 == 1) == self.mac
+    }
+    fn announce(&self) {
+        self.send(Msg::Ready {
+            screen: self.here.screen,
+            access: self.here.access,
+            video: self.here.video,
+            layout: self.layout,
+        });
+    }
+    fn send(&self, m: Msg) {
+        self.link.send(m);
+    }
+    pub(crate) fn status(&self) -> Status {
+        Status {
+            activity: match self.role {
+                Role::Local => Activity::Local,
+                Role::Drive(_) => Activity::Driving,
+                Role::Guest(_) => Activity::Receiving,
+            },
+            ready: self.ready(),
+            peer_video: self.peer.is_some_and(|p| p.video),
+            layout: self.layout,
+            sending: self.out.as_ref().map(|o| o.title.clone()),
+            receiving: self.view.as_ref().map(|v| v.title.clone()),
+            notice: self
+                .notice
+                .filter(|(t, _)| t.elapsed() < Duration::from_secs(7)),
+        }
+    }
+    fn report(&mut self, n: &'static str) {
+        self.notice = Some((Instant::now(), n));
+    }
+    fn ready(&self) -> bool {
+        self.here.access
+            && self.here.screen.valid()
+            && self.peer.is_some_and(|x| x.access && x.screen.valid())
+    }
+    fn edge(&self) -> Edge {
+        self.layout.local(self.mac)
+    }
+    fn command(&mut self, c: Command) {
+        match c {
+            Command::Layout(l) => {
+                if self.layout.mac != l.mac {
+                    self.stop_motion(true);
+                }
+                self.layout = l;
+                self.gate.reset();
+                self.send(Msg::Layout(l));
+            }
+            Command::Recall => {
+                if let Some(id) = self.out.as_ref().map(|o| o.id) {
+                    self.end(id, None, true);
+                }
+            }
+            Command::Return => {
+                if let Some(id) = self.view.as_ref().map(|v| v.id) {
+                    self.end(id, None, true);
+                }
+            }
+            Command::Local => self.stop_motion(true),
+            Command::Stop => {}
+        }
+    }
+    pub(crate) fn step(&mut self) -> bool {
+        if self.checked_lock.elapsed() > Duration::from_millis(200) {
+            if !self.d.unlocked() {
+                return false;
+            }
+            self.checked_lock = Instant::now();
+        }
+        if self.checked.elapsed() > Duration::from_millis(800) {
+            let display = Display::read(&self.d);
+            if display != self.here {
+                self.change_display(self.here, display);
+                self.here = display;
+                self.announce();
+            }
+            self.checked = Instant::now();
+        }
+        for _ in 0..512 {
+            match self.link.rx.try_recv() {
+                Ok(m) => {
+                    if !self.receive(m) {
+                        return false;
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return false,
+            }
+        }
+        self.update_windows();
+        if !self.ready() {
+            return true;
+        }
+        match self.role {
+            Role::Local => self.local(),
+            Role::Drive(driver) => self.drive(driver),
+            Role::Guest(guest) => self.receiving(guest),
+        }
+        true
+    }
+    fn change_display(&mut self, old: Display, new: Display) {
+        if old.screen.bounds() != new.screen.bounds()
+            || old.screen.scale != new.screen.scale
+            || (old.access && !new.access)
+            || (old.video && !new.video)
+        {
+            self.reset();
+        }
+    }
+    fn merge(&mut self, layout: Layout) {
+        if layout.revision > self.layout.revision
+            || (layout.revision == self.layout.revision
+                && self.mac
+                && self.layout.mac != layout.mac)
+        {
+            if self.layout.mac != layout.mac {
+                self.stop_motion(true);
+            }
+            self.layout = layout;
+            self.gate.reset();
+        }
+    }
+    fn receive(&mut self, m: Msg) -> bool {
+        match m {
+            Msg::Ready {
+                screen,
+                access,
+                video,
+                layout,
+            } => {
+                if !screen.valid() {
+                    return false;
+                }
+                let other = Display {
+                    screen,
+                    access,
+                    video,
+                };
+                if let Some(old) = self.peer {
+                    self.change_display(old, other);
+                }
+                self.peer = Some(other);
+                self.merge(layout);
+            }
+            Msg::Layout(l) => self.merge(l),
+            Msg::Approve | Msg::Ping => return false,
+            Msg::End(id) => self.end(id, None, false),
+            Msg::Unavailable(id) => {
+                self.end(id, None, false);
+                self.report("对方无法继续显示这个窗口，已结束这次传送。");
+            }
+            _ if !self.ready() => {}
+            Msg::Enter { seq, point, carry } => {
+                if !self.other_id(seq) || !self.here.screen.bounds().contains(point) {
+                    return false;
+                }
+                self.accept(seq, point, carry);
+            }
+            Msg::Granted(seq) => {
+                if let Role::Drive(driver) = &mut self.role
+                    && driver.seq == seq
+                {
+                    driver.accepted = true;
+                }
+            }
+            Msg::Move(seq, p) => {
+                if let Role::Guest(mut guest) = self.role
+                    && seq == guest.seq
+                {
+                    if !self.here.screen.bounds().contains(p) {
+                        return false;
+                    }
+                    self.move_guest(&mut guest, p);
+                    self.role = Role::Guest(guest);
+                }
+            }
+            Msg::Action(seq, i) => {
+                if !i.valid() {
+                    return false;
+                }
+                if let Role::Guest(mut guest) = self.role
+                    && seq == guest.seq
+                {
+                    self.apply(&mut guest, i);
+                    self.role = Role::Guest(guest);
+                }
+            }
+            Msg::Exit { seq, point, held } => {
+                if let Role::Guest(guest) = self.role
+                    && seq == guest.seq
+                {
+                    if !self.here.screen.bounds().contains(point) {
+                        return false;
+                    }
+                    self.exit(guest, point, held);
+                }
+            }
+            Msg::Returned(seq, carry) => {
+                if self.pending_return.is_some_and(|(id, _)| id == seq) {
+                    self.pending_return = None;
+                    if let Some(c) = carry {
+                        if !matches!(self.role, Role::Local) || !self.attach(c) {
+                            self.end(c.id, None, true);
+                        } else {
+                            let (p, b) = self.d.sample();
+                            self.follow(p);
+                            if b & 1 == 0 {
+                                self.drop_here(p);
+                            }
+                        }
+                    }
+                } else if let Some(c) = carry {
+                    self.end(c.id, None, true);
+                }
+            }
+            Msg::Reclaim(seq, _) | Msg::Leave(seq) => {
+                if matches!(self.role,Role::Drive(Driver{seq:s,..})|Role::Guest(Guest{seq:s,..}) if seq==s)
+                {
+                    self.stop_motion(false);
+                }
+            }
+            other => self.window_message(other),
+        }
+        true
+    }
+
+    fn local(&mut self) {
+        let (p, buttons) = self.d.sample();
+        if let Some((_, since)) = self.pending_return {
+            if since.elapsed() < Duration::from_millis(900) {
+                self.last_buttons = buttons;
+                return;
+            }
+            self.reset();
+        }
+        if self.last_buttons & 1 == 0
+            && buttons & 1 != 0
+            && self.gesture.is_none()
+            && self.hand.is_none()
+        {
+            self.press(p);
+        }
+        if buttons & 1 != 0 {
+            self.drag(p);
+        } else if (self.last_buttons & 1 != 0 || self.hand.is_some() || self.gesture.is_some())
+            && buttons & 1 == 0
+        {
+            self.release(p);
+        }
+        self.last_buttons = buttons;
+        let crossed = self.gate.observe(p, self.here.screen, self.edge());
+        // If the window manager acknowledged the drag a frame after the
+        // cursor hit the edge, the stationary cursor still carries that window.
+        let caught_up = buttons == 1
+            && self.hand.is_some()
+            && self.edge().depth(p, self.here.screen) == 0
+            && self.here.screen.bounds().contains(p);
+        if !crossed && !caught_up {
+            return;
+        }
+        // Never turn an ordinary mouse selection, slider or file drag into a
+        // window transfer. A title grab is verified against real window motion.
+        if buttons != 0 && (buttons != 1 || self.hand.is_none()) {
+            return;
+        }
+        let peer = self.peer.unwrap().screen;
+        let path = Travel::start(self.here.screen, peer, self.edge(), p);
+        let carry = self.depart();
+        if !self.d.grab() {
+            if let Some(c) = carry {
+                self.end(c.id, None, true);
+            }
+            self.report("键鼠未能接入，已回到本机。");
+            return;
+        }
+        let seq = self.id();
+        self.role = Role::Drive(Driver {
+            seq,
+            path,
+            buttons,
+            started: Instant::now(),
+            accepted: false,
+            carried: carry.map(|c| c.id),
+        });
+        self.send(Msg::Enter {
+            seq,
+            point: path.point(),
+            carry,
+        });
+    }
+    fn drive(&mut self, mut driver: Driver) {
+        if !driver.accepted && driver.started.elapsed() > Duration::from_millis(950) {
+            self.stop_motion(true);
+            self.report("另一台电脑没有响应，键鼠已返回。");
+            return;
+        }
+        let (delta, buttons) = self.d.delta();
+        if delta != Point::default() {
+            let last = driver.path.point();
+            match driver.path.advance(delta) {
+                Step::Home(home) => {
+                    // No network round trip is needed to release the local cursor.
+                    self.home(home);
+                    let pressed = buttons & 1 != 0 && driver.buttons & 1 != 0;
+                    if pressed {
+                        self.pending_return = Some((driver.seq, Instant::now()));
+                    }
+                    self.send(Msg::Exit {
+                        seq: driver.seq,
+                        point: driver.path.point(),
+                        held: pressed,
+                    });
+                    return;
+                }
+                Step::Remote(p) if p != last => self.send(Msg::Move(driver.seq, p)),
+                _ => {}
+            }
+        }
+        for i in 0..3 {
+            if (buttons ^ driver.buttons) & (1 << i) != 0 {
+                let down = buttons & (1 << i) != 0;
+                self.send(Msg::Action(driver.seq, Input::Button(i, down)));
+                if i == 0 && !down {
+                    driver.carried = None;
+                }
+            }
+        }
+        driver.buttons = buttons;
+        self.role = Role::Drive(driver);
+    }
+    fn home(&mut self, p: Point) {
+        self.d.release(p);
+        self.role = Role::Local;
+        self.last_buttons = self.d.sample().1;
+        self.gate.reset();
+        self.gate.observe(p, self.here.screen, self.edge());
+    }
+    fn accept(&mut self, seq: u64, point: Point, carry: Option<Carry>) {
+        // Resolve a simultaneous crossing deterministically on both machines.
+        if matches!(self.role, Role::Drive(_)) && self.mac {
+            self.stop_motion(true);
+        }
+        if !matches!(self.role, Role::Local)
+            || self.hand.is_some()
+            || self.pending_return.is_some()
+            || self.gesture.is_some()
+            || self.d.sample().1 != 0
+            || carry.is_some_and(|c| !self.attach(c))
+        {
+            self.send(Msg::Leave(seq));
+            return;
+        }
+        self.probe = None;
+        self.gate.reset();
+        self.send(Msg::Granted(seq));
+        self.d.input(point, 0, None);
+        self.role = Role::Guest(Guest {
+            seq,
+            point,
+            buttons: u8::from(carry.is_some()),
+            injected: 0,
+            over_view: 0,
+            last_motion: Instant::now(),
+            actual: point,
+        });
+        if carry.is_some() {
+            self.follow(point);
+        }
+    }
+    fn move_guest(&mut self, g: &mut Guest, p: Point) {
+        g.point = p;
+        g.actual = p;
+        g.last_motion = Instant::now();
+        self.d.input(p, g.injected, None);
+        if g.buttons & 1 != 0 {
+            self.drag(p);
+        }
+        if g.over_view != 0 && self.gesture.is_none() && self.hand.is_none() {
+            self.view_send(p, None);
+        }
+    }
+    fn apply(&mut self, g: &mut Guest, input: Input) {
+        let p = g.point;
+        match input {
+            Input::Button(button, down) => {
+                let bit = 1 << button;
+                if (g.buttons & bit != 0) == down {
+                    return;
+                }
+                g.buttons ^= bit;
+                g.last_motion = Instant::now();
+                if down {
+                    if self.on_view(p) || g.over_view != 0 {
+                        g.over_view |= bit;
+                        self.view_press(p, button, false, true);
+                        return;
+                    }
+                    if let Some(v) = &mut self.view {
+                        v.focus = false;
+                    }
+                    if button == 0 {
+                        self.press(p);
+                    }
+                    g.injected |= bit;
+                    self.d.input(p, g.injected, Some(&input));
+                } else {
+                    if g.injected & bit != 0 {
+                        g.injected &= !bit;
+                        self.d.input(p, g.injected, Some(&input));
+                    }
+                    if g.over_view & bit != 0 {
+                        g.over_view &= !bit;
+                        self.view_release(p, button);
+                    } else if button == 0 {
+                        self.release(p);
+                    }
+                }
+            }
+            Input::Scroll(_, _) if self.on_view(p) => self.view_send(p, Some(input)),
+            Input::Text(_) | Input::Key(_, _)
+                if self
+                    .view
+                    .as_ref()
+                    .is_some_and(|v| v.focus && v.interactive()) =>
+            {
+                self.view_send(p, Some(input));
+            }
+            _ => self.d.input(p, g.injected, Some(&input)),
+        }
+    }
+    fn release_guest(&mut self, g: &mut Guest) {
+        for i in 0..3 {
+            let bit = 1 << i;
+            if g.injected & bit != 0 {
+                g.injected &= !bit;
+                self.d
+                    .input(g.point, g.injected, Some(&Input::Button(i, false)));
+            }
+        }
+        if g.over_view != 0 {
+            self.cancel_presses();
+        }
+        self.role = Role::Local;
+        self.last_buttons = self.d.sample().1;
+        self.gate.reset();
+    }
+    fn exit(&mut self, mut g: Guest, p: Point, held: bool) {
+        if p != g.point {
+            self.move_guest(&mut g, p);
+        }
+        let carry = if held && g.buttons & 1 != 0 && self.hand.is_some() {
+            self.depart()
+        } else {
+            self.release(p);
+            None
+        };
+        self.release_guest(&mut g);
+        self.probe = None;
+        self.gesture = None;
+        self.send(Msg::Returned(g.seq, carry));
+    }
+    fn receiving(&mut self, mut g: Guest) {
+        // OS window movement can lag a posted drag by one compositor frame.
+        if g.buttons & 1 != 0 && self.probe.is_some() {
+            self.drag(g.point);
+        }
+        let (actual, buttons) = self.d.sample();
+        if !self.here.screen.bounds().contains(actual) {
+            return;
+        }
+        // A physical touchpad or mouse here may take over. Ignore the echo from
+        // our own posted events, including the short delay of a cursor warp.
+        if g.last_motion.elapsed() >= Duration::from_millis(32)
+            && g.buttons == 0
+            && (buttons != 0 || (actual != g.actual && actual.distance(g.point) > 2))
+        {
+            self.send(Msg::Reclaim(g.seq, actual));
+            self.release_guest(&mut g);
+            self.gate.observe(g.point, self.here.screen, self.edge());
+            self.last_buttons = 0;
+            self.local();
+        } else {
+            if g.last_motion.elapsed() >= Duration::from_millis(32) {
+                g.actual = actual;
+            }
+            self.role = Role::Guest(g);
+        }
+    }
+    pub(crate) fn event(&mut self, e: NativeEvent) {
+        if e.kind == native::WATCHDOG || e.at.elapsed() > Duration::from_secs(1) {
+            self.stop_motion(true);
+            return;
+        }
+        if e.view {
+            self.view_event(e);
+            return;
+        }
+        if let Role::Drive(a) = self.role {
+            match e.kind {
+                native::DISMISS | native::BLUR => self.stop_motion(true),
+                _ => {
+                    if let Some(i) = translate(e) {
+                        self.send(Msg::Action(a.seq, i));
+                    }
+                }
+            }
+        }
+    }
+    fn stop_motion(&mut self, notify: bool) {
+        self.pending_return = None;
+        self.gate.reset();
+        self.probe = None;
+        self.gesture = None;
+        match self.role {
+            Role::Drive(d) => {
+                let p = self.edge().opposite().project(
+                    d.path.point(),
+                    self.peer.unwrap().screen,
+                    self.here.screen,
+                    self.here.screen.px(20),
+                );
+                self.home(p);
+                if notify {
+                    self.send(Msg::Leave(d.seq));
+                }
+                if let Some(id) = d.carried {
+                    self.end(id, None, true);
+                }
+            }
+            Role::Guest(mut g) => {
+                self.release_guest(&mut g);
+                if notify {
+                    self.send(Msg::Leave(g.seq));
+                }
+            }
+            Role::Local => {}
+        }
+        self.cancel_presses();
+        if let Some(h) = self.hand.take() {
+            self.end(h.c.id, None, true);
+        }
+    }
+    fn reset(&mut self) {
+        self.stop_motion(true);
+        self.command(Command::Recall);
+        self.command(Command::Return);
+    }
+}
+impl<D: Desktop> Drop for Session<D> {
+    fn drop(&mut self) {
+        self.reset();
+    }
+}
+
+fn translate(e: NativeEvent) -> Option<Input> {
+    let i = match e.kind {
+        native::KEY => Input::Key(e.a.try_into().ok()?, e.b.try_into().ok()?),
+        native::TEXT => Input::Text(e.text),
+        native::SCROLL => Input::Scroll(e.a.clamp(-3840, 3840), e.b.clamp(-3840, 3840)),
+        _ => return None,
+    };
+    i.valid().then_some(i)
+}

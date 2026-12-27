@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <string>
 #include <cwchar>
+#include <vector>
 
 namespace {
 HWND checked(MdSource src) {
@@ -109,7 +110,17 @@ MdSource md_pick(MdPoint p){
     if(r.right-r.left<120||r.bottom-r.top<64)return {};
     const int maxHeight=MulDiv(75,GetDpiForWindow(hwnd),96);
     if(p.y<r.top||p.y>r.top+maxHeight)return {};
+    DWORD_PTR part=0;
+    if(SendMessageTimeoutW(hwnd,WM_NCHITTEST,0,MAKELPARAM(p.x,p.y),SMTO_BLOCK|SMTO_ABORTIFHUNG,15,&part)){
+        if((part>=HTLEFT&&part<=HTBOTTOMRIGHT)||part==HTCLOSE||part==HTMINBUTTON||part==HTMAXBUTTON)return {};
+    }
     return {(uint32_t)(uintptr_t)hwnd,(uint32_t)pid};
+}
+int md_moving(MdSource s){
+    auto h=checked(s);if(!h)return 0;
+    GUITHREADINFO info{sizeof(info)};
+    return GetGUIThreadInfo(GetWindowThreadProcessId(h,nullptr),&info) &&
+        info.hwndMoveSize==h && (info.flags&GUI_INMOVESIZE);
 }
 int md_bounds_of(MdSource s,MdRect *out){
     HWND h=checked(s);
@@ -217,4 +228,39 @@ void md_forget(MdSource s){
         if(owned(route.root,route.grab)) PostMessageW(route.grab,WM_CANCELMODE,0,0);
         route={};
     }
+}
+
+int md_unlocked(){
+    HDESK desk=OpenInputDesktop(0,FALSE,DESKTOP_READOBJECTS);
+    if(!desk)return 0;
+    wchar_t name[128]{};
+    DWORD len=0;
+    const bool ok=GetUserObjectInformationW(desk,UOI_NAME,name,sizeof name,&len)!=FALSE;
+    CloseDesktop(desk);
+    return ok && _wcsicmp(name,L"Default")==0;
+}
+void md_keyboard(int key,int mods,const char *utf8){
+    std::vector<INPUT> list;
+    auto add=[&](WORD vk,WORD scan,DWORD flags){
+        INPUT in{};in.type=INPUT_KEYBOARD;
+        in.ki.wVk=vk;in.ki.wScan=scan;in.ki.dwFlags=flags;
+        list.push_back(in);
+    };
+    if(!key){
+        for(auto ch:wide(utf8)){
+            add(0,ch,KEYEVENTF_UNICODE);add(0,ch,KEYEVENTF_UNICODE|KEYEVENTF_KEYUP);
+        }
+    }else{
+        auto vk=(WORD)winKey(key);if(!vk)return;
+        WORD control=(mods&(MD_PRIMARY|MD_CTRL))?VK_CONTROL:0;
+        WORD shift=(mods&MD_SHIFT)?VK_SHIFT:0;
+        WORD alt=(mods&MD_ALT)?VK_MENU:0;
+        auto send=[&](WORD k,DWORD flag){
+            if(k)add(k,(WORD)MapVirtualKeyW(k,MAPVK_VK_TO_VSC),flag|((k>=VK_PRIOR&&k<=VK_DELETE)?KEYEVENTF_EXTENDEDKEY:0));
+        };
+        send(control,0);send(alt,0);send(shift,0);
+        send(vk,0);send(vk,KEYEVENTF_KEYUP);
+        send(shift,KEYEVENTF_KEYUP);send(alt,KEYEVENTF_KEYUP);send(control,KEYEVENTF_KEYUP);
+    }
+    if(!list.empty())SendInput((UINT)list.size(),list.data(),sizeof(INPUT));
 }

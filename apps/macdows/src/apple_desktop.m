@@ -90,6 +90,7 @@ MdSource md_pick(MdPoint p){
         return (MdSource){0};
     }
 }
+int md_moving(MdSource s){return 0;} // Window motion is verified from Quartz bounds.
 int md_bounds_of(MdSource s,MdRect *out){
     @autoreleasepool{
         NSDictionary *w=info(s);
@@ -210,33 +211,54 @@ static int appleKey(int key){
         default:return -1;
     }
 }
+static int sendKey(pid_t pid,int kind,int a,int b,const char *utf8){
+    int key=kind==MD_TEXT?0:appleKey(a); if(key<0)return 0;
+    NSString *string=kind==MD_TEXT?[NSString stringWithUTF8String:utf8]:nil;
+    CGEventFlags flags=((b&MD_PRIMARY)?kCGEventFlagMaskCommand:0)|((b&MD_SHIFT)?kCGEventFlagMaskShift:0)|
+        ((b&MD_ALT)?kCGEventFlagMaskAlternate:0)|((b&MD_CTRL)?kCGEventFlagMaskControl:0);
+    if(kind==MD_TEXT&&(!string.length || string.length>1024))return 0;
+    int n=0;
+    do{
+        UniChar buf[16];int count=MIN(16,(int)string.length-n);
+        if(count){
+            [string getCharacters:buf range:NSMakeRange(n,count)];
+            if(count==16 && CFStringIsSurrogateHighCharacter(buf[15]))count--;
+            n+=count;
+        }
+        for(int down=1;down>=0;down--){
+            CGEventRef ev=CGEventCreateKeyboardEvent(NULL,key,down);
+            if(!ev)return 0;
+            CGEventSetFlags(ev,flags);
+            if(count)CGEventKeyboardSetUnicodeString(ev,count,buf);
+            if(pid)CGEventPostToPid(pid,ev);else CGEventPost(kCGHIDEventTap,ev);
+            CFRelease(ev);
+        }
+    }while(n<string.length);
+    return 1;
+}
+
+void md_keyboard(int key,int mods,const char *utf8){
+    @autoreleasepool{sendKey(0,key?MD_KEY:MD_TEXT,key,mods,utf8);}
+}
+static BOOL hasFocus(MdSource s){
+    AXUIElementRef window=findWindow(s);
+    if(!window)return NO;
+    AXUIElementRef app=AXUIElementCreateApplication(s.pid);
+    AXUIElementSetMessagingTimeout(app,.045f);
+    CFTypeRef focused=NULL;
+    AXUIElementCopyAttributeValue(app,kAXFocusedWindowAttribute,&focused);
+    CFRelease(app);
+    BOOL matches=focused && CFEqual(window,focused);
+    if(focused)CFRelease(focused);
+    return matches;
+}
 int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *utf8){
     @autoreleasepool{
         NSDictionary *w=info(s);
         if(!w||!AXIsProcessTrusted())return 0;
         if(kind==MD_KEY || kind==MD_TEXT){
-            int key=kind==MD_TEXT?0:appleKey(a); if(key<0)return 0;
-            NSString *string=kind==MD_TEXT?[NSString stringWithUTF8String:utf8]:nil;
-            CGEventFlags flags=((b&MD_PRIMARY)?kCGEventFlagMaskCommand:0)|((b&MD_SHIFT)?kCGEventFlagMaskShift:0)|
-                ((b&MD_ALT)?kCGEventFlagMaskAlternate:0)|((b&MD_CTRL)?kCGEventFlagMaskControl:0);
-            if(kind==MD_TEXT&&(!string.length || string.length>1024))return 0;
-            int n=0;
-            do{
-                UniChar buf[16];int count=MIN(16,(int)string.length-n);
-                if(count){
-                    [string getCharacters:buf range:NSMakeRange(n,count)];
-                    if(count==16 && CFStringIsSurrogateHighCharacter(buf[15]))count--;
-                    n+=count;
-                }
-                for(int down=1;down>=0;down--){
-                    CGEventRef ev=CGEventCreateKeyboardEvent(NULL,key,down);
-                    if(!ev)return 0;
-                    CGEventSetFlags(ev,flags);
-                    if(count)CGEventKeyboardSetUnicodeString(ev,count,buf);
-                    CGEventPostToPid(s.pid,ev);CFRelease(ev);
-                }
-            }while(n<string.length);
-            return 1;
+            if(!hasFocus(s))return 0;
+            return sendKey(s.pid,kind,a,b,utf8);
         }
         MdRect r=windowRect(w);
         CGEventRef ev=mouseEvent((MdPoint){r.x+pos.x,r.y+pos.y},kind,a,b,held,&replica);
