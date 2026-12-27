@@ -123,6 +123,7 @@ struct Camera {
     int read(MdPixels *out){
         DWORD pid=0;
         if(!GetWindowThreadProcessId(window,&pid)||pid!=owner.pid)return -1;
+        if(IsIconic(window)||!IsWindowVisible(window))return 0;
         RECT r{};GetWindowRect(window,&r);
         const bool gone=MonitorFromRect(&r,MONITOR_DEFAULTTONULL)==nullptr;
         if(!preview||gone){

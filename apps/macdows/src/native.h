@@ -33,6 +33,10 @@ int md_unlocked(void);
 // Native source window. All changes revalidate both the window ID and owner.
 MdSource md_pick(MdPoint p);
 int md_bounds_of(MdSource s,MdRect *out);
+// 1 is minimized, 0 is still open, -1 is no longer the same window.
+int md_source_state(MdSource s);
+int md_reopen_source(MdSource s);
+int md_source_scale(MdSource s);
 int md_caption(MdSource s,char *out,int size);
 void md_end_drag(MdSource s);
 int md_moving(MdSource s);

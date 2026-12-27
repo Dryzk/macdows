@@ -375,6 +375,9 @@ static int specialKey(int vk){
     md_emit(MD_VIEW,MD_MINIMIZED,self.isMiniaturized,0,0,0,NULL);
 }
 - (void)performMiniaturize:(id)sender{if(self.phase==MD_WINDOW)[self miniaturize:nil];}
+- (void)performZoom:(id)sender{
+    if(self.phase==MD_WINDOW)md_emit(MD_VIEW,MD_ZOOM,0,0,0,0,NULL);
+}
 - (BOOL)canBecomeMainWindow{return self.phase!=MD_TRANSIT;}
 - (NSRect)constrainFrameRect:(NSRect)frame toScreen:(NSScreen *)screen{return frame;}
 - (void)resignKeyWindow{

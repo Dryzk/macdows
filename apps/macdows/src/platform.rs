@@ -201,6 +201,15 @@ pub trait Desktop {
 
     fn pick(&self, p: Point) -> Option<Source>;
     fn geometry(&self, src: Source) -> Option<Rect>;
+    fn minimized(&self, src: Source) -> Option<bool> {
+        self.geometry(src).map(|_| false)
+    }
+    fn source_scale(&self, _src: Source) -> i32 {
+        self.screen().scale
+    }
+    fn reopen(&mut self, _src: Source) -> bool {
+        false
+    }
     fn title(&self, src: Source) -> String;
     fn shape(&self, _src: Source, _p: Point) -> u8 {
         0
@@ -335,6 +344,15 @@ impl Desktop for System {
     }
     fn geometry(&self, src: Source) -> Option<Rect> {
         src.geometry()
+    }
+    fn minimized(&self, src: Source) -> Option<bool> {
+        src.minimized()
+    }
+    fn source_scale(&self, src: Source) -> i32 {
+        src.scale()
+    }
+    fn reopen(&mut self, src: Source) -> bool {
+        src.reopen()
     }
     fn title(&self, src: Source) -> String {
         src.title()

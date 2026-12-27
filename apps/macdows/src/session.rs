@@ -42,6 +42,7 @@ pub struct Status {
     pub sending: Option<String>,
     pub receiving: Option<String>,
     pub minimized: bool,
+    pub zoomed: bool,
     pub notice: Option<(Instant, &'static str)>,
 }
 impl Status {
@@ -57,6 +58,7 @@ impl Status {
             sending: None,
             receiving: None,
             minimized: false,
+            zoomed: false,
             notice: None,
         }
     }
@@ -66,6 +68,7 @@ pub enum Command {
     Layout(Layout),
     Recall,
     Reveal,
+    Zoom,
     Return,
     Local,
     Stop,
@@ -293,6 +296,7 @@ impl<D: Desktop> Session<D> {
             sending: self.out.as_ref().map(|o| o.title.clone()),
             receiving: self.view.as_ref().map(|v| v.title.clone()),
             minimized: self.view.as_ref().is_some_and(|v| v.minimized),
+            zoomed: self.view.as_ref().is_some_and(|v| v.zoomed()),
             notice: self
                 .notice
                 .filter(|(t, _)| t.elapsed() < Duration::from_secs(7)),
@@ -333,6 +337,7 @@ impl<D: Desktop> Session<D> {
                 }
             }
             Command::Reveal => self.reveal(),
+            Command::Zoom => self.zoom(),
             Command::Return => {
                 if let Some(id) = self.view.as_ref().map(|v| v.id) {
                     self.end(id, None, true);

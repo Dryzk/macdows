@@ -139,8 +139,10 @@ void md_remove_auxiliary(void){if(!linked){active=0;shelf=nil;}}
 int md_arrange(int edge,int width,int height,MdRect *out){
     if(!out||edge<MD_WEST||edge>MD_SOUTH||shelf)return 0;
     side=edge;
-    plannedWidth=(MIN(3072,MAX(1536,width))+1)&~1;
-    plannedHeight=(MIN(2048,MAX(1024,height))+1)&~1;
+    // Room for the menu bar and the window server's edge constraints when
+    // the peer maximizes a window to its entire work area.
+    plannedWidth=(MIN(3072,MAX(1536,width+64))+1)&~1;
+    plannedHeight=(MIN(2048,MAX(1024,height+96))+1)&~1;
     int ok=md_auxiliary(out);
     linked=YES;
     return ok;

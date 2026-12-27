@@ -19,7 +19,10 @@ struct Renderer{
     ID2D1Bitmap* bitmap{};
     ID2D1DeviceContext* advanced{};
     int w{},h{};
-    void clear(){release(bitmap);release(advanced);release(target);w=0;h=0;}
+    std::vector<uint8_t> minimized;
+    int savedWidth{},savedHeight{};
+    void clear(){release(bitmap);release(advanced);release(target);w=0;h=0;
+        minimized.clear();savedWidth=savedHeight=0;}
     void close(){clear();release(factory);}
     bool ensure(HWND hwnd){
         if(!factory&&FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,&factory)))return false;
@@ -51,6 +54,13 @@ struct Renderer{
         return true;
     }
     void put(HWND hwnd,const uint8_t *pixels,int width,int height){
+        if(IsIconic(hwnd)){
+            // Keep only the latest complete frame while the client area is
+            // zero-sized. A static app may not redraw after taskbar restore.
+            minimized.assign(pixels,pixels+size_t(width)*height*4);
+            savedWidth=width;savedHeight=height;
+            return;
+        }
         if(!ensure(hwnd))return;
         if(w!=width||h!=height||!bitmap){
             release(bitmap);
@@ -60,13 +70,21 @@ struct Renderer{
         }else if(FAILED(bitmap->CopyFromMemory(nullptr,pixels,w*4))){clear();return;}
         paint(hwnd);
     }
+    void restore(HWND hwnd){
+        if(IsIconic(hwnd))return;
+        if(!minimized.empty()){
+            std::vector<uint8_t> pixels;
+            pixels.swap(minimized);
+            put(hwnd,pixels.data(),savedWidth,savedHeight);
+        }else paint(hwnd);
+    }
 };
 struct State{
     HWND pad{},view{},prev{};
     int phase=MD_TRANSIT;
     POINT anchor{};
     bool active=false,focused=false,closing=false,clipped=false;
-    bool requested=false,direct=false;
+    bool requested=false,direct=false,iconic=false;
     MdSource source{};
     ULONGLONG started{},interacted{},lost{};
     bool composing=false;
@@ -198,7 +216,12 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         return TRUE;
     }
     if(msg==WM_SIZE && !pad && st.phase==MD_WINDOW){
-        md_emit(MD_VIEW,MD_MINIMIZED,w==SIZE_MINIMIZED,0,0,0,nullptr);
+        const bool wasMinimized=st.iconic;
+        st.iconic=w==SIZE_MINIMIZED;
+        if(wasMinimized!=st.iconic){
+            md_emit(MD_VIEW,MD_MINIMIZED,st.iconic,0,0,0,nullptr);
+            if(!st.iconic)st.renderer.restore(hwnd);
+        }
     }
     if(msg==WM_SETFOCUS){
         if(!pad && st.phase!=MD_TRANSIT)md_emit(MD_VIEW,MD_ACTIVATE,0,0,0,0,nullptr);
@@ -272,7 +295,10 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
             md_emit(MD_VIEW,MD_BLUR,0,0,0,0,nullptr);
         }
         if(msg==WM_SYSCOMMAND && (w&0xfff0)==SC_MAXIMIZE){
-            md_emit(MD_VIEW,MD_ZOOM,0,0,0,0,nullptr);return 0;
+            md_emit(MD_VIEW,MD_ZOOM,1,0,0,0,nullptr);return 0;
+        }
+        if(msg==WM_SYSCOMMAND && (w&0xfff0)==SC_RESTORE && !IsIconic(hwnd) && !IsZoomed(hwnd)){
+            md_emit(MD_VIEW,MD_ZOOM,2,0,0,0,nullptr);return 0;
         }
     }
     return DefWindowProcW(hwnd,msg,w,l);
@@ -449,7 +475,8 @@ void md_view_position(MdRect r,int phase,const char *name){
     if(!h)return;
     auto prev=st.phase;st.phase=phase;
     if(name && *name)SetWindowTextW(h,utf16(name).c_str());
-    if(phase==MD_DROP && IsIconic(h))ShowWindow(h,SW_RESTORE);
+    if((phase==MD_DROP || (prev==MD_TRANSIT && phase==MD_TRANSIT)) && IsIconic(h))
+        ShowWindow(h,SW_SHOWNOACTIVATE);
     const bool top=phase==MD_TRANSIT;
     UINT mask=SWP_NOOWNERZORDER|SWP_SHOWWINDOW|SWP_NOACTIVATE;
     if(prev==MD_WINDOW&&phase==MD_WINDOW)mask|=SWP_NOZORDER;
@@ -458,7 +485,8 @@ void md_view_position(MdRect r,int phase,const char *name){
         st.phase=MD_WINDOW;
         BringWindowToTop(h);
         SetForegroundWindow(h);
-        st.renderer.paint(h);
+        st.iconic=false;
+        st.renderer.restore(h);
     }
 }
 void md_view_pixels(const uint8_t *pixels,int width,int height){

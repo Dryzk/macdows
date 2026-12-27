@@ -26,6 +26,8 @@ const MACBOOK: Screen = Screen {
 };
 const EDITOR: Rect = Rect::new(290, 220, 610, 360);
 const ZERO: Point = Point::new(0, 0);
+#[path = "test_window_state.rs"]
+mod window_state;
 struct Live(Arc<AtomicBool>);
 impl Feed for Live {
     fn healthy(&self) -> bool {
@@ -62,6 +64,11 @@ struct Mock {
     borrowed: bool,
     resumed: usize,
     native_move: bool,
+    source_mini: bool,
+    reopenings: u32,
+    source_dpi: Option<i32>,
+    minimum: Option<Point>,
+    refuse_reopen: bool,
     slot_closed: bool,
     shape: u8,
 }
@@ -97,6 +104,11 @@ impl Mock {
             borrowed: false,
             resumed: 0,
             native_move: false,
+            source_mini: false,
+            reopenings: 0,
+            source_dpi: None,
+            minimum: None,
+            refuse_reopen: false,
             slot_closed: false,
             shape: 0,
         }
@@ -214,7 +226,25 @@ impl Desktop for Mock {
     }
     fn geometry(&self, src: Source) -> Option<Rect> {
         assert_eq!(src, WINDOW);
-        self.foreground
+        self.foreground.filter(|_| !self.source_mini)
+    }
+    fn minimized(&self, src: Source) -> Option<bool> {
+        assert_eq!(src, WINDOW);
+        self.foreground.map(|_| self.source_mini)
+    }
+    fn source_scale(&self, src: Source) -> i32 {
+        assert_eq!(src, WINDOW);
+        self.source_dpi.unwrap_or(self.s.scale)
+    }
+    fn reopen(&mut self, src: Source) -> bool {
+        assert_eq!(src, WINDOW);
+        self.reopenings += 1;
+        if self.refuse_reopen {
+            return false;
+        }
+        self.source_mini = false;
+        self.live = Arc::new(AtomicBool::new(true));
+        true
     }
     fn title(&self, src: Source) -> String {
         assert_eq!(src, WINDOW);
@@ -238,8 +268,17 @@ impl Desktop for Mock {
         assert_eq!(src, WINDOW);
         self.motion = None;
     }
-    fn place(&mut self, src: Source, r: Rect, mode: Placement) -> bool {
+    fn place(&mut self, src: Source, mut r: Rect, mode: Placement) -> bool {
         assert_eq!(src, WINDOW);
+        if mode == Placement::Restore {
+            self.source_mini = false;
+        }
+        if mode == Placement::Resize
+            && let Some(min) = self.minimum
+        {
+            r.w = r.w.max(min.x);
+            r.h = r.h.max(min.y);
+        }
         self.moves.push((r, mode));
         if self.foreground.is_none() {
             return false;

@@ -695,8 +695,9 @@ impl App {
                 );
             }
         }
-        let n = 1 + usize::from(s.sending.is_some()) + 2 * usize::from(s.receiving.is_some());
-        let mut left = x - n as f32 * 68. + 5.;
+        let n = 1 + usize::from(s.sending.is_some()) + 3 * usize::from(s.receiving.is_some());
+        let step = ((w - 40.) / n as f32).min(136.);
+        let mut left = x - n as f32 * step / 2. + 5.;
         for (enabled, label, cmd) in [
             (s.sending.is_some(), "取回窗口", Command::Recall),
             (
@@ -708,16 +709,25 @@ impl App {
                 },
                 Command::Reveal,
             ),
+            (
+                s.receiving.is_some(),
+                if s.zoomed && !s.minimized {
+                    "还原大小"
+                } else {
+                    "最大化"
+                },
+                Command::Zoom,
+            ),
             (s.receiving.is_some(), "送回窗口", Command::Return),
         ] {
             if enabled {
-                if button(ui, rect(left, 450., 126., 38.), label, INK) {
+                if button(ui, rect(left, 450., step - 10., 38.), label, INK) {
                     self.command(cmd);
                 }
-                left += 136.;
+                left += step;
             }
         }
-        if button(ui, rect(left, 450., 126., 38.), "断开连接", RED) {
+        if button(ui, rect(left, 450., step - 10., 38.), "断开连接", RED) {
             self.disconnect("已断开连接。");
         }
     }

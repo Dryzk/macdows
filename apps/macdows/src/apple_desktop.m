@@ -207,16 +207,47 @@ void md_end_drag(MdSource s){
         findWindow(s);
     }
 }
+int md_source_scale(MdSource s){return 1000;} // Quartz geometry is in points.
+int md_source_state(MdSource s){
+    @autoreleasepool{
+        NSDictionary *w=info(s);
+        if(w&&[w[(id)kCGWindowIsOnscreen] boolValue])return 0;
+        AXUIElementRef item=findWindow(s);
+        if(!item)return w?0:-1;
+        CFTypeRef value=NULL;
+        AXError e=AXUIElementCopyAttributeValue(item,kAXMinimizedAttribute,&value);
+        BOOL mini=e==kAXErrorSuccess&&value&&CFEqual(value,kCFBooleanTrue);
+        if(value)CFRelease(value);
+        return mini?1:(w?0:-1);
+    }
+}
+int md_reopen_source(MdSource s){
+    @autoreleasepool{
+        AXUIElementRef w=findWindow(s);
+        if(!w)return 0;
+        return AXUIElementSetAttributeValue(w,kAXMinimizedAttribute,kCFBooleanFalse)==kAXErrorSuccess;
+    }
+}
 int md_place(MdSource s,MdRect r,int mode){
     @autoreleasepool{
         AXUIElementRef window=findWindow(s);
-        if(!window || !info(s))return 0;
+        if(!window)return 0;
+        if(mode==MD_RESTORE)AXUIElementSetAttributeValue(window,kAXMinimizedAttribute,kCFBooleanFalse);
+        if(mode!=MD_RESTORE&&!info(s))return 0;
+        CGPoint p=CGPointMake(r.x,r.y);
         if(mode==MD_RESIZE){
+            MdRect space;
+            if(md_on_auxiliary((MdPoint){r.x+1,r.y+1})&&md_auxiliary(&space)){
+                r.w=MIN(r.w,space.w-20);r.h=MIN(r.h,space.h-60);
+                p=CGPointMake(space.x+(space.w-r.w)/2,space.y+MAX(42,(space.h-r.h)/2));
+            }
             CGSize z=CGSizeMake(r.w,r.h);
             AXValueRef size=AXValueCreate(kAXValueCGSizeType,&z);
-            if(size){AXUIElementSetAttributeValue(window,kAXSizeAttribute,size);CFRelease(size);}
+            if(!size)return 0;
+            AXError changed=AXUIElementSetAttributeValue(window,kAXSizeAttribute,size);
+            CFRelease(size);
+            if(changed!=kAXErrorSuccess)return 0;
         }
-        CGPoint p=CGPointMake(r.x,r.y);
         if(mode==MD_PARK){
             MdRect space;
             if(!md_auxiliary(&space))return 0;
@@ -227,7 +258,6 @@ int md_place(MdSource s,MdRect r,int mode){
         AXError err=AXUIElementSetAttributeValue(window,kAXPositionAttribute,position);
         CFRelease(position);
         if(mode==MD_RESTORE){
-            AXUIElementSetAttributeValue(window,kAXMinimizedAttribute,kCFBooleanFalse);
             AXUIElementPerformAction(window,kAXRaiseAction);
             dispatch_async(dispatch_get_main_queue(),^{
                 [[NSRunningApplication runningApplicationWithProcessIdentifier:s.pid] activateWithOptions:0];

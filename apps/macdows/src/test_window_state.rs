@@ -1,0 +1,145 @@
+use super::*;
+
+#[test]
+fn actual_minimize_can_restore_or_maximize_without_recalling() {
+    for mac in [true, false] {
+        for maximize in [false, true] {
+            let mut p = Pair::new(mac, Edge::Right);
+            p.transfer();
+            p.back();
+            let id = p.b.view.as_ref().unwrap().id;
+            let r = p.b.d.visible.unwrap().0;
+            p.a.d.source_mini = true;
+            // A native capture backend can stop before its next size query.
+            p.a.d.live.store(false, Ordering::Release);
+            p.until(|p| p.b.status().minimized);
+            assert!(p.a.out.is_some() && p.b.d.visible.is_none());
+            assert!(p.a.d.moves.iter().all(|(_, m)| *m != Placement::Restore));
+            p.b.command(if maximize {
+                Command::Zoom
+            } else {
+                Command::Reveal
+            });
+            let expect = if maximize { p.b.d.s.work } else { r };
+            p.until(|p| {
+                p.a.d.reopenings == 1
+                    && p.a.out.as_ref().is_some_and(|o| o.parked)
+                    && p.b
+                        .view
+                        .as_ref()
+                        .is_some_and(|v| v.interactive() && v.id == id)
+                    && p.b.d.visible == Some((expect, ViewState::Drop))
+            });
+            if maximize {
+                p.until(|p| p.a.d.moves.iter().any(|(_, m)| *m == Placement::Resize));
+                assert!(p.b.status().zoomed);
+                p.b.command(Command::Zoom);
+                assert_eq!(p.b.d.visible.unwrap().0, r);
+            }
+            let q = Point::new(r.x + 100, r.y + 95);
+            for b in [1, 0] {
+                p.b.event(event(true, native::BUTTON, 0, b, q, ""));
+            }
+            p.until(|p| p.a.d.targets.len() == 2);
+            assert!(!p.a.d.source_mini);
+            p.b.command(Command::Return);
+            p.until(|p| p.a.out.is_none());
+            assert_eq!(p.a.d.moves.last().unwrap().1, Placement::Restore);
+        }
+    }
+}
+
+#[test]
+fn a_failed_restore_is_retryable_and_never_brings_up_an_unrelated_window() {
+    let mut p = Pair::new(false, Edge::Left);
+    p.transfer();
+    p.back();
+    p.a.d.source_mini = true;
+    p.a.d.refuse_reopen = true;
+    p.until(|p| p.b.status().minimized);
+    let id = p.b.view.as_ref().unwrap().id;
+    p.a.receive(Msg::RestoreSource(id + 2));
+    assert_eq!(p.a.d.reopenings, 0);
+    p.b.command(Command::Reveal);
+    p.until(|p| p.a.d.reopenings == 1 && p.b.status().minimized);
+    assert_eq!(p.b.view.as_ref().unwrap().id, id);
+    p.a.d.refuse_reopen = false;
+    p.b.event(event(true, native::ZOOM, 1, 0, ZERO, ""));
+    p.until(|p| p.a.d.reopenings == 2 && p.b.status().zoomed && p.a.out.as_ref().unwrap().parked);
+    p.b.event(event(true, native::MINIMIZED, 1, 0, ZERO, ""));
+    p.b.command(Command::Zoom);
+    assert_eq!(p.b.d.visible.unwrap().0, p.b.d.s.work);
+    p.b.event(event(true, native::ZOOM, 2, 0, ZERO, ""));
+    assert!(!p.b.status().zoomed);
+    p.a.d.source_mini = true;
+    p.until(|p| p.b.status().minimized);
+    p.a.reset();
+    assert!(!p.a.d.source_mini && p.a.out.is_none());
+}
+#[test]
+fn a_drag_resizes_the_native_app_while_held_and_uses_its_actual_dpi() {
+    for mac in [false, true] {
+        let mut p = Pair::new(mac, Edge::Right);
+        p.transfer();
+        p.back();
+        p.a.d.source_dpi = Some(1000);
+        let r = p.b.d.visible.unwrap().0;
+        let start = Point::new(r.right() - 2, r.bottom() - 2);
+        p.b.d.hardware = start;
+        p.b.d.buttons = 1;
+        p.b.event(event(true, native::BUTTON, 0, 1, start, ""));
+        p.b.step();
+        let dragged = Point::new(start.x + 52, start.y + 44);
+        p.b.d.hardware = dragged;
+        p.until(|p| p.a.d.moves.iter().any(|(_, m)| *m == Placement::Resize));
+        let physical = |n: i32| (n * 1000 + p.b.d.s.scale / 2) / p.b.d.s.scale;
+        let expected = Point::new(physical(r.w + 52), physical(r.h + 44));
+        assert_eq!(p.b.d.buttons, 1);
+        let after = p.a.d.foreground.unwrap();
+        assert_eq!(Point::new(after.w, after.h), expected);
+        // The final position can first arrive in the button-up event.
+        let end = Point::new(dragged.x + 33, dragged.y + 23);
+        let final_size = Point::new(physical(r.w + 85), physical(r.h + 67));
+        p.b.d.buttons = 0;
+        p.b.d.hardware = end;
+        p.b.event(event(true, native::BUTTON, 0, 0, end, ""));
+        p.until(|p| {
+            p.a.d
+                .foreground
+                .is_some_and(|a| Point::new(a.w, a.h) == final_size)
+        });
+        let measured = p.b.d.visible.unwrap().0;
+        assert_eq!(measured.w, r.w + 85);
+        assert_eq!(measured.h, r.h + 67);
+        p.b.command(Command::Return);
+        p.until(|p| p.a.out.is_none());
+        let returned = p.a.d.foreground.unwrap();
+        assert_eq!(returned.w, p.a.d.s.px(final_size.x));
+        assert_eq!(returned.h, p.a.d.s.px(final_size.y));
+    }
+}
+#[test]
+fn the_original_minimum_size_pins_the_opposite_corner_on_release() {
+    let mut p = Pair::new(false, Edge::Left);
+    p.transfer();
+    p.back();
+    let r = p.b.d.visible.unwrap().0;
+    let min = Point::new(525, 320);
+    p.a.d.minimum = Some(min);
+    let start = Point::new(r.x + 2, r.y + 2);
+    p.b.d.hardware = start;
+    p.b.d.buttons = 1;
+    p.b.event(event(true, native::BUTTON, 0, 1, start, ""));
+    p.b.step();
+    let end = Point::new(start.x + 170, start.y + 118);
+    p.b.d.hardware = end;
+    p.b.d.buttons = 0;
+    p.b.event(event(true, native::BUTTON, 0, 0, end, ""));
+    p.until(|p| p.b.d.visible.is_some_and(|(v, _)| v.w == 420 && v.h == 256));
+    let aligned = p.b.d.visible.unwrap().0;
+    assert_eq!((aligned.right(), aligned.bottom()), (r.right(), r.bottom()));
+    assert_eq!(
+        (p.a.d.foreground.unwrap().w, p.a.d.foreground.unwrap().h),
+        (525, 320)
+    );
+}

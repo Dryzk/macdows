@@ -138,6 +138,22 @@ int md_bounds_of(MdSource s,MdRect *out){
     *out=rect(bounds(h));
     return (IsIconic(h)||!IsWindowVisible(h))?-1:1;
 }
+int md_source_state(MdSource s){
+    HWND w=checked(s);
+    return !w?-1:(IsIconic(w)||!IsWindowVisible(w)?1:0);
+}
+int md_reopen_source(MdSource s){
+    HWND w=checked(s);
+    if(!w)return 0;
+    if(!IsIconic(w)&&IsWindowVisible(w))return 1;
+    // Keep the source on its assigned monitor. The viewer gets the focus.
+    return ShowWindowAsync(w,SW_SHOWNOACTIVATE)!=FALSE;
+}
+int md_source_scale(MdSource s){
+    HWND w=checked(s);
+    unsigned dpi=w?GetDpiForWindow(w):0;
+    return dpi?int((dpi*1000+48)/96):0;
+}
 int md_caption(MdSource s,char *out,int size){
     auto h=checked(s);
     if(!h||size<2)return 0;
@@ -207,13 +223,16 @@ int md_place(MdSource s,MdRect r,int mode){
         x=GetSystemMetrics(SM_XVIRTUALSCREEN)+GetSystemMetrics(SM_CXVIRTUALSCREEN)+48;
         y=std::max(10,GetSystemMetrics(SM_YVIRTUALSCREEN)+20);
     }
-    UINT flags=SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_NOSENDCHANGING;
+    UINT flags=SWP_NOACTIVATE|SWP_NOOWNERZORDER;
+    // During resize the original app must receive WM_WINDOWPOSCHANGING,
+    // apply its own size constraints and lay out real content.
+    if(mode!=MD_RESIZE)flags|=SWP_NOSENDCHANGING;
     if(mode!=MD_PARK)flags|=SWP_NOZORDER;
     if(mode!=MD_RESIZE&&!live)flags|=SWP_NOSIZE;
     int width=r.w+(raw.right-raw.left)-(visible.right-visible.left);
     int height=r.h+(raw.bottom-raw.top)-(visible.bottom-visible.top);
     // A hung application must not block the control thread or retain the cursor.
-    if(IsHungAppWindow(h)||mode==MD_FOLLOW)flags|=SWP_ASYNCWINDOWPOS;
+    if(IsHungAppWindow(h)||mode==MD_FOLLOW||mode==MD_RESIZE)flags|=SWP_ASYNCWINDOWPOS;
     if(!SetWindowPos(h,mode==MD_PARK&&!live?HWND_BOTTOM:HWND_TOP,x+raw.left-visible.left,
         y+raw.top-visible.top,width,height,flags))return 0;
     if(live&&mode==MD_PARK)placedSource.store(identity(s));

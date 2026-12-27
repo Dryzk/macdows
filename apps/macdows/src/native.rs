@@ -64,6 +64,9 @@ unsafe extern "C" {
     fn md_unlocked() -> i32;
     fn md_pick(p: Point) -> Source;
     fn md_bounds_of(src: Source, r: *mut Rect) -> i32;
+    fn md_source_state(src: Source) -> i32;
+    fn md_source_scale(src: Source) -> i32;
+    fn md_reopen_source(src: Source) -> i32;
     fn md_caption(src: Source, out: *mut c_char, n: i32) -> i32;
     fn md_end_drag(src: Source);
     fn md_moving(src: Source) -> i32;
@@ -194,6 +197,19 @@ pub fn pick(p: Point) -> Option<Source> {
     (s.window != 0 && s.pid != 0 && s.pid != std::process::id()).then_some(s)
 }
 impl Source {
+    pub fn minimized(self) -> Option<bool> {
+        match unsafe { md_source_state(self) } {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+    pub fn scale(self) -> i32 {
+        unsafe { md_source_scale(self) }
+    }
+    pub fn reopen(self) -> bool {
+        unsafe { md_reopen_source(self) != 0 }
+    }
     pub fn moving(self) -> bool {
         unsafe { md_moving(self) != 0 }
     }

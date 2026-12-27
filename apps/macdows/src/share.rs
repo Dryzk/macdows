@@ -1,6 +1,8 @@
 //! A dragged window keeps its original process. Each peer owns only local OS
 //! identifiers. The two Grab values describe complementary pieces at the seam.
 use super::*;
+#[path = "window_state.rs"]
+mod state;
 const NORMAL: Rect = Rect::new(0, 0, 65536, 65536);
 
 pub(super) struct Outgoing<F> {
@@ -10,7 +12,8 @@ pub(super) struct Outgoing<F> {
     home: Rect,
     resized: bool,
     size: Rect,
-    stream: F,
+    stream: Option<F>,
+    state: state::Origin,
     detached: bool,
     presented: bool,
     pub(super) parked: bool,
@@ -61,8 +64,17 @@ pub(super) struct Portal {
     last_title: Option<(Instant, Point)>,
     hover: Option<(Point, Instant)>,
     hover_checked: Instant,
+    state: state::Viewer,
 }
 impl Portal {
+    fn request_wake(&mut self, link: &Link) {
+        if std::mem::take(&mut self.state.suspended) {
+            link.send(Msg::RestoreSource(self.id));
+        }
+    }
+    pub fn zoomed(&self) -> bool {
+        self.zoomed.is_some()
+    }
     pub fn interactive(&self) -> bool {
         self.frame && !self.minimized && self.phase == Some(ViewState::Window)
     }
@@ -319,7 +331,8 @@ impl<D: Desktop> Session<D> {
             home,
             resized: false,
             size: r,
-            stream,
+            stream: Some(stream),
+            state: state::Origin::default(),
             detached: false,
             presented: false,
             parked: false,
@@ -353,8 +366,12 @@ impl<D: Desktop> Session<D> {
             };
             match gesture {
                 Gesture::Resize { start, r, sides } => {
+                    let before = v.rect;
                     let r = resized(r, start, p, sides, self.here.screen);
                     v.place(&mut self.d, r, Some(ViewState::Window));
+                    if r != before {
+                        self.request_size(sides, false);
+                    }
                 }
                 Gesture::Title {
                     start,
@@ -551,6 +568,7 @@ impl<D: Desktop> Session<D> {
                     last_title: None,
                     hover: None,
                     hover_checked: Instant::now(),
+                    state: state::Viewer::default(),
                 });
             }
             Msg::Place(id, r, mode) if r.valid() => {
@@ -667,8 +685,8 @@ impl<D: Desktop> Session<D> {
                         return;
                     }
                     if actual.w != o.size.w || actual.h != o.size.h {
-                        o.size = actual;
-                        self.link.send(Msg::Size(id, actual.w, actual.h));
+                        let dpi = state::scale(&self.d, o.src, self.here.screen.scale);
+                        o.measured(actual, dpi, 0, &self.link);
                     }
                 }
                 let pt = NORMAL.map(Point::new(x.into(), y.into()), o.size.at(0, 0));
@@ -696,37 +714,10 @@ impl<D: Desktop> Session<D> {
                     self.report("应用没有接收这次输入。可拖回原屏继续操作。");
                 }
             }
-            Msg::Resize(id, w, h) if good_size(w, h) => {
-                if let Some(o) = &mut self.out
-                    && o.id == id
-                    && o.detached
-                    && o.parked
-                    && o.presented
-                    && w <= self.here.screen.w * 2
-                    && h <= self.here.screen.h * 2
-                    && let Some(r) = self.d.geometry(o.src)
-                {
-                    let target = Rect { w, h, ..r };
-                    if self.d.place(o.src, target, Placement::Resize) {
-                        o.resized = true;
-                        o.size = self
-                            .d
-                            .geometry(o.src)
-                            .filter(|actual| good_size(actual.w, actual.h))
-                            .unwrap_or(target);
-                        o.checked = Instant::now();
-                        self.link.send(Msg::Size(id, o.size.w, o.size.h));
-                    }
-                }
-            }
-            Msg::Size(id, w, h) if good_size(w, h) => {
-                if let Some(v) = &mut self.view
-                    && v.id == id
-                {
-                    v.original.w = w;
-                    v.original.h = h;
-                }
-            }
+            Msg::Resize(id, w, h, revision) => self.queue_resize(id, w, h, revision),
+            Msg::Size(id, w, h, scale, revision) => self.received_size(id, w, h, scale, revision),
+            Msg::SourceMinimized(id, mini) => self.source_visibility(id, mini),
+            Msg::RestoreSource(id) => self.request_restore(id),
             _ => {}
         }
     }
@@ -783,10 +774,8 @@ impl<D: Desktop> Session<D> {
             } else {
                 state.next = Instant::now() + Duration::from_millis(48);
             }
-            if good_size(r.w, r.h) && (r.w != o.size.w || r.h != o.size.h) {
-                o.size = r;
-                self.link.send(Msg::Size(o.id, r.w, r.h));
-            }
+            let dpi = state::scale(&self.d, o.src, self.here.screen.scale);
+            o.measured(r, dpi, 0, &self.link);
             return;
         }
         // A queued native move can run after the initial SetWindowPos.
@@ -812,6 +801,10 @@ impl<D: Desktop> Session<D> {
                 self.send(Msg::Presented(id));
             }
         }
+        if !self.track_source() {
+            return;
+        }
+        self.apply_resize();
         let Some(o) = &mut self.out else {
             return;
         };
@@ -828,7 +821,9 @@ impl<D: Desktop> Session<D> {
                 self.link.send(Msg::Shape(id, shape));
             }
         }
-        if !o.stream.healthy() || (!o.presented && o.started.elapsed() > Duration::from_secs(4)) {
+        if !o.stream.as_ref().is_some_and(Feed::healthy)
+            || (!o.presented && o.started.elapsed() > Duration::from_secs(4))
+        {
             self.failed(id);
             return;
         }
@@ -839,6 +834,10 @@ impl<D: Desktop> Session<D> {
                 return;
             }
             let Some(now) = self.d.geometry(o.src) else {
+                if o.parked && self.d.minimized(o.src) == Some(true) {
+                    self.suspend_source(id);
+                    return;
+                }
                 self.failed(id);
                 return;
             };
@@ -850,10 +849,8 @@ impl<D: Desktop> Session<D> {
                 self.report("原窗口已在本机显示，已结束这次传送。");
                 return;
             }
-            if now.w != o.size.w || now.h != o.size.h {
-                o.size = now;
-                self.send(Msg::Size(id, now.w, now.h));
-            }
+            let dpi = state::scale(&self.d, o.src, self.here.screen.scale);
+            o.measured(now, dpi, 0, &self.link);
         }
     }
     fn failed(&mut self, id: u64) {
@@ -880,8 +877,18 @@ impl<D: Desktop> Session<D> {
                 // A DPI transition can change the original's physical
                 // pixels. Preserve pre-transfer size for an ordinary recall.
                 if o.resized && position.is_none() {
-                    rect.w = o.size.w;
-                    rect.h = o.size.h;
+                    let here = self.here.screen.scale;
+                    // A recall may arrive before the deferred size check.
+                    // Measure the real application one last time, in its
+                    // current display's units, before it changes monitors.
+                    let dpi = state::scale(&self.d, o.src, here);
+                    let latest = self
+                        .d
+                        .geometry(o.src)
+                        .filter(|r| good_size(r.w, r.h))
+                        .unwrap_or(o.size);
+                    rect.w = state::convert(latest.w, dpi, here);
+                    rect.h = state::convert(latest.h, dpi, here);
                 }
                 let work = self.here.screen.work;
                 if rect.w > work.w || rect.h > work.h {
@@ -992,18 +999,6 @@ impl<D: Desktop> Session<D> {
             }
         }
     }
-    fn resize_source(&self) {
-        if let Some(v) = &self.view
-            && let Some(peer) = self.peer
-        {
-            let size = |n: i32| {
-                (n * peer.screen.scale + self.here.screen.scale / 2) / self.here.screen.scale
-            };
-            let w = size(v.rect.w).clamp(100, peer.screen.w * 2);
-            let h = size(v.rect.h).clamp(70, peer.screen.h * 2);
-            self.send(Msg::Resize(v.id, w, h));
-        }
-    }
     pub(super) fn reveal(&mut self) {
         if self.hand.is_some() {
             return;
@@ -1013,6 +1008,7 @@ impl<D: Desktop> Session<D> {
             && v.phase == Some(ViewState::Window)
         {
             let r = v.rect.fit(self.here.screen.work);
+            v.request_wake(&self.link);
             v.last_title = None;
             v.place(&mut self.d, r, Some(ViewState::Drop));
         }
@@ -1022,6 +1018,9 @@ impl<D: Desktop> Session<D> {
         if v.phase != Some(ViewState::Window) {
             return;
         }
+        if !minimized && v.minimized {
+            v.request_wake(&self.link);
+        }
         v.minimized = minimized;
         v.last_title = None;
         if minimized {
@@ -1030,17 +1029,27 @@ impl<D: Desktop> Session<D> {
             self.gesture = None;
         }
     }
-    fn zoom(&mut self) {
-        if let Some(v) = &mut self.view {
+    pub(super) fn zoom(&mut self) {
+        if self.hand.is_some() {
+            return;
+        }
+        if let Some(v) = &mut self.view
+            && v.frame
+            && v.phase == Some(ViewState::Window)
+        {
             let work = self.here.screen.work;
-            let r = if let Some(r) = v.zoomed.take() {
+            v.request_wake(&self.link);
+            let r = if v.zoomed.is_some() && v.minimized {
+                work
+            } else if let Some(r) = v.zoomed.take() {
                 r.fit(work)
             } else {
                 v.zoomed = Some(v.rect);
                 work
             };
+            v.last_title = None;
             v.place(&mut self.d, r, Some(ViewState::Drop));
-            self.resize_source();
+            self.request_size(0, true);
         }
     }
 
@@ -1081,7 +1090,11 @@ impl<D: Desktop> Session<D> {
                 return;
             }
             let pt = r.map(p, v.original.at(0, 0));
-            if let Some(hit) = title_hit(v.original, pt, self.peer.unwrap().screen, !self.mac) {
+            let mut source_screen = self.peer.unwrap().screen;
+            if v.state.scale > 0 {
+                source_screen.scale = v.state.scale;
+            }
+            if let Some(hit) = title_hit(v.original, pt, source_screen, !self.mac) {
                 let twice = double
                     || v.last_title.is_some_and(|(t, q)| {
                         t.elapsed() < Duration::from_millis(425)
@@ -1110,7 +1123,13 @@ impl<D: Desktop> Session<D> {
             }
             if let Some(g) = self.gesture.take() {
                 match g {
-                    Gesture::Resize { .. } => self.resize_source(),
+                    Gesture::Resize { start, r, sides } => {
+                        let end = resized(r, start, p, sides, self.here.screen);
+                        if let Some(v) = &mut self.view {
+                            v.place(&mut self.d, end, Some(ViewState::Window));
+                        }
+                        self.request_size(sides, true);
+                    }
                     Gesture::Title { start, hit, .. }
                         if start.distance(p) <= self.here.screen.px(4) as u32 =>
                     {
@@ -1152,7 +1171,18 @@ impl<D: Desktop> Session<D> {
             self.visibility(e.a != 0);
             return;
         }
+        if e.kind == native::ZOOM && v.phase == Some(ViewState::Window) {
+            if e.a == 1 && v.zoomed.is_some() && !v.minimized {
+                self.reveal();
+            } else if e.a != 2 || v.zoomed.is_some() {
+                self.zoom();
+            }
+            return;
+        }
         if e.kind == native::ACTIVATE && v.phase == Some(ViewState::Window) {
+            if v.minimized {
+                v.request_wake(&self.link);
+            }
             v.minimized = false;
         }
         if e.kind == native::BLUR {
@@ -1169,7 +1199,6 @@ impl<D: Desktop> Session<D> {
             native::ACTIVATE => v.focus = true,
             native::DISMISS if e.a != 0 => self.command(Command::Return),
             native::DISMISS => self.stop_motion(true),
-            native::ZOOM => self.zoom(),
             native::BUTTON if (0..=2).contains(&e.a) => {
                 if e.b > 0 {
                     self.view_press(p, e.a as u8, e.b > 1, false);

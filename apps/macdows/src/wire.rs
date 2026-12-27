@@ -123,10 +123,12 @@ pub enum Msg {
     },
     Place(u64, Rect, Aspect),
     Presented(u64),
-    Size(u64, i32, i32),
+    // The window's actual size and DPI on the virtual desktop. A nonzero
+    // revision acknowledges the last requested size after the app reflows.
+    Size(u64, i32, i32, i32, u64),
     End(u64),
     Point(u64, u16, u16, Option<Input>),
-    Resize(u64, i32, i32),
+    Resize(u64, i32, i32, u64),
     Unavailable(u64),
     // Which remote surface is actually visible under this particular
     // pointer. Only an existing transfer ID, never a native window handle.
@@ -136,6 +138,8 @@ pub enum Msg {
     // A local pointer entering, resting on or leaving an imported window.
     // Coordinates are normalized to that window, never desktop positions.
     Hover(u64, Option<(u16, u16)>),
+    SourceMinimized(u64, bool),
+    RestoreSource(u64),
 }
 fn networks() -> Vec<if_addrs::Ifv4Addr> {
     let mut nets: Vec<_> = if_addrs::get_if_addrs()
