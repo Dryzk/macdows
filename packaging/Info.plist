@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>CFBundleIdentifier</key><string>dev.macdows.desktop</string>
+    <key>CFBundleDisplayName</key><string>Macdows</string>
+    <key>CFBundleName</key><string>Macdows</string>
+    <key>CFBundleExecutable</key><string>Macdows</string>
+    <key>CFBundleIconFile</key><string>Macdows.icns</string>
+    <key>CFBundleVersion</key><string>1</string>
+    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSLocalNetworkUsageDescription</key><string>在局域网中发现并连接你的另一台电脑，用于共享键鼠和窗口。</string>
+    <key>NSScreenCaptureUsageDescription</key><string>将你选择的应用窗口共享给已配对的电脑。</string>
+    <key>NSAccessibilityUsageDescription</key><string>允许已配对的电脑向此 Mac 发送鼠标和键盘操作。</string>
+</dict></plist>
