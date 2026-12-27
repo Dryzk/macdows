@@ -7,8 +7,20 @@
 
 // Deliberately lacks buttons or AX actions. This verifies that custom-drawn
 // content actually gets the mouse events in window coordinates.
+@interface MDCheckWindow : NSWindow
+@property BOOL wheel;
+@property BOOL finished;
+@end
+@implementation MDCheckWindow
+- (void)close {self.finished=YES;[super close];}
+- (void)sendEvent:(NSEvent *)e{
+    if(e.type==NSEventTypeScrollWheel)self.wheel=YES;
+    [super sendEvent:e];
+}
+@end
 @interface MDCheckCanvas : NSView
 @property unsigned received;
+@property BOOL wheel;
 @end
 @implementation MDCheckCanvas
 - (void)mouseEntered:(NSEvent *)e {
@@ -25,7 +37,10 @@
 - (void)mouseUp:(NSEvent *)e { [self record:e bit:4]; }
 - (void)rightMouseDown:(NSEvent *)e { [self record:e bit:8]; }
 - (void)rightMouseUp:(NSEvent *)e { [self record:e bit:16]; }
-- (void)scrollWheel:(NSEvent *)e { if(e.scrollingDeltaY)[self record:e bit:32]; }
+- (void)scrollWheel:(NSEvent *)e {
+    self.wheel=YES;
+    if(e.scrollingDeltaY)[self record:e bit:32];
+}
 @end
 
 void md_check_pump(void){
@@ -49,7 +64,7 @@ void md_check_init(void){
 void md_editor_check(void){
     @autoreleasepool{
         md_check_init();
-        NSWindow *test=[[NSWindow alloc] initWithContentRect:NSMakeRect(240,220,570,320)
+        MDCheckWindow *test=[[MDCheckWindow alloc] initWithContentRect:NSMakeRect(240,220,570,320)
             styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskResizable|NSWindowStyleMaskMiniaturizable
             backing:NSBackingStoreBuffered defer:NO];
         test.releasedWhenClosed=NO;
@@ -73,19 +88,20 @@ void md_editor_check(void){
         CFAbsoluteTime deadline=CFAbsoluteTimeGetCurrent()+20;
         BOOL ok=NO;
         unsigned last=0;
-        while((test.visible||test.miniaturized) && CFAbsoluteTimeGetCurrent()<deadline){
+        while(!test.finished && CFAbsoluteTimeGetCurrent()<deadline){
             md_check_pump();
             // The self-test's private pipe may only minimize this child.
             struct pollfd fd={.fd=STDIN_FILENO,.events=POLLIN};
-            if(ok && poll(&fd,1,0)>0 && (fd.revents&POLLIN)){
+            if(poll(&fd,1,0)>0 && (fd.revents&POLLIN)){
                 char cmd;
                 if(read(fd.fd,&cmd,1)==1 && cmd=='m')[test miniaturize:nil];
             }
-            if(last!=canvas.received){
-                last=canvas.received;
-                test.title=[NSString stringWithFormat:@"Macdows · mouse %u",last];
+            unsigned status=canvas.received | (test.wheel?64:0) | (canvas.wheel?128:0);
+            if(last!=status && !ok){
+                last=status;
+                test.title=[NSString stringWithFormat:@"Macdows · mouse %u",status];
             }
-            if(last==63 && !ok && NSApp.active && test.keyWindow && test.firstResponder==editor &&
+            if(!ok && NSApp.active && test.keyWindow && test.firstResponder==editor &&
                [editor.string containsString:@"Macdows 2715"]){
                 ok=YES;test.title=@"Macdows · OK";
             }

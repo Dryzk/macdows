@@ -14,6 +14,8 @@ static CGRect frame={{1700,100},{640,400}};
 static CGPoint cursor={540,420};
 static CFAbsoluteTime modelTime=1;
 static unsigned lookups,positions,sizes,activations,presses,releases,moves,scrolls;
+static BOOL minimized,absent,destroyed;
+static unsigned reopens;
 static BOOL focused,front;
 static NSMutableArray<dispatch_block_t> *jobs;
 static unsigned delayed;
@@ -33,12 +35,20 @@ static void drain(void){
 static CFArrayRef inventory(CGWindowListOption options,CGWindowID window){
     assert(window==fixture.window || window==kCGNullWindowID);
     lookups++;
+    if(absent)return CFBridgingRetain(@[]);
     NSDictionary *item=@{(id)kCGWindowNumber:@(fixture.window),(id)kCGWindowOwnerPID:@(fixture.pid),
         (id)kCGWindowLayer:@0,(id)kCGWindowAlpha:@1,
+        (id)kCGWindowIsOnscreen:@(!minimized),
         (id)kCGWindowBounds:CFBridgingRelease(CGRectCreateDictionaryRepresentation(frame))};
     return CFBridgingRetain(@[item]);
 }
 static AXError readAttribute(AXUIElementRef el,CFStringRef key,CFTypeRef *out){
+    if(CFEqual(key,kAXMinimizedAttribute)){
+        assert(CFEqual(el,kCFBooleanFalse));
+        if(destroyed)return kAXErrorInvalidUIElement;
+        *out=CFRetain(minimized?kCFBooleanTrue:kCFBooleanFalse);
+        return kAXErrorSuccess;
+    }
     assert(CFEqual(el,kCFBooleanTrue));
     if(CFEqual(key,kAXFocusedWindowAttribute))*out=focused?CFRetain(kCFBooleanFalse):NULL;
     else if(CFEqual(key,kAXFrontmostAttribute))*out=CFRetain(front?kCFBooleanTrue:kCFBooleanFalse);
@@ -52,6 +62,9 @@ static AXError setAttribute(AXUIElementRef el,CFStringRef key,CFTypeRef value){
     }else if(CFEqual(key,kAXSizeAttribute)){
         sizes++;
         assert(AXValueGetValue(value,kAXValueCGSizeType,&frame.size));
+    }else if(CFEqual(key,kAXMinimizedAttribute)){
+        assert(CFEqual(el,kCFBooleanFalse) && CFEqual(value,kCFBooleanFalse));
+        minimized=NO;reopens++;
     }else if(CFEqual(key,kAXFocusedWindowAttribute))focused=YES;
     else if(CFEqual(key,kAXFrontmostAttribute)){front=YES;activations++;}
     else assert(CFEqual(key,kAXMainAttribute));
@@ -62,6 +75,7 @@ static CGEventRef position(CGEventSourceRef src){
 }
 static CGError warp(CGPoint p){cursor=p;return kCGErrorSuccess;}
 static void post(CGEventTapLocation where,CGEventRef event);
+static void postWindow(pid_t pid,CGEventRef event);
 #define CGWindowListCopyWindowInfo inventory
 #define AXIsProcessTrusted() true
 #define AXUIElementCreateApplication(pid) ((AXUIElementRef)CFRetain(kCFBooleanTrue))
@@ -71,7 +85,7 @@ static void post(CGEventTapLocation where,CGEventRef event);
 #define AXUIElementPerformAction(...) kAXErrorSuccess
 #define AXUIElementCopyElementAtPosition(...) abort()
 #define CGEventPost post
-#define CGEventPostToPid(...) abort()
+#define CGEventPostToPid postWindow
 #define CGEventCreate position
 #define CGEventTapCreate(...) NULL
 #define CGEventSourceKeyState(...) false
@@ -105,9 +119,21 @@ static void post(CGEventTapLocation where,CGEventRef event){
         case kCGEventMouseMoved:case kCGEventLeftMouseDragged:moves++;break;
         case kCGEventLeftMouseDown:assert(front && focused);presses++;break;
         case kCGEventLeftMouseUp:releases++;break;
-        case kCGEventScrollWheel:scrolls++;break;
         default:abort();
     }
+}
+static void postWindow(pid_t pid,CGEventRef event){
+    assert(pid==fixture.pid && CGEventGetType(event)==kCGEventScrollWheel);
+    assert(CGEventGetIntegerValueField(event,kCGEventSourceUserData)==MD_OWN_POINTER);
+    assert(CGEventGetIntegerValueField(event,(CGEventField)51)==fixture.window);
+    NSEvent *wheel=[NSEvent eventWithCGEvent:event];
+    assert(wheel.windowNumber==fixture.window);
+    assert(wheel.scrollingDeltaX==-9 && wheel.scrollingDeltaY==35);
+    assert(CGEventGetIntegerValueField(event,kCGScrollWheelEventPointDeltaAxis1)==35);
+    assert(CGEventGetIntegerValueField(event,kCGScrollWheelEventPointDeltaAxis2)==-9);
+    CGPoint pt=CGEventGetLocation(event);
+    assert(pt.x==frame.origin.x+230 && pt.y==frame.origin.y+160);
+    scrolls++;
 }
 static void sourceTest(void){
     // Use the cached exact window to count synchronous work.
@@ -137,7 +163,7 @@ static void sourceTest(void){
         md_hover_state(fixture,0);
         assert(!md_borrowing_pointer() && CGPointEqualToPoint(cursor,home));
         assert(md_local_target(fixture,content,MD_SCROLL,105,-27,0,NULL));
-        assert(!front && !focused);
+        assert(!front && !focused && !md_borrowing_pointer() && CGPointEqualToPoint(cursor,home));
         assert(md_local_target(fixture,content,MD_BUTTON,0,1,MD_LEFT,NULL));
         assert(md_local_target(fixture,title,MD_MOVE,0,0,MD_LEFT,NULL));
         modelTime+=1.;
@@ -154,6 +180,17 @@ static void sourceTest(void){
     printf("Source: 16 hover renewals and leaves, 16 scrolls, 16 click activations and balanced drags, no echo\n");
     stopMotionTap();
     atomic_store(&driving,false);
+    assert(md_source_state(fixture)==0);
+    minimized=YES;
+    assert(md_source_state(fixture)==1);
+    absent=YES;
+    assert(md_source_state(fixture)==1 && md_reopen_source(fixture));
+    assert(!minimized && reopens==1 && md_source_state(fixture)==1);
+    absent=NO;
+    assert(md_source_state(fixture)==0);
+    absent=destroyed=YES;
+    assert(md_source_state(fixture)==-1);
+    printf("Source: minimized, waiting for geometry, reopened, destroyed validated separately\n");
     forgetTracked(fixture);
 }
 

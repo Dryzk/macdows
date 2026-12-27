@@ -87,6 +87,7 @@ fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
     advance(30);
     let left_hover = !native::borrowed() && unsafe { md_click_count() } == initial;
     println!("hover={hovered} hover_released={left_hover}");
+    let mut accepted = true;
     for (p, kind, a, b, held) in [
         (left, native::BUTTON, 0, 1, 1),
         (right, native::MOVE, 0, 0, 1),
@@ -95,37 +96,37 @@ fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
         (left, native::BUTTON, 1, 0, 0),
         (left, native::SCROLL, 120, 0, 0),
     ] {
-        if !src.local_target(p, kind, a, b, held, "") {
-            return Err("native pointer event refused");
-        }
+        accepted &= src.local_target(p, kind, a, b, held, "");
         advance(25);
     }
     let deadline = Instant::now() + Duration::from_millis(900);
-    while src.title() != "Macdows · mouse 63" {
-        if Instant::now() > deadline {
-            println!(
-                "mouse mask={}",
-                src.title().strip_prefix("Macdows · mouse ").unwrap_or("0")
-            );
-            return Err("custom view did not receive exact pointer positions");
+    let mask = loop {
+        let flags = src
+            .title()
+            .strip_prefix("Macdows · mouse ")
+            .and_then(|n| n.parse::<u8>().ok())
+            .unwrap_or(0);
+        if flags & 63 == 63 || Instant::now() >= deadline {
+            break flags;
         }
         advance(30);
-    }
+    };
     let downs = unsafe { md_click_count() } - initial;
-    println!("click=true drag=true right_click=true scroll=true virtual_presses={downs}");
-    if downs != 2 {
-        return Err("native desktop delivery unavailable");
-    }
+    println!(
+        "mouse_mask={} click={} drag={} right_click={} scroll={} wheel_window={} wheel_canvas={} virtual_presses={downs}",
+        mask & 63,
+        mask & 5 == 5,
+        mask & 2 != 0,
+        mask & 24 == 24,
+        mask & 32 != 0,
+        mask & 64 != 0,
+        mask & 128 != 0
+    );
     let p = Point::new(120, 70);
-    if !src.local_target(p, native::BUTTON, 0, 1, 1, "")
-        || !src.local_target(p, native::BUTTON, 0, 0, 0, "")
-    {
-        return Err("click delivery failed");
-    }
+    accepted &= src.local_target(p, native::BUTTON, 0, 1, 1, "");
+    accepted &= src.local_target(p, native::BUTTON, 0, 0, 0, "");
     advance(55);
-    if !src.target(p, native::TEXT, 0, 0, 0, "Macdows 2715") {
-        return Err("target focus refused input");
-    }
+    let text_sent = src.target(p, native::TEXT, 0, 0, 0, "Macdows 2715");
     let written = Instant::now();
     let mut visible = false;
     let mut changed = false;
@@ -144,23 +145,18 @@ fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
             break;
         }
     }
+    let returned = !native::borrowed();
     println!(
-        "typed_and_focused={visible} frame_updated={changed} pointer_returned={}",
-        !native::borrowed()
+        "text_sent={text_sent} typed_and_focused={visible} frame_updated={changed} pointer_returned={returned}"
     );
-    if !visible || !changed || native::borrowed() {
-        return Err("window input or redraw missing");
-    }
     let mut larger = at;
     larger.w += 110;
     larger.h += 66;
     let began = Instant::now();
-    if !src.place(larger, Placement::Resize) {
-        return Err("editor refused resize");
-    }
+    let resize_sent = src.place(larger, Placement::Resize);
     let mut resized = false;
     let mut scaled = false;
-    while began.elapsed() < Duration::from_millis(1600) {
+    while resize_sent && began.elapsed() < Duration::from_millis(1600) {
         advance(12);
         resized = src
             .geometry()
@@ -190,18 +186,31 @@ fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
     let minimized = src.minimized() == Some(true);
     let requested = minimized && src.reopen();
     let deadline = Instant::now() + Duration::from_millis(1300);
-    while requested && src.minimized() != Some(false) && Instant::now() < deadline {
+    while requested
+        && (src.minimized() != Some(false) || src.geometry().is_none())
+        && Instant::now() < deadline
+    {
         advance(20);
     }
     let reopened = requested && src.minimized() == Some(false) && src.geometry().is_some();
-    println!("minimized={minimized} reopened={reopened}");
+    let resumed =
+        reopened && Camera::new(src).is_some_and(|mut camera| frame(&mut camera, 1650).is_some());
+    println!("minimized={minimized} reopened={reopened} capture_resumed={resumed}");
     if !hovered || !left_hover {
         return Err("native hover missing");
+    }
+    // The canvas' own position checks are authoritative. The upper two
+    // bits distinguish a missed window from a missed subview in a report.
+    if mask & 63 != 63 || downs != 2 || !accepted {
+        return Err("custom view did not receive exact pointer positions");
+    }
+    if !text_sent || !visible || !changed || !returned {
+        return Err("window input or redraw missing");
     }
     if !resized || !scaled {
         return Err("source or capture size did not follow");
     }
-    if !reopened {
+    if !reopened || !resumed {
         return Err("minimize / reopen failed");
     }
     Ok(())

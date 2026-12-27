@@ -217,9 +217,14 @@ int md_source_state(MdSource s){
         if(!item)return w?0:-1;
         CFTypeRef value=NULL;
         AXError e=AXUIElementCopyAttributeValue(item,kAXMinimizedAttribute,&value);
-        BOOL mini=e==kAXErrorSuccess&&value&&CFEqual(value,kCFBooleanTrue);
+        BOOL current=e==kAXErrorSuccess&&value;
+        BOOL mini=current&&CFEqual(value,kCFBooleanTrue);
         if(value)CFRelease(value);
-        return mini?1:(w?0:-1);
+        // The AX flag may clear before WindowServer publishes the bounds
+        // again. A live AX window without a current frame is not ready for
+        // capture yet. A destroyed window has neither representation.
+        if(!w)return current?1:-1;
+        return mini?1:0;
     }
 }
 int md_reopen_source(MdSource s){
@@ -561,9 +566,8 @@ static void endContact(void){
 void md_end_pointer_stream(void){
     @autoreleasepool{endContact();}
 }
-// A physical desktop event is only possible on the auxiliary surface we
-// own, and never while our own keyboard/mouse is driving the peer. Use the
-// normal window-addressed path when a physical event is unavailable.
+// Use the physical pointer only for a verified point on our auxiliary
+// surface. The continuous trackpad path filters our own marked events.
 static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,BOOL begin){
     if(kind!=MD_BUTTON&&kind!=MD_MOVE&&kind!=MD_SCROLL)return -1;
     BOOL ongoing=matchContact(s)&&contact.buttons;
@@ -579,6 +583,19 @@ static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,B
         if(ongoing){endContact();return 0;}
         if(matchContact(s)&&contact.hoverUntil)putBackPointer();
         return -1;
+    }
+    if(kind==MD_SCROLL){
+        // Quartz can route a global wheel event to the previous hover
+        // target after a cursor warp. The original window may not be key.
+        // Address the wheel in window coordinates, without borrowing the
+        // desktop cursor, taking focus or sending a second scroll.
+        CGEventRef wheel=mouseEvent(p,kind,a,b,held,&auxiliaryClicks);
+        if(!wheel)return 0;
+        CGEventSetFlags(wheel,0);
+        BOOL routed=bindWindow(wheel,s,r,pos);
+        if(routed)CGEventPostToPid(s.pid,wheel);
+        CFRelease(wheel);
+        return routed;
     }
     if(!ongoing&&kind==MD_BUTTON){
         frontSource(s);
