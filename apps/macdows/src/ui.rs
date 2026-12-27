@@ -269,7 +269,14 @@ impl App {
                 let x = w / 2.;
                 mark(ui, 27., 18.);
                 label(ui, 70., 34., "Macdows", 23., INK);
-                label(ui, 188., 35., env!("CARGO_PKG_VERSION"), 13., GRAY);
+                label(
+                    ui,
+                    188.,
+                    35.,
+                    concat!(env!("CARGO_PKG_VERSION"), " (", env!("MACDOWS_BUILD"), ")"),
+                    13.,
+                    GRAY,
+                );
                 chip(
                     ui,
                     rect(w - 125., 19., 98., 30.),

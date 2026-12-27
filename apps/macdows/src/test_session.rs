@@ -64,6 +64,7 @@ struct Mock {
     direct: bool,
     focus_requests: Vec<Point>,
     focus_pending: bool,
+    ended_edits: usize,
     continuous: bool,
     native_caption: bool,
     mouse_move: Option<bool>,
@@ -111,6 +112,7 @@ impl Mock {
             direct: false,
             focus_requests: Vec::new(),
             focus_pending: false,
+            ended_edits: 0,
             continuous: false,
             native_caption: false,
             mouse_move: None,
@@ -171,6 +173,10 @@ impl Desktop for Mock {
     }
     fn focus_view(&mut self, p: Point) {
         self.focus_requests.push(p);
+    }
+    fn end_edit(&mut self, src: Source) {
+        assert_eq!(src, WINDOW);
+        self.ended_edits += 1;
     }
     fn view_focused(&self) -> bool {
         !self.focus_pending

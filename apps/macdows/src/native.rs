@@ -108,6 +108,8 @@ unsafe extern "C" {
     fn md_frame_hit(src: Source, local: Point) -> i32;
     fn md_direct_begin(src: Source, p: Point) -> i32;
     fn md_direct_end() -> i32;
+    #[cfg(windows)]
+    fn md_end_edit(s: Source);
     fn md_shape(s: Source, p: Point) -> i32;
     fn md_view_shape(value: i32);
     fn md_local_target(
@@ -156,6 +158,10 @@ pub fn direct_begin(src: Source, p: Point) -> bool {
 }
 pub fn direct_end() -> bool {
     unsafe { md_direct_end() != 0 }
+}
+#[cfg(windows)]
+pub fn end_edit(s: Source) {
+    unsafe { md_end_edit(s) }
 }
 pub fn shape(s: Source, p: Point) -> u8 {
     unsafe { md_shape(s, p).clamp(0, 3) as u8 }

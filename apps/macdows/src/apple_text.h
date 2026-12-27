@@ -7,6 +7,7 @@
 @property(strong) NSTextField *preview;
 @property(strong) CALayer *imageLayer;
 @property BOOL suspended;
+@property(strong) NSCursor *remoteCursor;
 - (BOOL)canCompose;
 - (void)cancelComposition;
 @end
@@ -17,6 +18,14 @@ static NSString *plainText(id string){
 @implementation MDTextSurface
 - (BOOL)acceptsFirstMouse:(NSEvent *)event{return YES;}
 - (BOOL)acceptsFirstResponder{return YES;}
+- (void)resetCursorRects{
+    [super resetCursorRects];
+    if(self.remoteCursor)[self addCursorRect:self.visibleRect cursor:self.remoteCursor];
+}
+- (void)cursorUpdate:(NSEvent *)e{
+    if(self.remoteCursor)[self.remoteCursor set];
+    else [super cursorUpdate:e];
+}
 - (instancetype)initWithFrame:(NSRect)r{
     if((self=[super initWithFrame:r])){
         self.wantsLayer=YES;

@@ -113,7 +113,7 @@ impl<D: Desktop> Session<D> {
             buttons: 0,
         });
         if let Some(o) = &mut self.out {
-            o.inspect = Some((Instant::now(), Point::new(at.x - actual.x, at.y - actual.y)));
+            o.inspect_at(Point::new(at.x - actual.x, at.y - actual.y), self.mac, true);
         }
     }
     fn finish_source(&mut self, mut a: Driver, buttons: u8) {
@@ -191,10 +191,11 @@ impl<D: Desktop> Session<D> {
             }
             c.last = p;
             if let Some(o) = &mut self.out {
-                o.inspect = Some((
-                    Instant::now(),
+                o.inspect_at(
                     Point::new(p.x - c.actual.x, p.y - c.actual.y),
-                ));
+                    self.mac,
+                    false,
+                );
             }
         }
         // A click can take focus without moving the pointer even one pixel.

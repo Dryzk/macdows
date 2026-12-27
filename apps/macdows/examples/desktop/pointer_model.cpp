@@ -21,7 +21,16 @@ int clicks=0,typed=0,post=0,fallbacks=0,pressed=0,penCount=0,seenUps=0;
 DWORD tick=100;
 DWORD_PTR zone=HTCAPTION;
 unsigned titleChecks=0;
-LRESULT hitTest(HWND h,UINT msg,WPARAM,LPARAM xy,UINT,UINT timeout,PDWORD_PTR out){
+unsigned editOn=0,editOff=0;
+bool chromium=true,exported=true,refuseActivation=false;
+LRESULT hitTest(HWND h,UINT msg,WPARAM w,LPARAM xy,UINT,UINT timeout,PDWORD_PTR out){
+    if(msg==WM_ACTIVATE){
+        assert(h==fixtureRoot&&xy==0&&timeout<=32);
+        if(refuseActivation)return 0;
+        if(w==WA_ACTIVE)editOn++;
+        else {assert(w==WA_INACTIVE);editOff++;}
+        return 1;
+    }
     assert(h==fixtureRoot&&msg==WM_NCHITTEST&&timeout<=15);
     POINT p{SHORT(LOWORD(xy)),SHORT(HIWORD(xy))};
     assert(PtInRect(&rectangle,p));
@@ -120,6 +129,39 @@ void md_shortcut(int,int){++typed;}
 #define DestroySyntheticPointerDevice(...) ((void)0)
 #define InjectSyntheticPointerInput touch
 #include "../../src/windows_pointer.hpp"
+int md_pad_owns_source(MdSource s){return driving&&front==other&&checked(s);}
+int md_display_source(MdSource s){return exported&&checked(s);}
+bool owned(HWND root,HWND ch){return root==fixtureRoot&&ch==root;}
+int testClass(HWND h,wchar_t *buf,int n){
+    assert(h==fixtureRoot);
+    return swprintf_s(buf,n,L"%s",chromium?L"Chrome_WidgetWin_1":L"Edit");
+}
+#define GetClassNameW testClass
+#include "../../src/windows_edit.hpp"
+static void testEditing(){
+    auto &b=edit::browser;
+    auto ready=[&]{return b.ready(fixture,fixtureRoot,fixtureRoot);};
+    front=other;driving=true;desktopVisible=true;live=true;
+    assert(!b.ready(fixture,fixtureRoot,other));
+    assert(!b.ready({10,102},fixtureRoot,fixtureRoot));
+    chromium=false;assert(!ready());chromium=true;
+    driving=false;assert(!ready());driving=true;
+    exported=false;assert(!ready());exported=true;
+    desktopVisible=false;assert(!ready());desktopVisible=true;
+    live=false;assert(!ready());live=true;
+    refuseActivation=true;assert(!ready());refuseActivation=false;
+    assert(!editOn&&!editOff);
+    for(int i=0;i<80;i++)assert(ready());
+    assert(editOn==1&&editOff==0&&front==other);
+    b.end({10,102});assert(!editOff);
+    b.end(fixture);b.end(fixture);assert(editOff==1);
+    assert(ready()&&editOn==2);
+    front=fixtureRoot;
+    b.acquired(fixture);
+    b.end(fixture);
+    assert(editOff==1&&!b.matches(fixture));
+    puts("Chromium: one activation per edit interval, exact source only, real focus and duplicate blur handled");
+}
 
 static void testHeader(){
     auto &header=extension::header;
@@ -272,4 +314,5 @@ int main(){
     puts("native hover, dwell, leave, physical takeover, occlusion, expiry and drag balance passed");
     printf("virtual mouse, wheel, text, pen, held-button cleanup, occlusion and rejected targets passed\n");
     testHeader();
+    testEditing();
 }

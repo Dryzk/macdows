@@ -187,6 +187,52 @@ fn retargeting_while_a_modifier_release_waits_never_leaves_it_pressed() {
 }
 
 #[test]
+fn editing_deactivates_once_on_blur_minimize_or_a_click_outside() {
+    for mode in 0..3 {
+        let mut p = Pair::new(false, Edge::Left);
+        p.transfer();
+        let (seq, id, _) = target(&p);
+        assert!(p.a.receive(Msg::ViewBlur(id + 2)));
+        assert_eq!(p.a.d.ended_edits, 0);
+        match mode {
+            0 => p.b.event(event(true, native::BLUR, 0, 0, ZERO, "")),
+            1 => p.b.event(event(true, native::MINIMIZED, 1, 0, ZERO, "")),
+            _ => {
+                assert!(p.b.receive(Msg::Move(seq, Point::new(101, 220))));
+                for down in [true, false] {
+                    assert!(p.b.receive(Msg::Action(seq, Input::Button(0, down))));
+                }
+            }
+        }
+        p.b.event(event(true, native::BLUR, 0, 0, ZERO, ""));
+        p.until(|p| p.a.d.ended_edits > 0);
+        assert_eq!(p.a.d.ended_edits, 1);
+    }
+}
+
+#[test]
+fn direct_mouse_updates_the_ibeam_while_moving_and_on_reentry() {
+    let mut p = Pair::new(false, Edge::Left);
+    let (original, view) = point_at_original(&mut p);
+    p.until(|p| p.a.d.direct);
+    for moves in 1..=500 {
+        p.a.d.hardware = Point::new(original.x + 144 + (moves % 102), original.y + 147);
+        assert!(p.a.step() && p.b.step());
+        if p.b.d.shape == 1 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(p.b.d.shape, 1);
+    let caption = Point::new(original.x + 144, original.y + 19);
+    p.a.d.hardware = caption;
+    p.until(|p| !p.a.d.direct && p.b.d.hardware.distance(original.map(caption, view)) < 3);
+    p.b.d.shape = 0;
+    p.steer(Point::new(view.x + 140, view.y + 168));
+    p.until(|p| p.a.d.direct && p.b.d.shape == 1);
+}
+
+#[test]
 fn a_focus_timeout_never_replays_typing_after_late_activation() {
     let mut p = Pair::new(true, Edge::Left);
     p.transfer();

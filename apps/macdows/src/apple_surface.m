@@ -61,6 +61,14 @@ static void activeBeat(void){atomic_store(&latestBeat,clock_gettime_nsec_np(CLOC
 static MDControl *pad;
 static MDPanel *view;
 static int currentShape;
+static NSCursor *contentCursor(void){
+    switch(currentShape){
+        case MD_IBEAM:return NSCursor.IBeamCursor;
+        case MD_HAND:return NSCursor.pointingHandCursor;
+        case MD_CROSS:return NSCursor.crosshairCursor;
+        default:return NSCursor.arrowCursor;
+    }
+}
 static void updateCursor(void){
     NSRect r=view.frame;
     NSPoint p=NSEvent.mouseLocation;
@@ -68,16 +76,15 @@ static void updateCursor(void){
         if(p.x<NSMinX(r)+5 || p.x>=NSMaxX(r)-5){[NSCursor.resizeLeftRightCursor set];return;}
         if(p.y<NSMinY(r)+5 || p.y>=NSMaxY(r)-5){[NSCursor.resizeUpDownCursor set];return;}
     }
-    switch(currentShape){
-        case MD_IBEAM:[NSCursor.IBeamCursor set];break;
-        case MD_HAND:[NSCursor.pointingHandCursor set];break;
-        case MD_CROSS:[NSCursor.crosshairCursor set];break;
-        default:[NSCursor.arrowCursor set];break;
-    }
+    [contentCursor() set];
 }
 void md_view_shape(int shape){
     dispatch_async(dispatch_get_main_queue(),^{
         currentShape=shape;
+        if(textView){
+            textView.remoteCursor=contentCursor();
+            [view invalidateCursorRectsForView:textView];
+        }
         if(view && view.isVisible && view.phase==MD_WINDOW &&
            [NSWindow windowNumberAtPoint:NSEvent.mouseLocation belowWindowWithWindowNumber:0]==view.windowNumber)updateCursor();
     });

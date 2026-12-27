@@ -1054,9 +1054,7 @@ impl<D: Desktop> Session<D> {
                         return;
                     }
                     g.keyboard = ime::Target::Desktop;
-                    if let Some(v) = &mut self.view {
-                        v.focus = false;
-                    }
+                    self.blur_view();
                     if button == 0 {
                         self.press(p);
                     }

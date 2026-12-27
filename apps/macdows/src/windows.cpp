@@ -242,6 +242,8 @@ int md_place(MdSource s,MdRect r,int mode){
 }
 #include "windows_controls.hpp"
 #include "windows_pointer.hpp"
+#include "windows_edit.hpp"
+void md_end_edit(MdSource s){edit::browser.end(s);}
 int md_shape(MdSource s,MdPoint pos){
     HWND root=checked(s);if(!root)return MD_ARROW;
     RECT r=bounds(root);
@@ -265,6 +267,7 @@ int md_shape(MdSource s,MdPoint pos){
 void md_remember_focus(MdSource s){
     HWND root=checked(s);
     if(!root||GetForegroundWindow()!=root)return;
+    edit::browser.acquired(s);
     if(route.root!=root){route={};route.root=root;}
     HWND content=controls::bridge.keyboardRoot(root);
     GUITHREADINFO g{sizeof(g)};
@@ -311,6 +314,10 @@ int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *u
         else if(route.keyboardRoot==content)target=route.keyboard;
         else if(owned(content,route.lastClick))target=route.lastClick;
         if(!owned(content,target)||!IsWindowEnabled(target)||!IsWindowVisible(target)||checked(s)!=root)return 0;
+        if(live&&md_pad_active()&&GetForegroundWindow()!=root&&edit::BrowserFocus::supported(root)){
+            if(route.keyboardRoot!=root||!edit::browser.ready(s,root,route.keyboard))return 0;
+            target=route.keyboard;
+        }
         if(kind==MD_TEXT){
             auto text=wide(utf8);
             if(text.empty())return 0;
@@ -385,6 +392,7 @@ int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *u
     return PostMessageW(target,msg,flags,xy);
 }
 void md_forget(MdSource s){
+    md_end_edit(s);
     if(md_display_source(s))placedSource.store(0);
     extension::cancel();
     md_interacting({});

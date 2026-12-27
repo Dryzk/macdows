@@ -125,6 +125,7 @@ void md_remember_focus(MdSource s){
     assert(s.window==0x7070&&s.pid==23&&model::foreground==model::origin);
     ++model::remembered;
 }
+void md_end_edit(MdSource){}
 MdScreen md_display(){return {2560,1440,1250,{0,0,2560,1380}};}
 #define SetWindowTextW model::text
 #define SetWindowPos model::place

@@ -398,10 +398,15 @@ void md_poll(){
     }
 }
 void md_interacting(MdSource s){
+    if(st.source.window&&(s.window!=st.source.window||s.pid!=st.source.pid))md_end_edit(st.source);
     st.source=s;
     st.interacted=s.window?GetTickCount64():0;
 }
 int md_pad_active(){return st.active;}
+int md_pad_owns_source(MdSource s){
+    return st.active&&st.pad&&s.pid&&s.pid==st.source.pid&&s.window&&s.window==st.source.window&&
+           GetForegroundWindow()==st.pad&&GetFocus()==st.pad;
+}
 int md_view_motion(uint32_t age){
     if(st.phase!=MD_WINDOW||st.iconic)return -1;
     return st.wheel.localMotion(st.view,age);
@@ -463,6 +468,7 @@ void md_stop_pad(MdPoint p){
     if(!st.active)return;
     st.closing=true;
     const bool wasActive=GetForegroundWindow()==st.pad;
+    md_end_edit(st.source);
     st.active=false;st.direct=false;
     releaseClip();
     st.lost=st.interacted=0;st.source={};

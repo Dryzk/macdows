@@ -27,12 +27,26 @@ iconutil -c icns "$stage/Macdows.iconset" -o "$app/Contents/Resources/Macdows.ic
 plutil -lint "$app/Contents/Info.plist"
 # A configured Apple signing identity gives successive builds a stable
 # designated requirement. Keep ad-hoc signing for local development only.
-identity="${MACDOWS_SIGN_IDENTITY:--}"
+pin="$HOME/Library/Developer/Macdows/signing-identity"
+identity="${MACDOWS_SIGN_IDENTITY:-}"
+if [[ -z "$identity" && -f "$pin" ]]; then
+  identity=$(cat "$pin")
+  if [[ ! "$identity" =~ ^[a-fA-F0-9]{40}$ ]]; then
+    echo "Invalid Macdows signing identity in $pin" >&2
+    exit 1
+  fi
+fi
+identity="${identity:--}"
 if [[ "$identity" == "-" ]]; then
   echo "Ad-hoc signature. macOS may ask for Accessibility and Screen Recording again after an update."
 fi
 codesign --force --sign "$identity" --identifier dev.macdows.desktop "$app"
 codesign --verify --strict "$app"
+if [[ "$identity" != "-" ]]; then
+  requirement=$(codesign -d -r- "$app" 2>&1 | sed -n 's/^designated => //p')
+  [[ -n "$requirement" && "$requirement" != *cdhash* ]] || { echo "Unstable signing identity" >&2; exit 1; }
+  codesign --verify --strict -R="$requirement" "$app"
+fi
 archive=Macdows-macOS-arm64.zip
 ditto -c -k --sequesterRsrc --keepParent "$app" "$stage/$archive"
 ditto -x -k "$stage/$archive" "$stage/verify"

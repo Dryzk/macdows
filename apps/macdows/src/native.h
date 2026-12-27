@@ -62,6 +62,8 @@ void md_view_shape(int value);
 #ifdef _WIN32
 void md_interacting(MdSource s);
 void md_remember_focus(MdSource s);
+int md_pad_owns_source(MdSource s);
+void md_end_edit(MdSource s);
 void md_shortcut(int key,int modifiers);
 int md_windows_slot(MdRect *out);
 int md_is_zako(int x,int y);

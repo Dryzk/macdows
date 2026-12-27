@@ -40,8 +40,9 @@ fn main() -> std::process::ExitCode {
         }
         if arg == "--diagnostics" {
             println!(
-                "Macdows {} unlocked={} accessibility={} capture={}",
+                "Macdows {} build={} unlocked={} accessibility={} capture={}",
                 env!("CARGO_PKG_VERSION"),
+                env!("MACDOWS_BUILD"),
                 native::unlocked(),
                 os::access(),
                 os::screen()

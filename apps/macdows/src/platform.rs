@@ -291,6 +291,7 @@ pub trait Desktop {
     fn image(&mut self, f: &Frame);
     fn hide(&mut self, clear: bool);
     fn focus_view(&mut self, _p: Point) {}
+    fn end_edit(&mut self, _src: Source) {}
     fn view_focused(&self) -> bool {
         true
     }
@@ -512,6 +513,10 @@ impl Desktop for System {
     }
     fn focus_view(&mut self, p: Point) {
         native::focus_view(p)
+    }
+    #[cfg(windows)]
+    fn end_edit(&mut self, src: Source) {
+        native::end_edit(src)
     }
     fn view_focused(&self) -> bool {
         native::view_focused()

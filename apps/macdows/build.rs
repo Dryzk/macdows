@@ -1,4 +1,35 @@
+fn release() -> (String, u16) {
+    // Both platforms package the same release. Check the plist even on
+    // Windows so a forgotten bundle update fails before either build ships.
+    println!("cargo:rerun-if-changed=../../packaging/Info.plist");
+    let plist = std::fs::read_to_string("../../packaging/Info.plist").unwrap();
+    let value = |key: &str| {
+        plist
+            .split_once(&format!("<key>{key}</key>"))
+            .unwrap()
+            .1
+            .trim_start()
+            .strip_prefix("<string>")
+            .unwrap()
+            .split_once("</string>")
+            .unwrap()
+            .0
+    };
+    let version = std::env::var("CARGO_PKG_VERSION").unwrap();
+    assert_eq!(
+        version,
+        value("CFBundleShortVersionString"),
+        "Mac and Windows versions must match"
+    );
+    let build = value("CFBundleVersion")
+        .parse::<u16>()
+        .expect("numeric Macdows build");
+    println!("cargo:rustc-env=MACDOWS_BUILD={build}");
+    (version, build)
+}
+
 fn main() {
+    let (version, build) = release();
     println!("cargo:rerun-if-changed=examples/desktop/editor.m");
     println!("cargo:rerun-if-changed=src/native.h");
     #[cfg(windows)]
@@ -19,7 +50,36 @@ fn main() {
         if let Some(rc) = rc {
             let file = out.join("app.rc");
             let res = out.join("app.res");
-            std::fs::write(&file, "1 ICON \"../../packaging/macdows.ico\"\n").unwrap();
+            let numeric = version.replace('.', ",");
+            let script = format!(
+                r#"1 ICON "../../packaging/macdows.ico"
+1 VERSIONINFO
+FILEVERSION {numeric},{build}
+PRODUCTVERSION {numeric},{build}
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0
+FILEOS 0x40004L
+FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Macdows\0"
+            VALUE "ProductName", "Macdows\0"
+            VALUE "FileVersion", "{version}.{build}\0"
+            VALUE "ProductVersion", "{version}\0"
+            VALUE "OriginalFilename", "Macdows.exe\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+"#
+            );
+            std::fs::write(&file, script).unwrap();
             assert!(
                 std::process::Command::new(rc)
                     .args(["/nologo", "/fo"])
@@ -102,6 +162,7 @@ fn native_windows() {
     println!("cargo:rerun-if-changed=src/windows_controls.hpp");
     println!("cargo:rerun-if-changed=src/windows_display.hpp");
     println!("cargo:rerun-if-changed=src/windows_pointer.hpp");
+    println!("cargo:rerun-if-changed=src/windows_edit.hpp");
     println!("cargo:rerun-if-changed=src/windows_wheel.hpp");
     println!("cargo:rerun-if-changed=src/windows_owned.hpp");
     for (file, lib) in [

@@ -25,9 +25,27 @@ pub(super) struct Outgoing<F> {
     started: Instant,
     pub(super) held: u8,
     cursor: Point,
-    pub(super) inspect: Option<(Instant, Point)>,
+    inspect: Option<(Instant, Point)>,
+    revisit: bool,
     hovered: Option<Point>,
     shape: u8,
+}
+impl<F> Outgoing<F> {
+    pub(super) fn inspect_at(&mut self, p: Point, mac: bool, entering: bool) {
+        if entering {
+            // The viewer may have restored its arrow while the pointer was
+            // outside, even when we re-enter on exactly the previous shape.
+            self.shape = u8::MAX;
+        }
+        let mut due = Instant::now() + Duration::from_millis(if mac { 65 } else { 12 });
+        if !mac && let Some((next, _)) = self.inspect {
+            // Throttle Win32 sampling instead of postponing it indefinitely
+            // while the mouse is moving through a text box.
+            due = due.min(next);
+        }
+        self.inspect = Some((due, p));
+        self.revisit = !mac;
+    }
 }
 struct Landing {
     since: Instant,
@@ -361,6 +379,7 @@ impl<D: Desktop> Session<D> {
             held: 0,
             cursor: Point::default(),
             inspect: None,
+            revisit: false,
             hovered: None,
             shape: 0,
         });
@@ -661,6 +680,11 @@ impl<D: Desktop> Session<D> {
                     self.park();
                 }
             }
+            Msg::ViewBlur(id) => {
+                if let Some(o) = self.out.as_ref().filter(|o| o.id == id) {
+                    self.d.end_edit(o.src);
+                }
+            }
             Msg::Shape(id, value) if value <= 3 => {
                 if self
                     .view
@@ -702,7 +726,7 @@ impl<D: Desktop> Session<D> {
                 } else {
                     self.d.hover(o.src, pt);
                     o.hovered = Some(pt);
-                    o.inspect = Some((Instant::now(), pt));
+                    o.inspect_at(pt, self.mac, false);
                 }
             }
             Msg::Point(id, x, y, input) => {
@@ -768,7 +792,7 @@ impl<D: Desktop> Session<D> {
                 }
                 o.cursor = pt;
                 if input.is_none() || matches!(input, Some(Input::Button(..))) {
-                    o.inspect = Some((Instant::now(), pt));
+                    o.inspect_at(pt, self.mac, false);
                 }
                 let sent = if (matches!(self.role, Role::Local)
                     || matches!(self.role,Role::Drive(a) if a.accepted && a.direct.is_none() && self.d.continuous_pointer()))
@@ -915,9 +939,12 @@ impl<D: Desktop> Session<D> {
         if o.parked
             && o.held == 0
             && let Some((t, p)) = o.inspect
-            && t.elapsed() >= Duration::from_millis(65)
+            && t <= Instant::now()
         {
-            o.inspect = None;
+            // Chromium can set its cursor one compositor frame after the
+            // initial hit test. Check the final position once more at rest.
+            o.inspect = std::mem::take(&mut o.revisit)
+                .then(|| (Instant::now() + Duration::from_millis(75), p));
             let shape = self.d.shape(o.src, p);
             if shape <= 3 && shape != o.shape {
                 o.shape = shape;
@@ -1117,6 +1144,13 @@ impl<D: Desktop> Session<D> {
             v.place(&mut self.d, r, Some(ViewState::Drop));
         }
     }
+    pub(super) fn blur_view(&mut self) {
+        if let Some(v) = &mut self.view
+            && std::mem::take(&mut v.focus)
+        {
+            self.link.send(Msg::ViewBlur(v.id));
+        }
+    }
     fn visibility(&mut self, minimized: bool) {
         let Some(v) = &mut self.view else { return };
         if v.phase != Some(ViewState::Window) {
@@ -1128,7 +1162,7 @@ impl<D: Desktop> Session<D> {
         v.minimized = minimized;
         v.last_title = None;
         if minimized {
-            v.focus = false;
+            self.blur_view();
             self.cancel_view_keys();
             self.cancel_presses();
             self.gesture = None;
@@ -1291,7 +1325,7 @@ impl<D: Desktop> Session<D> {
             v.minimized = false;
         }
         if e.kind == native::BLUR {
-            v.focus = false;
+            self.blur_view();
             self.cancel_view_keys();
             self.cancel_presses();
             self.gesture = None;

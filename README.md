@@ -1,12 +1,12 @@
-# Macdows 0.4.2 预览版
+# Macdows 0.4.3 预览版
 
 Windows 和 Mac 各打开一个客户端。配对后把鼠标移过相邻边缘就能操作另一台电脑，按住应用标题栏可以连窗口一起拖过去。应用、文件和进程继续留在原电脑。
 
 ## 从旧版升级
 
-两端都要使用 0.4.2，版本号在客户端左上角。新版增加了跨屏点击时的键盘焦点同步，与 0.4.1 及更早版本的配对协议不同。升级前先取回窗口并退出两端旧版。保留原来的安装位置和排列，启动新版后重新配对。
+两端都要使用 0.4.3（第 18 版）。客户端左上角显示版本号和构建号，Windows 和 Mac 同步更新。新版增加了窗口失焦通知，与 0.4.2 及更早版本的配对协议不同。升级前先取回窗口并退出两端旧版。保留原来的安装位置和排列，启动新版后重新配对。
 
-Mac 预览版使用临时签名，升级后可能需要重新授权。客户端只显示缺少的权限，已显示「已就绪」时无需操作。如果系统开关已打开，退出重开仍未生效，在对应权限列表选中旧版 Macdows，点减号移除，再从当前客户端重新申请。详情见 [Apple 关于代码身份与隐私授权的说明](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/)。
+Mac 首次改用固定签名或更换签名身份时，可能需要重新授权。客户端只显示缺少的权限，已显示「已就绪」时无需操作。如果系统开关已打开，退出重开仍未生效，在对应权限列表选中旧版 Macdows，点减号移除，再从当前客户端重新申请。详情见 [Apple 关于代码身份与隐私授权的说明](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/)。
 
 ## 第一次连接
 
@@ -50,7 +50,7 @@ Mac 预览版使用临时签名，升级后可能需要重新授权。客户端�
 - 图像按实际像素采集，单边至多 4096 像素，总量至多 4096 × 2160 像素。文字和小区域优先使用无损压缩。高细节大画面快速变化时会临时降低画质，变化停止约 0.2 秒后开始按原尺寸分块补回无损像素。若源应用只提供低分辨率画面，放到 Retina 屏时清晰度仍受源像素限制。帧率随网络和重绘开销变化。暂不支持跨机音频、剪贴板或文件拖放。
 - Windows 兼容模式会把原窗口暂放在屏幕以外，使用窗口消息和控件接口。部分应用会拒绝后台输入。Mac 的窗口内事件投递使用原窗口编号和未公开的 `CGEventSetWindowLocation` 接口。系统升级后需要复测。部分直接读取系统指针位置的应用可能忽略这种输入。建议优先测试普通可移动窗口。
 - 自动发现使用 UDP 45967，Mac 监听 TCP 45967。配对码由当次 Noise 握手生成。只保存显示器排列，Windows 位于 `%LOCALAPPDATA%\Macdows\layout.json`，Mac 位于 `~/Library/Application Support/Macdows/layout.json`。客户端不保存配对密钥、画面或输入记录。
-- Mac 默认使用本机临时签名，Windows 未做发行签名。
+- 本地开发可使用专用的 Mac 签名证书。公开分发还需要发行签名与公证，Windows 预览版未做发行签名。
 
 ## 开发与检查
 
@@ -64,7 +64,7 @@ Mac 预览版使用临时签名，升级后可能需要重新授权。客户端�
 
 Windows 安装 Rust、MSVC 和 Windows SDK，运行 `./packaging/windows.ps1`。Mac 安装 Rust 和 Apple 命令行开发工具，运行 `bash packaging/macos.sh`。构建产物在各自的 `dist` 下。Mac 只保留 `Macdows-macOS-arm64.zip`，打包时会解压验签并清理临时副本。升级时退出旧版，解压后用新版替换原应用。
 
-Mac 构建默认使用临时签名。若钥匙串里已有有效的 Apple 代码签名身份，可将 `MACDOWS_SIGN_IDENTITY` 设为该身份的名称或指纹，再运行打包脚本。升级时持续使用相同的签名身份和应用标识，有助于系统识别同一个客户端。详见 [Apple 的签名说明](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac/)。
+两端从同一提交打包。构建会校验 Cargo 版本与 `packaging/Info.plist`，Windows 文件属性与 Mac 应用信息使用同一版本和构建号。Mac 优先使用 `MACDOWS_SIGN_IDENTITY`，其次使用本机 `~/Library/Developer/Macdows/signing-identity` 中的 40 位证书指纹。指纹对应的私钥留在登录钥匙串，在已登录的 Mac 会话中打包。配置失效时打包会报错，只有未配置时才默认使用临时签名。升级时保持同一签名身份和应用标识，详见 [Apple 的签名说明](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac/)。
 
 ```sh
 cargo fmt --all --check
@@ -76,7 +76,7 @@ cargo clippy --release --workspace --all-targets --all-features --locked -- -D w
 
 在 Visual Studio 的 x64 开发者 PowerShell 中运行 `./apps/macdows/examples/desktop/windows-tests.ps1`。`display_model.cpp`、`pointer_model.cpp`、`wheel_model.cpp` 和 `surface_model.cpp` 分别用模拟接口检查显示器、指针、滚轮和接收窗口，不操作桌面。滚轮测试覆盖拆分上报、横纵方向、精度和前台切换。接收窗口测试覆盖移动、最小化、直接最大化和任务栏还原。显示器测试覆盖四个方向、驱动拒绝设置、主屏变化、出现其他虚拟屏以及清理失败时的保护。加上 `-BuildManualWindow` 还会编译 Windows 空白测试窗口，脚本不会打开它。
 
-Mac 在仓库根目录运行 `sh apps/macdows/examples/desktop/mac-tests.sh`。六个模型分别验证失焦和连续拖动、输入线程反复启停、窗口位置与悬浮、采集尺寸变化、滚轮的窗口编号和局部坐标，以及重开的窗口能否安全回到主屏。模型用合成事件和图像，不会接入临时屏或操作桌面上的应用。滚轮模型还会验证序列化和进程内 AppKit 队列。跨进程投递效果另用安装版和空白窗口验证。加上 `--sanitize` 可启用地址和未定义行为检查。
+Mac 在仓库根目录运行 `sh apps/macdows/examples/desktop/mac-tests.sh`。七个模型分别验证输入法组词与提交、失焦和连续拖动、输入线程反复启停、窗口位置与悬浮、采集尺寸变化、滚轮的窗口编号和局部坐标，以及重开的窗口能否安全回到主屏。模型用合成事件和图像，不会接入临时屏或操作桌面上的应用。滚轮模型还会验证序列化和进程内 AppKit 队列。跨进程投递效果另用安装版和空白窗口验证。加上 `--sanitize` 可启用地址和未定义行为检查。
 
 ### 在两台电脑上检查窗口
 
