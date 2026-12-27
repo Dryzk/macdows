@@ -39,8 +39,11 @@ fn windows_controller_keeps_the_keyboard_while_the_viewer_edits_its_own_source()
             p.hold(true);
             p.hold(false);
             p.until(|p| matches!(p.b.role, Role::Guest(g) if g.keyboard == ime::Target::View(id)));
-            p.a.event(event(false, native::PHYSICAL, 0x31, 1, ZERO, ""));
-            p.a.event(event(false, native::PHYSICAL, 0x31, 0, ZERO, ""));
+            // The native event enters through the test host's key map,
+            // even though the simulated controller always runs Windows.
+            let key = if crate::MAC { 45 } else { 0x31 };
+            p.a.event(event(false, native::PHYSICAL, key, 1, ZERO, ""));
+            p.a.event(event(false, native::PHYSICAL, key, 0, ZERO, ""));
             p.until(|p| p.b.d.keyboard.len() == 2);
             assert_eq!(
                 p.b.d.keyboard,

@@ -71,6 +71,9 @@ fn layout_sync_reconfigures_both_without_enabling_a_control_switch() {
     }));
     p.until(|p| p.a.edge() == Edge::Bottom && p.b.edge() == Edge::Top);
     p.settled();
+    // Both can be local before the new display arrangement is acknowledged.
+    // Sample the starting point only once edge detection is active again.
+    p.until(|p| p.a.ready() && p.b.ready());
     p.a.d.hardware = p.at(300);
     p.a.step();
     p.enter();
