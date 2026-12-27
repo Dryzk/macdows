@@ -1339,3 +1339,6 @@ fn an_unrealistic_viewport_cannot_reposition_the_physical_mouse() {
     assert!(!p.a.d.direct);
     p.back();
 }
+
+#[path = "../examples/desktop/trackpad.rs"]
+mod trackpad;
