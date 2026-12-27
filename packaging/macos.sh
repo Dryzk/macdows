@@ -17,7 +17,7 @@ cleanup() {
 trap cleanup EXIT
 app="$stage/Macdows.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$stage/Macdows.iconset"
-cp target/release/macdows "$app/Contents/MacOS/Macdows"
+cp "${CARGO_TARGET_DIR:-target}/release/macdows" "$app/Contents/MacOS/Macdows"
 cp packaging/Info.plist "$app/Contents/Info.plist"
 for size in 16 32 128 256 512; do
   sips -z "$size" "$size" packaging/macdows.png --out "$stage/Macdows.iconset/icon_${size}x$size.png" >/dev/null

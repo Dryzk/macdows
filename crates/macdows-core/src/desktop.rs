@@ -165,6 +165,17 @@ impl Edge {
     pub fn span(self, r: Rect) -> i32 {
         if self.horizontal() { r.w } else { r.h }
     }
+    /// An extra display belongs to this link only when it is adjacent to
+    /// the selected edge. A monitor plugged in by the user is never a peer.
+    pub fn adjacent(self, s: Screen, r: Rect) -> bool {
+        r.valid()
+            && match self {
+                Self::Left => r.right() == 0 && r.y == 0,
+                Self::Right => r.x == s.w && r.y == 0,
+                Self::Top => r.bottom() == 0 && r.x == 0,
+                Self::Bottom => r.y == s.h && r.x == 0,
+            }
+    }
 }
 
 /// The source integrates physical deltas locally. This avoids any dependence on
@@ -195,6 +206,22 @@ impl Travel {
     }
     pub fn point(self) -> Point {
         Point::new(self.x.round() as i32, self.y.round() as i32)
+    }
+    /// Native monitor boundaries can be crossed between samples. Preserve
+    /// the distance already travelled instead of restarting at the seam.
+    pub fn through(from: Screen, to: Screen, edge: Edge, p: Point, extra: Rect) -> Self {
+        let mut path = Self::start(from, to, edge, from.bounds().bound(p));
+        if extra.contains(p) && edge.adjacent(from, extra) {
+            let mapped = extra.map(p, to.bounds());
+            let back = edge.opposite();
+            let depth = back.depth(mapped, to).max(to.px(2));
+            // The spare display may be taller or wider than the physical
+            // one. Its extra rows must not shift where the pointer lands.
+            let entry = path.point();
+            let along = if edge.horizontal() { entry.y } else { entry.x };
+            path.set(back.at(to, along, depth));
+        }
+        path
     }
     pub fn set(&mut self, p: Point) {
         let p = self.to.bounds().bound(p);

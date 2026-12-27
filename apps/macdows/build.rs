@@ -99,10 +99,14 @@ fn main() {
 #[cfg(windows)]
 fn native_windows() {
     println!("cargo:rerun-if-changed=src/windows_controls.hpp");
+    println!("cargo:rerun-if-changed=src/windows_display.hpp");
+    println!("cargo:rerun-if-changed=src/windows_pointer.hpp");
+    println!("cargo:rerun-if-changed=src/windows_owned.hpp");
     for (file, lib) in [
         ("capture", "capture"),
         ("windows", "desktop"),
         ("surface", "surface"),
+        ("windows_display", "extension"),
     ] {
         let src = format!("src/{file}.cpp");
         println!("cargo:rerun-if-changed={src}");
@@ -133,6 +137,8 @@ fn native_windows() {
         "imm32",
         "gdi32",
         "ole32",
+        "cfgmgr32",
+        "shell32",
     ] {
         println!("cargo:rustc-link-lib={lib}");
     }

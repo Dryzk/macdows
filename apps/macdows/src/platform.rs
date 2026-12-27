@@ -5,7 +5,7 @@ use crate::{
     native::{self, Camera, Placement, Source, ViewState},
     wire::{Input, Video},
 };
-use macdows_core::{Point, Rect, Screen};
+use macdows_core::{Edge, Point, Rect, Screen};
 use std::{
     sync::{
         Arc,
@@ -170,8 +170,28 @@ pub trait Desktop {
     fn screen(&self) -> Screen;
     fn unlocked(&self) -> bool;
     fn permissions(&self) -> (bool, bool);
+    fn arrange(&mut self, _edge: Edge, _here: Screen, _peer: Screen) -> Option<Rect> {
+        None
+    }
+    fn active(&self, _expected: Rect) -> bool {
+        true
+    }
+    fn borrowed(&self) -> bool {
+        false
+    }
+    fn return_cursor(&mut self, _p: Point) {}
+    fn close_slot(&mut self) {}
     fn sample(&self) -> (Point, u8);
     fn grab(&mut self) -> bool;
+    fn direct_begin(&mut self, _src: Source, _point: Point) -> bool {
+        false
+    }
+    fn direct_end(&mut self) -> bool {
+        true
+    }
+    fn over_source(&self, _src: Source, _point: Point) -> bool {
+        false
+    }
     fn delta(&mut self) -> (Point, u8);
     fn release(&mut self, p: Point);
     fn input(&mut self, p: Point, held: u8, action: Option<&Input>);
@@ -179,6 +199,10 @@ pub trait Desktop {
     fn pick(&self, p: Point) -> Option<Source>;
     fn geometry(&self, src: Source) -> Option<Rect>;
     fn title(&self, src: Source) -> String;
+    fn shape(&self, _src: Source, _p: Point) -> u8 {
+        0
+    }
+    fn view_shape(&mut self, _shape: u8) {}
     fn stream(&mut self, src: Source, id: u64, video: Video) -> Self::Feed;
     fn protect(&mut self, _src: Source, _home: Rect) -> bool {
         true
@@ -192,6 +216,11 @@ pub trait Desktop {
     }
     fn place(&mut self, src: Source, r: Rect, mode: Placement) -> bool;
     fn target(&mut self, src: Source, p: Point, held: u8, input: Option<&Input>) -> bool;
+    // The source desktop is free only if its own cursor isn't currently
+    // driving the peer, or receiving a different stream of remote events.
+    fn target_local(&mut self, src: Source, p: Point, held: u8, input: Option<&Input>) -> bool {
+        self.target(src, p, held, input)
+    }
     fn forget(&mut self, src: Source);
 
     fn hit(&self, p: Point) -> bool;
@@ -242,11 +271,35 @@ impl Desktop for System {
     fn permissions(&self) -> (bool, bool) {
         (access(), screen())
     }
+    fn arrange(&mut self, edge: Edge, here: Screen, peer: Screen) -> Option<Rect> {
+        native::arrange(edge, here, peer)
+    }
+    fn active(&self, expected: Rect) -> bool {
+        native::active(expected)
+    }
+    fn borrowed(&self) -> bool {
+        native::borrowed()
+    }
+    fn return_cursor(&mut self, p: Point) {
+        native::return_cursor(p)
+    }
+    fn close_slot(&mut self) {
+        native::close_slot()
+    }
     fn sample(&self) -> (Point, u8) {
         (native::pointer(), native::buttons())
     }
     fn grab(&mut self) -> bool {
         native::start_pad()
+    }
+    fn direct_begin(&mut self, src: Source, point: Point) -> bool {
+        native::direct_begin(src, point)
+    }
+    fn direct_end(&mut self) -> bool {
+        native::direct_end()
+    }
+    fn over_source(&self, src: Source, point: Point) -> bool {
+        native::over_source(src, point)
     }
     fn delta(&mut self) -> (Point, u8) {
         (native::delta(), native::buttons())
@@ -278,6 +331,12 @@ impl Desktop for System {
     fn title(&self, src: Source) -> String {
         src.title()
     }
+    fn shape(&self, src: Source, p: Point) -> u8 {
+        native::shape(src, p)
+    }
+    fn view_shape(&mut self, shape: u8) {
+        native::view_shape(shape)
+    }
     fn stream(&mut self, src: Source, id: u64, video: Video) -> Stream {
         Stream::start(src, id, video)
     }
@@ -302,6 +361,10 @@ impl Desktop for System {
     fn target(&mut self, src: Source, p: Point, held: u8, input: Option<&Input>) -> bool {
         let (k, a, b, text) = command(input);
         src.target(p, k, a, b, held, text)
+    }
+    fn target_local(&mut self, src: Source, p: Point, held: u8, input: Option<&Input>) -> bool {
+        let (k, a, b, text) = command(input);
+        src.local_target(p, k, a, b, held, text)
     }
     fn forget(&mut self, src: Source) {
         src.forget();

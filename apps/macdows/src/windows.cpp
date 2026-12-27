@@ -1,15 +1,19 @@
-// Win32 integration for a user-initiated title-bar drag. A remote replica
-// addresses only the recorded HWND and its children, never the system cursor.
+// Win32 integration for user-initiated title-bar drags. Hardware-style
+// pointer delivery is confined to the leased extension and checked root.
 #include "native.h"
 #include <windows.h>
 #include <windowsx.h>
 #include <dwmapi.h>
 #include <algorithm>
+#include <atomic>
+#include "windows_owned.hpp"
 #include <string>
 #include <cwchar>
 #include <vector>
 
 namespace {
+std::atomic<uint64_t> placedSource{};
+uint64_t identity(MdSource s){return (uint64_t(s.pid)<<32)|s.window;}
 HWND checked(MdSource src) {
     HWND hwnd=(HWND)(uintptr_t)src.window;
     DWORD pid=0;
@@ -98,6 +102,12 @@ void md_mouse(MdPoint p,int kind,int a,int b,int) {
 }
 MdSource md_pick(MdPoint p){
     HWND hwnd=GetAncestor(WindowFromPoint({p.x,p.y}),GA_ROOT);
+    GUITHREADINFO moving{sizeof(moving)};
+    if((md_buttons()&MD_LEFT) && GetGUIThreadInfo(0,&moving) && (moving.flags&GUI_INMOVESIZE) &&
+       moving.hwndMoveSize && GetAncestor(moving.hwndMoveSize,GA_ROOT)==moving.hwndMoveSize){
+        RECT frame=bounds(moving.hwndMoveSize);
+        if(PtInRect(&frame,{p.x,p.y}))hwnd=moving.hwndMoveSize;
+    }
     if(!hwnd||hwnd==GetDesktopWindow()||hwnd==GetShellWindow()||!IsWindowVisible(hwnd)||IsIconic(hwnd))return {};
     DWORD pid=0; GetWindowThreadProcessId(hwnd,&pid);
     if(!pid||pid==GetCurrentProcessId())return {};
@@ -167,30 +177,68 @@ static bool restoreWindow(HWND h,MdRect r,bool background=false){
     if(!background&&!(GetWindowLongPtrW(h,GWL_EXSTYLE)&WS_EX_NOACTIVATE))SetForegroundWindow(h);
     return true;
 }
+int md_display_source(MdSource s){return s.pid&&s.window&&placedSource.load()==identity(s);}
 int md_place(MdSource s,MdRect r,int mode){
     auto h=checked(s); if(!h)return 0;
+    if(mode==MD_RESTORE||mode==MD_FOLLOW)placedSource.store(0);
     if(mode==MD_RESTORE)return restoreWindow(h,r);
-    if(IsIconic(h)||IsZoomed(h))return 0;
+    if(IsIconic(h))return 0;
+    if(IsZoomed(h)){
+        if(mode!=MD_PARK&&mode!=MD_FOLLOW)return 0;
+        // Snap can re-maximize the window as the old move loop exits.
+        ShowWindowAsync(h,SW_SHOWNOACTIVATE);
+        if(IsZoomed(h))return 0;
+    }
     RECT raw{};if(!GetWindowRect(h,&raw))return 0;
     RECT visible=bounds(h);
     int x=r.x,y=r.y;
-    if(mode==MD_PARK){
-        // Outside the *entire* virtual desktop, including any secondary screen.
+    MdRect aux{};
+    const bool live=(mode==MD_PARK||mode==MD_RESIZE)&&md_windows_slot(&aux);
+    if(live){
+        if(!md_slot_active(aux))return 0;
+        MONITORINFO info{sizeof(info)};
+        if(!GetMonitorInfoW(MonitorFromPoint({aux.x+1,aux.y+1},MONITOR_DEFAULTTONULL),&info))return 0;
+        auto work=rect(info.rcWork);
+        if(work.w<300||work.h<200)return 0;
+        r.w=std::min(r.w,work.w);r.h=std::min(r.h,work.h);
+        x=work.x+(work.w-r.w)/2;y=work.y+(work.h-r.h)/2;
+    }else if(mode==MD_PARK){
+        // Compatibility mode if the user declined the optional driver.
         x=GetSystemMetrics(SM_XVIRTUALSCREEN)+GetSystemMetrics(SM_CXVIRTUALSCREEN)+48;
         y=std::max(10,GetSystemMetrics(SM_YVIRTUALSCREEN)+20);
     }
     UINT flags=SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_NOSENDCHANGING;
     if(mode!=MD_PARK)flags|=SWP_NOZORDER;
-    if(mode!=MD_RESIZE)flags|=SWP_NOSIZE;
+    if(mode!=MD_RESIZE&&!live)flags|=SWP_NOSIZE;
     int width=r.w+(raw.right-raw.left)-(visible.right-visible.left);
     int height=r.h+(raw.bottom-raw.top)-(visible.bottom-visible.top);
     // A hung application must not block the control thread or retain the cursor.
     if(IsHungAppWindow(h)||mode==MD_FOLLOW)flags|=SWP_ASYNCWINDOWPOS;
-    if(!SetWindowPos(h,mode==MD_PARK?HWND_BOTTOM:HWND_TOP,x+raw.left-visible.left,
+    if(!SetWindowPos(h,mode==MD_PARK&&!live?HWND_BOTTOM:HWND_TOP,x+raw.left-visible.left,
         y+raw.top-visible.top,width,height,flags))return 0;
+    if(live&&mode==MD_PARK)placedSource.store(identity(s));
     return 1;
 }
 #include "windows_controls.hpp"
+#include "windows_pointer.hpp"
+int md_shape(MdSource s,MdPoint pos){
+    HWND root=checked(s);if(!root)return MD_ARROW;
+    RECT r=bounds(root);
+    POINT p{r.left+pos.x,r.top+pos.y};
+    if(!PtInRect(&r,p))return MD_ARROW;
+    CURSORINFO info{sizeof(info)};
+    if(GetCursorInfo(&info)&&abs(info.ptScreenPos.x-p.x)<=3&&abs(info.ptScreenPos.y-p.y)<=3&&
+       GetAncestor(WindowFromPoint(p),GA_ROOT)==root){
+        if(info.hCursor==LoadCursorW(nullptr,IDC_IBEAM))return MD_IBEAM;
+        if(info.hCursor==LoadCursorW(nullptr,IDC_HAND))return MD_HAND;
+        if(info.hCursor==LoadCursorW(nullptr,IDC_CROSS))return MD_CROSS;
+    }
+    auto target=child(root,p);
+    wchar_t name[64]{};GetClassNameW(target,name,64);
+    if(!_wcsicmp(name,L"Edit")||!_wcsnicmp(name,L"RichEdit",8))return MD_IBEAM;
+    if(!_wcsicmp(name,L"SysLink"))return MD_HAND;
+    return MD_ARROW;
+}
 int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *utf8){
     HWND root=checked(s);
     if(!root||!IsWindowVisible(root)||IsIconic(root)) return 0;
@@ -199,7 +247,19 @@ int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *u
     const bool pointer=kind==MD_MOVE||kind==MD_BUTTON||kind==MD_SCROLL;
     if(pointer&&(pos.x<0||pos.y<0||pos.x>=r.right-r.left||pos.y>=r.bottom-r.top))return 0;
     POINT p{r.left+pos.x,r.top+pos.y};
-    int handled=controls::bridge.route(s,root,p,kind,a,b);
+    if(kind!=MD_MOVE && md_pad_active())md_interacting(s);
+    MdRect aux{};
+    bool live=md_windows_slot(&aux)!=0;
+    int handled=-1;
+    if(live&&pointer){
+        if(extension::mouse.buttons){
+            handled=extension::mouse.send(s,root,p,aux,kind,a,b);
+        }else if(md_pad_active() || extension::pen.button>=0){
+            handled=extension::pen.route(s,root,p,aux,kind,a,b);
+        }
+    }else if(!live){
+        handled=controls::bridge.route(s,root,p,kind,a,b);
+    }
     if(handled>=0)return handled;
     HWND target=owned(root,route.grab)?route.grab:child(root,p);
     if(kind==MD_KEY||kind==MD_TEXT){
@@ -281,6 +341,9 @@ int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *u
     return PostMessageW(target,msg,flags,xy);
 }
 void md_forget(MdSource s){
+    if(md_display_source(s))placedSource.store(0);
+    extension::cancel();
+    md_interacting({});
     controls::bridge.clear();
     if(route.root==checked(s)){
         if(owned(route.root,route.grab)) PostMessageW(route.grab,WM_CANCELMODE,0,0);
@@ -409,7 +472,8 @@ extern "C" void md_guard_clear(MdSource s,uint32_t guard){
 static bool accessible(RECT r) {
     r.bottom=std::min<LONG>(r.bottom,r.top+36);
     if(r.right-r.left>120){r.left+=48;r.right-=48;}
-    return r.bottom>r.top&&MonitorFromRect(&r,MONITOR_DEFAULTTONULL)!=nullptr;
+    return r.bottom>r.top&&MonitorFromRect(&r,MONITOR_DEFAULTTONULL)!=nullptr&&
+        !md_is_zako(r.left+(r.right-r.left)/2,r.top+(r.bottom-r.top)/2);
 }
 extern "C" int md_guard_check(MdSource s,MdRect home){
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);

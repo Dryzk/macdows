@@ -6,24 +6,50 @@ const NORMAL: Rect = Rect::new(0, 0, 65536, 65536);
 pub(super) struct Outgoing<F> {
     pub id: u64,
     pub title: String,
-    src: Source,
+    pub(super) src: Source,
     home: Rect,
+    resized: bool,
     size: Rect,
     stream: F,
     detached: bool,
     presented: bool,
-    parked: bool,
+    pub(super) parked: bool,
     wants_park: bool,
+    landing: Option<Landing>,
     checked: Instant,
     started: Instant,
-    held: u8,
+    pub(super) held: u8,
     cursor: Point,
+    pub(super) inspect: Option<(Instant, Point)>,
+    shape: u8,
+}
+struct Landing {
+    since: Instant,
+    next: Instant,
+    attempts: u8,
+}
+impl Landing {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            since: now,
+            next: now,
+            attempts: 0,
+        }
+    }
+}
+fn on_display(r: Rect, s: Screen, slot: Option<Rect>) -> bool {
+    // Some DWM frames have a transparent shadow or a fractional DPI
+    // inset straddling the seam. Test the app, not its outermost pixel.
+    let inset = s.px(6).min(r.w / 4).min(r.h / 4);
+    let visible = r.right() > inset && r.bottom() > inset && r.x < s.w - inset && r.y < s.h - inset;
+    !visible && slot.is_none_or(|extra| extra.contains(Point::new(r.x + r.w / 2, r.y + r.h / 2)))
 }
 pub(super) struct Portal {
     pub id: u64,
     pub title: String,
-    original: Rect,
-    rect: Rect,
+    pub(super) original: Rect,
+    pub(super) rect: Rect,
     phase: Option<ViewState>,
     frame: bool,
     pub focus: bool,
@@ -162,6 +188,27 @@ fn title_hit(original: Rect, pt: Point, s: Screen, mac: bool) -> Option<Hit> {
 }
 
 impl<D: Desktop> Session<D> {
+    // A blocked compositor can hide the start of a drag. Never infer a
+    // drag from a hovered object. Require an OS move loop on the same root.
+    pub(super) fn catch_native_move(&mut self, p: Point) {
+        if self.here.video
+            && !self.mac
+            && let Some(src) = self.d.pick(p)
+            && self.d.moving(src)
+            && let Some(window) = self.d.geometry(src)
+            && window.contains(p)
+            && good_size(window.w, window.h)
+            && p.y - window.y < self.here.screen.px(75)
+        {
+            self.probe = Some(Probe {
+                src,
+                start: p,
+                window,
+                confirmed: true,
+                last: None,
+            });
+        }
+    }
     pub(super) fn press(&mut self, p: Point) {
         self.probe = None;
         if !self.here.video || self.out.is_some() || self.on_view(p) {
@@ -223,7 +270,7 @@ impl<D: Desktop> Session<D> {
         // first sample of the down state. Reconstruct the grab from the
         // window that caught up, only after seeing it move in that direction.
         let coalesced = at_seam
-            && window_travel >= a.px(4)
+            && (window_travel >= a.px(4) || native_move)
             && r.contains(p)
             && p.y - r.y < a.px(75)
             && test.start.distance(p) < a.px(4) as u32;
@@ -235,7 +282,7 @@ impl<D: Desktop> Session<D> {
         test.last = Some((Instant::now(), p));
         self.probe = Some(test);
         let towards = (e.depth(test.start, a) - e.depth(p, a)).max(window_travel);
-        if !test.confirmed || towards < a.px(4) || self.out.is_some() {
+        if !test.confirmed || (towards < a.px(4) && !coalesced) || self.out.is_some() {
             return;
         }
         let grab = if same_size && !coalesced {
@@ -267,16 +314,20 @@ impl<D: Desktop> Session<D> {
             src: test.src,
             title,
             home,
+            resized: false,
             size: r,
             stream,
             detached: false,
             presented: false,
             parked: false,
             wants_park: false,
+            landing: None,
             checked: Instant::now(),
             started: Instant::now(),
             held: 0,
             cursor: Point::default(),
+            inspect: None,
+            shape: 0,
         });
         let c = Carry {
             id,
@@ -365,6 +416,7 @@ impl<D: Desktop> Session<D> {
                 && o.id == c.id
             {
                 o.wants_park = false;
+                o.landing = None;
                 o.parked = false;
                 if !self.d.place(o.src, here, Placement::Follow) {
                     self.failed(c.id);
@@ -428,6 +480,7 @@ impl<D: Desktop> Session<D> {
             }
             o.parked = false;
             o.wants_park = false;
+            o.landing = None;
         } else {
             return false;
         }
@@ -511,9 +564,12 @@ impl<D: Desktop> Session<D> {
                 {
                     if mode == Aspect::Slice {
                         o.wants_park = false;
+                        o.landing = None;
                         o.parked = false;
                         let r = o.size.at(r.x, r.y);
-                        if !self.d.place(o.src, r, Placement::Follow) {
+                        if !self.d.place(o.src, r, Placement::Follow)
+                            && (self.slot.is_none() || self.d.geometry(o.src).is_none())
+                        {
                             self.failed(id);
                         }
                     } else {
@@ -530,6 +586,15 @@ impl<D: Desktop> Session<D> {
                     self.park();
                 }
             }
+            Msg::Shape(id, value) if value <= 3 => {
+                if self
+                    .view
+                    .as_ref()
+                    .is_some_and(|v| v.id == id && v.interactive())
+                {
+                    self.d.view_shape(value);
+                }
+            }
             Msg::Point(id, x, y, input) => {
                 if input
                     .as_ref()
@@ -537,11 +602,35 @@ impl<D: Desktop> Session<D> {
                 {
                     return;
                 }
+                // A real mouse already moves over the original during
+                // passthrough. Do not echo the viewer's hover back at it.
+                if matches!(self.role,Role::Drive(a) if a.direct.is_some_and(|c|c.id==id)) {
+                    if input.is_none() {
+                        return;
+                    }
+                    if matches!(input, Some(Input::Button(_, true))) {
+                        self.stop_motion(true);
+                    }
+                }
                 let Some(o) = &mut self.out else {
                     return;
                 };
                 if id != o.id || !o.detached || !o.presented || !o.parked {
                     return;
+                }
+                // Moving a window to a different DPI can resize its native
+                // backing store before the next regular geometry poll.
+                if matches!(input, Some(Input::Button(_, true)))
+                    && let Some(actual) = self.d.geometry(o.src)
+                    && good_size(actual.w, actual.h)
+                {
+                    if !on_display(actual, self.here.screen, self.slot) {
+                        return;
+                    }
+                    if actual.w != o.size.w || actual.h != o.size.h {
+                        o.size = actual;
+                        self.link.send(Msg::Size(id, actual.w, actual.h));
+                    }
                 }
                 let pt = NORMAL.map(Point::new(x.into(), y.into()), o.size.at(0, 0));
                 if let Some(Input::Button(n, pressed)) = &input {
@@ -551,7 +640,19 @@ impl<D: Desktop> Session<D> {
                     o.held ^= 1 << n;
                 }
                 o.cursor = pt;
-                if !self.d.target(o.src, pt, o.held, input.as_ref()) && input.is_some() {
+                if input.is_none() || matches!(input, Some(Input::Button(..))) {
+                    o.inspect = Some((Instant::now(), pt));
+                }
+                let sent = if matches!(self.role, Role::Local)
+                    && self.hand.is_none()
+                    && self.gesture.is_none()
+                    && self.probe.is_none()
+                {
+                    self.d.target_local(o.src, pt, o.held, input.as_ref())
+                } else {
+                    self.d.target(o.src, pt, o.held, input.as_ref())
+                };
+                if !sent && input.is_some() {
                     self.report("应用没有接收这次输入。可拖回原屏继续操作。");
                 }
             }
@@ -567,9 +668,14 @@ impl<D: Desktop> Session<D> {
                 {
                     let target = Rect { w, h, ..r };
                     if self.d.place(o.src, target, Placement::Resize) {
-                        o.size = target;
+                        o.resized = true;
+                        o.size = self
+                            .d
+                            .geometry(o.src)
+                            .filter(|actual| good_size(actual.w, actual.h))
+                            .unwrap_or(target);
                         o.checked = Instant::now();
-                        self.send(Msg::Size(id, w, h));
+                        self.link.send(Msg::Size(id, o.size.w, o.size.h));
                     }
                 }
             }
@@ -592,14 +698,68 @@ impl<D: Desktop> Session<D> {
             return;
         }
         let id = o.id;
+        let state = o.landing.get_or_insert_with(Landing::new);
+        if state.next > Instant::now() {
+            return;
+        }
+        if state.attempts >= 4 || state.since.elapsed() > Duration::from_millis(540) {
+            self.failed(id);
+            return;
+        }
+        state.attempts += 1;
+        state.next = Instant::now() + Duration::from_millis(42);
         if self.d.place(o.src, o.size, Placement::Park) {
             o.parked = true;
             o.checked = Instant::now();
-        } else {
+        } else if self.slot.is_none() {
             self.failed(id);
         }
     }
+    fn settle(&mut self) {
+        let Some(o) = &mut self.out else {
+            return;
+        };
+        let Some(state) = &mut o.landing else {
+            return;
+        };
+        if state.next > Instant::now() {
+            return;
+        }
+        if !o.parked {
+            self.park();
+            return;
+        }
+        let Some(r) = self.d.geometry(o.src) else {
+            state.next = Instant::now() + Duration::from_millis(40);
+            let id = o.id;
+            if state.since.elapsed() > Duration::from_millis(420) {
+                self.failed(id);
+            }
+            return;
+        };
+        if on_display(r, self.here.screen, self.slot) {
+            if state.since.elapsed() >= Duration::from_millis(155) {
+                o.landing = None;
+            } else {
+                state.next = Instant::now() + Duration::from_millis(48);
+            }
+            if good_size(r.w, r.h) && (r.w != o.size.w || r.h != o.size.h) {
+                o.size = r;
+                self.link.send(Msg::Size(o.id, r.w, r.h));
+            }
+            return;
+        }
+        // A queued native move can run after the initial SetWindowPos.
+        // Retry only during handoff. A later manual recall always wins.
+        if self.d.moving(o.src) || o.held != 0 {
+            o.landing = None;
+        } else {
+            o.parked = false;
+            self.park();
+        }
+    }
     pub(super) fn update_windows(&mut self) {
+        self.settle();
         if let Some(v) = &mut self.view
             && let Some(f) = self.link.frame_for(v.id)
         {
@@ -615,6 +775,18 @@ impl<D: Desktop> Session<D> {
             return;
         };
         let id = o.id;
+        if o.parked
+            && o.held == 0
+            && let Some((t, p)) = o.inspect
+            && t.elapsed() >= Duration::from_millis(65)
+        {
+            o.inspect = None;
+            let shape = self.d.shape(o.src, p);
+            if shape <= 3 && shape != o.shape {
+                o.shape = shape;
+                self.link.send(Msg::Shape(id, shape));
+            }
+        }
         if !o.stream.healthy() || (!o.presented && o.started.elapsed() > Duration::from_secs(4)) {
             self.failed(id);
             return;
@@ -630,7 +802,7 @@ impl<D: Desktop> Session<D> {
                 return;
             };
             let s = self.here.screen;
-            if o.parked && now.right() > 0 && now.bottom() > 0 && now.x < s.w && now.y < s.h {
+            if o.parked && o.landing.is_none() && !on_display(now, s, self.slot) {
                 // A user recalled the real window from the dock, or this app
                 // refuses to move outside the desktop. Do not fight the user.
                 self.end(id, Some(now.fit(s.work)), true);
@@ -650,6 +822,7 @@ impl<D: Desktop> Session<D> {
     }
     pub(super) fn end(&mut self, id: u64, position: Option<Rect>, notify: bool) {
         let mut found = false;
+        self.leave_source(id);
         if self.out.as_ref().is_some_and(|o| o.id == id) {
             found = true;
             let mut o = self.out.take().unwrap();
@@ -663,8 +836,12 @@ impl<D: Desktop> Session<D> {
             }
             if o.detached {
                 let mut rect = position.unwrap_or(o.home);
-                rect.w = o.size.w;
-                rect.h = o.size.h;
+                // A DPI transition can change the original's physical
+                // pixels. Preserve pre-transfer size for an ordinary recall.
+                if o.resized && position.is_none() {
+                    rect.w = o.size.w;
+                    rect.h = o.size.h;
+                }
                 let work = self.here.screen.work;
                 if rect.w > work.w || rect.h > work.h {
                     rect = rect.fit(work);
@@ -678,6 +855,7 @@ impl<D: Desktop> Session<D> {
         }
         if self.view.as_ref().is_some_and(|v| v.id == id) {
             self.view = None;
+            self.d.view_shape(0);
             self.gesture = None;
             self.d.hide(true);
             found = true;

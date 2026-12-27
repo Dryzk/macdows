@@ -117,6 +117,9 @@ pub fn valid(scan: u16) -> bool {
 #[derive(Default, Clone, Copy, Debug)]
 pub struct HeldKeys([u64; 8]);
 impl HeldKeys {
+    pub fn is_empty(&self) -> bool {
+        self.0.iter().all(|word| *word == 0)
+    }
     /// Accept repeats but never release an unrelated key on this computer.
     pub fn update(&mut self, scan: u16, down: bool) -> bool {
         if !valid(scan) {

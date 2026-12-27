@@ -14,6 +14,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+#[path = "direct.rs"]
+mod direct;
 #[path = "share.rs"]
 mod windows;
 use windows::*;
@@ -33,6 +35,9 @@ pub struct Status {
     pub activity: Activity,
     pub layout: Layout,
     pub ready: bool,
+    pub display: Option<Rect>,
+    pub preparing: bool,
+    pub native_pointer: bool,
     pub peer_video: bool,
     pub sending: Option<String>,
     pub receiving: Option<String>,
@@ -44,6 +49,9 @@ impl Status {
         Self {
             layout,
             ready: false,
+            display: None,
+            preparing: false,
+            native_pointer: false,
             activity: Activity::Local,
             peer_video: false,
             sending: None,
@@ -164,6 +172,10 @@ struct Driver {
     accepted: bool,
     carried: Option<u64>,
     last_button_event: Option<Instant>,
+    keys: macdows_core::keys::HeldKeys,
+    hover: Option<(u64, Rect, Instant)>,
+    direct: Option<direct::Contact>,
+    retry_after: Instant,
 }
 #[derive(Debug, Copy, Clone)]
 struct Guest {
@@ -173,6 +185,8 @@ struct Guest {
     /// Physical button presses injected on this machine must each be released once.
     injected: u8,
     over_view: u8,
+    surface: Option<(u64, Rect)>,
+    checked: Instant,
     last_motion: Instant,
     actual: Point,
     synced: bool,
@@ -194,7 +208,12 @@ pub(crate) struct Session<D: Desktop> {
     peer: Option<Display>,
     role: Role,
     gate: EdgeGate,
+    slot: Option<Rect>,
+    arranged: Option<(Edge, Screen, Screen, bool)>,
+    peer_ready: Option<Layout>,
+    waiting: Instant,
     last_buttons: u8,
+    seam_release: Option<(Point, Instant)>,
     pending_return: Option<(u64, Instant)>,
     serial: u64,
     checked: Instant,
@@ -211,6 +230,7 @@ impl<D: Desktop> Session<D> {
         let here = Display::read(&d);
         let session = Self {
             last_buttons: d.sample().1,
+            seam_release: None,
             d,
             link,
             mac,
@@ -219,6 +239,10 @@ impl<D: Desktop> Session<D> {
             peer: None,
             role: Role::Local,
             gate: EdgeGate::default(),
+            slot: None,
+            arranged: None,
+            peer_ready: None,
+            waiting: Instant::now(),
             pending_return: None,
             serial: if mac { 2 } else { 1 },
             checked: Instant::now(),
@@ -260,6 +284,10 @@ impl<D: Desktop> Session<D> {
                 Role::Guest(_) => Activity::Receiving,
             },
             ready: self.ready(),
+            display: self.slot,
+            preparing: self.here.access
+                && (self.peer.is_none() || self.permitted() && !self.ready()),
+            native_pointer: matches!(self.role,Role::Drive(d) if d.direct.is_some()),
             peer_video: self.peer.is_some_and(|p| p.video),
             layout: self.layout,
             sending: self.out.as_ref().map(|o| o.title.clone()),
@@ -273,10 +301,13 @@ impl<D: Desktop> Session<D> {
     fn report(&mut self, n: &'static str) {
         self.notice = Some((Instant::now(), n));
     }
-    fn ready(&self) -> bool {
+    fn permitted(&self) -> bool {
         self.here.access
             && self.here.screen.valid()
             && self.peer.is_some_and(|x| x.access && x.screen.valid())
+    }
+    fn ready(&self) -> bool {
+        self.permitted() && self.peer_ready == Some(self.layout)
     }
     fn edge(&self) -> Edge {
         self.layout.local(self.mac)
@@ -284,12 +315,17 @@ impl<D: Desktop> Session<D> {
     fn command(&mut self, c: Command) {
         match c {
             Command::Layout(l) => {
+                let same_edge = l.mac == self.layout.mac;
                 if self.layout.mac != l.mac {
                     self.stop_motion(true);
                 }
                 self.layout = l;
+                self.waiting = Instant::now();
                 self.gate.reset();
                 self.send(Msg::Layout(l));
+                if same_edge && self.arranged.is_some() {
+                    self.send(Msg::Prepared(l));
+                }
             }
             Command::Recall => {
                 if let Some(id) = self.out.as_ref().map(|o| o.id) {
@@ -320,6 +356,12 @@ impl<D: Desktop> Session<D> {
                 self.here = display;
                 self.announce();
             }
+            if self.slot.is_some_and(|r| !self.d.active(r)) {
+                self.reset();
+                self.close_slot();
+                self.report("临时扩展屏已断开，原窗口已取回。");
+                return false;
+            }
             self.checked = Instant::now();
         }
         for _ in 0..512 {
@@ -333,8 +375,27 @@ impl<D: Desktop> Session<D> {
                 Err(TryRecvError::Disconnected) => return false,
             }
         }
+        self.arrange();
         self.update_windows();
         if !self.ready() {
+            // The peer may still be adding its display. Keep the cursor
+            // visible until it has explicitly acknowledged this layout.
+            if self.permitted() {
+                if self.waiting.elapsed() > Duration::from_secs(15) {
+                    return false;
+                }
+                if let Some(r) = self.slot {
+                    let (p, _) = self.d.sample();
+                    if r.contains(p) && !self.d.borrowed() {
+                        let inner = self.edge().at(
+                            self.here.screen,
+                            if self.edge().horizontal() { p.y } else { p.x },
+                            self.here.screen.px(10),
+                        );
+                        self.d.return_cursor(self.here.screen.work.bound(inner));
+                    }
+                }
+            }
             return true;
         }
         match self.role {
@@ -343,6 +404,50 @@ impl<D: Desktop> Session<D> {
             Role::Guest(guest) => self.receiving(guest),
         }
         true
+    }
+    fn close_slot(&mut self) {
+        if let Some(r) = self.slot.take() {
+            let (p, _) = self.d.sample();
+            if r.contains(p) && !self.d.borrowed() {
+                self.d.return_cursor(self.here.screen.work.bound(p));
+            }
+        }
+        self.d.close_slot();
+        self.arranged = None;
+    }
+    fn arrange(&mut self) {
+        let wanted = self
+            .peer
+            .filter(|_| self.permitted())
+            .map(|peer| (self.edge(), self.here.screen, peer.screen, self.here.video));
+        // Auto-hiding a dock/taskbar and entering full screen can change
+        // the usable work area without changing the display topology.
+        let same = |a: Screen, b: Screen| a.bounds() == b.bounds() && a.scale == b.scale;
+        if wanted == self.arranged
+            || matches!((wanted,self.arranged),
+                (Some((e,a,b,v)),Some((f,c,d,w))) if e==f && same(a,c) && same(b,d)&&v==w)
+        {
+            self.arranged = wanted;
+            return;
+        }
+        if self.arranged.is_some() {
+            self.reset();
+            self.close_slot();
+        }
+        if let Some((edge, here, there, _)) = wanted {
+            self.slot = if self.here.video {
+                self.d.arrange(edge, here, there)
+            } else {
+                None
+            };
+            self.arranged = wanted;
+            self.checked = Instant::now();
+            self.waiting = Instant::now();
+            self.gate.reset();
+            self.send(Msg::Prepared(self.layout));
+        } else {
+            self.peer_ready = None;
+        }
     }
     fn change_display(&mut self, old: Display, new: Display) {
         if old.screen.bounds() != new.screen.bounds()
@@ -362,7 +467,12 @@ impl<D: Desktop> Session<D> {
             if self.layout.mac != layout.mac {
                 self.stop_motion(true);
             }
+            let same_edge = layout.mac == self.layout.mac;
             self.layout = layout;
+            self.waiting = Instant::now();
+            if same_edge && self.arranged.is_some() {
+                self.send(Msg::Prepared(layout));
+            }
             self.gate.reset();
         }
     }
@@ -389,6 +499,11 @@ impl<D: Desktop> Session<D> {
                 self.merge(layout);
             }
             Msg::Layout(l) => self.merge(l),
+            Msg::Prepared(l) => {
+                if l == self.layout {
+                    self.peer_ready = Some(l);
+                }
+            }
             Msg::Approve | Msg::Ping => return false,
             Msg::End(id) => self.end(id, None, false),
             Msg::Unavailable(id) => {
@@ -407,6 +522,22 @@ impl<D: Desktop> Session<D> {
                     && driver.seq == seq
                 {
                     driver.accepted = true;
+                }
+            }
+            Msg::Over(seq, area) => {
+                if let Role::Drive(a) = &mut self.role
+                    && a.seq == seq
+                {
+                    let screen = self.peer.unwrap().screen.bounds();
+                    a.hover = area
+                        .filter(|(id, r)| {
+                            r.valid()
+                                && r.w >= 60
+                                && r.h >= 40
+                                && r.fit(screen) == *r
+                                && self.out.as_ref().is_some_and(|o| o.id == *id)
+                        })
+                        .map(|(id, r)| (id, r, Instant::now()));
                 }
             }
             Msg::Move(seq, p) => {
@@ -471,7 +602,18 @@ impl<D: Desktop> Session<D> {
     }
 
     fn local(&mut self) {
-        let (p, buttons) = self.d.sample();
+        // A short-lived native click on a transferred source cannot also
+        // initiate a crossing back to the viewer.
+        if self.d.borrowed() {
+            return;
+        }
+        let (raw, buttons) = self.d.sample();
+        let virtual_point = self.slot.filter(|r| r.contains(raw));
+        let p = if virtual_point.is_some() {
+            self.here.screen.bounds().bound(raw)
+        } else {
+            raw
+        };
         if let Some((_, since)) = self.pending_return {
             if since.elapsed() < Duration::from_millis(900) {
                 self.last_buttons = buttons;
@@ -479,6 +621,40 @@ impl<D: Desktop> Session<D> {
             }
             self.reset();
         }
+        // The compositor can report the cursor reaching the seam and the
+        // button coming up before it reports the final title-bar move.
+        // Keep the original candidate briefly, never pick a new one here.
+        let at_seam =
+            self.here.screen.bounds().contains(p) && self.edge().depth(p, self.here.screen) == 0;
+        if self
+            .seam_release
+            .is_some_and(|(at, _)| p != at || buttons != 0)
+        {
+            self.seam_release = None;
+            self.probe = None;
+        }
+        let released_at_edge = at_seam
+            && buttons == 0
+            && (self.last_buttons == 1 || self.seam_release.is_some())
+            && (self.hand.is_some() || self.probe.is_some() || self.gesture.is_some());
+        if released_at_edge {
+            self.drag(p);
+            if self.hand.is_none() && self.probe.is_some() {
+                let when = self
+                    .seam_release
+                    .get_or_insert_with(|| (p, Instant::now()))
+                    .1;
+                self.last_buttons = 0;
+                self.gate.observe(p, self.here.screen, self.edge());
+                if when.elapsed() >= Duration::from_millis(64) {
+                    self.probe = None;
+                    self.seam_release = None;
+                }
+                return;
+            }
+            self.seam_release = None;
+        }
+        let drop_on_peer = released_at_edge && self.hand.is_some();
         if self.last_buttons & 1 == 0
             && buttons & 1 != 0
             && self.gesture.is_none()
@@ -486,36 +662,57 @@ impl<D: Desktop> Session<D> {
         {
             self.press(p);
         }
+        if buttons == 1
+            && self.hand.is_none()
+            && self.gesture.is_none()
+            && self.probe.is_none()
+            && at_seam
+            && self.out.is_none()
+        {
+            self.catch_native_move(raw);
+        }
         if buttons & 1 != 0 {
             self.drag(p);
-        } else if (self.last_buttons & 1 != 0 || self.hand.is_some() || self.gesture.is_some())
+        } else if !drop_on_peer
+            && (self.last_buttons & 1 != 0 || self.hand.is_some() || self.gesture.is_some())
             && buttons & 1 == 0
         {
             self.release(p);
         }
         self.last_buttons = buttons;
-        let crossed = self.gate.observe(p, self.here.screen, self.edge());
+        let crossed =
+            self.gate.observe(p, self.here.screen, self.edge()) || virtual_point.is_some();
         // If the window manager acknowledged the drag a frame after the
         // cursor hit the edge, the stationary cursor still carries that window.
         let caught_up = buttons == 1
             && self.hand.is_some()
             && self.edge().depth(p, self.here.screen) == 0
             && self.here.screen.bounds().contains(p);
-        if !crossed && !caught_up {
+        if !crossed && !caught_up && !drop_on_peer {
             return;
         }
         // Never turn an ordinary mouse selection, slider or file drag into a
         // window transfer. A title grab is verified against real window motion.
         if buttons != 0 && (buttons != 1 || self.hand.is_none()) {
+            if virtual_point.is_some() {
+                self.d.return_cursor(p);
+            }
             return;
         }
         let peer = self.peer.unwrap().screen;
-        let path = Travel::start(self.here.screen, peer, self.edge(), p);
+        let path = if let Some(r) = virtual_point {
+            Travel::through(self.here.screen, peer, self.edge(), raw, r)
+        } else {
+            Travel::start(self.here.screen, peer, self.edge(), p)
+        };
         let carry = self.depart();
-        if buttons != 0 && carry.is_none() {
+        if (buttons != 0 || drop_on_peer) && carry.is_none() {
             return;
         }
         if !self.d.grab() {
+            if virtual_point.is_some() {
+                self.d.return_cursor(self.here.screen.work.bound(p));
+            }
             if let Some(c) = carry {
                 self.end(c.id, None, true);
             }
@@ -529,14 +726,23 @@ impl<D: Desktop> Session<D> {
             buttons,
             started: Instant::now(),
             accepted: false,
-            carried: carry.map(|c| c.id),
+            carried: carry.filter(|_| !drop_on_peer).map(|c| c.id),
             last_button_event: None,
+            keys: Default::default(),
+            hover: None,
+            direct: None,
+            retry_after: Instant::now(),
         });
         self.send(Msg::Enter {
             seq,
             point: path.point(),
             carry,
         });
+        if drop_on_peer {
+            // Enter carries the initial button-down state. A release sampled
+            // in the same tick must follow it exactly once, in wire order.
+            self.send(Msg::Action(seq, Input::Button(0, false)));
+        }
     }
     fn drive(&mut self, mut driver: Driver) {
         if !driver.accepted && driver.started.elapsed() > Duration::from_millis(950) {
@@ -545,6 +751,10 @@ impl<D: Desktop> Session<D> {
             return;
         }
         let (delta, buttons) = self.d.delta();
+        if driver.direct.is_some() {
+            self.drive_source(driver);
+            return;
+        }
         if delta != Point::default() {
             let last = driver.path.point();
             match driver.path.advance(delta) {
@@ -584,6 +794,7 @@ impl<D: Desktop> Session<D> {
             }
         }
         driver.buttons = buttons;
+        self.try_source(&mut driver);
         self.role = Role::Drive(driver);
     }
     fn home(&mut self, p: Point) {
@@ -609,6 +820,7 @@ impl<D: Desktop> Session<D> {
             return;
         }
         self.probe = None;
+        self.seam_release = None;
         self.gate.reset();
         self.send(Msg::Granted(seq));
         self.d.input(point, 0, None);
@@ -618,6 +830,8 @@ impl<D: Desktop> Session<D> {
             buttons: u8::from(carry.is_some()),
             injected: 0,
             over_view: 0,
+            surface: None,
+            checked: Instant::now() - Duration::from_secs(1),
             last_motion: Instant::now(),
             actual: point,
             synced: false,
@@ -739,6 +953,16 @@ impl<D: Desktop> Session<D> {
         }
         let (actual, buttons) = self.d.sample();
         if !self.here.screen.bounds().contains(actual) {
+            if self.slot.is_some_and(|slot| slot.contains(actual))
+                && !self.d.borrowed()
+                && g.buttons == 0
+                && g.last_motion.elapsed() >= Duration::from_millis(32)
+            {
+                self.send(Msg::Reclaim(g.seq, self.here.screen.bounds().bound(actual)));
+                self.release_guest(&mut g);
+                self.last_buttons = 0;
+                self.local();
+            }
             return;
         }
         // WindowServer, DWM and cursor confinement can settle on a point
@@ -750,8 +974,8 @@ impl<D: Desktop> Session<D> {
             g.actual = actual;
             g.synced = actual.distance(g.point) <= 2 || age >= Duration::from_millis(16);
         }
-        if age >= Duration::from_millis(32)
-            && g.buttons == 0
+        if g.buttons == 0
+            && age >= Duration::from_millis(32)
             && (buttons != 0 || (actual.distance(g.actual) > 2 && actual.distance(g.point) > 2))
         {
             self.send(Msg::Reclaim(g.seq, actual));
@@ -760,6 +984,7 @@ impl<D: Desktop> Session<D> {
             self.last_buttons = 0;
             self.local();
         } else {
+            self.advertise_surface(&mut g);
             self.role = Role::Guest(g);
         }
     }
@@ -778,6 +1003,9 @@ impl<D: Desktop> Session<D> {
             }
             match e.kind {
                 native::BUTTON if (0..=2).contains(&e.a) => {
+                    if a.direct.is_some() {
+                        return;
+                    }
                     // Trackpad taps can begin and end in one poll period.
                     // The native event pair preserves them. The sampled
                     // button mask remains a fallback for an ongoing drag.
@@ -793,9 +1021,21 @@ impl<D: Desktop> Session<D> {
                     a.last_button_event = Some(Instant::now());
                     self.role = Role::Drive(a);
                 }
+                native::PAUSE_KEYS => {
+                    for key in a.keys.release() {
+                        self.send(Msg::Action(a.seq, Input::Physical(key, false)));
+                    }
+                    self.role = Role::Drive(a);
+                }
                 native::DISMISS | native::BLUR => self.stop_motion(true),
                 _ => {
                     if let Some(i) = translate(e) {
+                        if let Input::Physical(scan, down) = i {
+                            if !a.keys.update(scan, down) {
+                                return;
+                            }
+                            self.role = Role::Drive(a);
+                        }
                         self.send(Msg::Action(a.seq, i));
                     }
                 }
@@ -804,6 +1044,7 @@ impl<D: Desktop> Session<D> {
     }
     fn stop_motion(&mut self, notify: bool) {
         self.pending_return = None;
+        self.seam_release = None;
         self.gate.reset();
         self.probe = None;
         self.gesture = None;
@@ -845,6 +1086,7 @@ impl<D: Desktop> Session<D> {
 impl<D: Desktop> Drop for Session<D> {
     fn drop(&mut self) {
         self.reset();
+        self.close_slot();
     }
 }
 

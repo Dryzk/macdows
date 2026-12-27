@@ -2,6 +2,8 @@
 #[cfg(target_os = "macos")]
 mod check;
 mod cli;
+#[cfg(windows)]
+mod extension;
 mod media;
 mod native;
 mod platform;
@@ -28,6 +30,10 @@ const PEER: &str = if MAC { "Windows" } else { "Mac" };
 
 fn main() -> std::process::ExitCode {
     if let Some(arg) = std::env::args_os().nth(1) {
+        #[cfg(windows)]
+        if arg == "--display-lease" {
+            return extension::run();
+        }
         #[cfg(windows)]
         if arg == "--window-guard" {
             return recovery::run_guard();
@@ -87,6 +93,8 @@ struct App {
     msg: String,
     notice: Instant,
     service: Option<Service>,
+    #[cfg(windows)]
+    extension: extension::ScreenLease,
     status: Option<Status>,
     layout: Layout,
     access: bool,
@@ -116,6 +124,8 @@ impl App {
             msg,
             notice: Instant::now(),
             service: None,
+            #[cfg(windows)]
+            extension: extension::ScreenLease::new(),
             status: None,
             layout: share_config::read(),
             access: os::access(),
@@ -134,6 +144,8 @@ impl App {
     fn disconnect(&mut self, s: &str) {
         self.link = None;
         self.service = None;
+        #[cfg(windows)]
+        self.extension.end();
         self.status = None;
         self.note(s);
     }

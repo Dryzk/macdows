@@ -53,6 +53,14 @@ struct Mock {
     refuse_park: bool,
     wait_video: bool,
     actions: Vec<(Point, u8, Option<Input>)>,
+    direct: bool,
+    covered: bool,
+    attached: bool,
+    borrowed: bool,
+    resumed: usize,
+    native_move: bool,
+    slot_closed: bool,
+    shape: u8,
 }
 impl Mock {
     fn new(mac: bool) -> Self {
@@ -77,6 +85,14 @@ impl Mock {
             refuse_park: false,
             wait_video: false,
             actions: vec![],
+            direct: false,
+            covered: false,
+            attached: true,
+            borrowed: false,
+            resumed: 0,
+            native_move: false,
+            slot_closed: false,
+            shape: 0,
         }
     }
     fn move_window(&mut self, p: Point) {
@@ -114,6 +130,39 @@ impl Desktop for Mock {
     fn sample(&self) -> (Point, u8) {
         (self.hardware, self.buttons | self.injected)
     }
+    fn active(&self, _: Rect) -> bool {
+        self.attached
+    }
+    fn borrowed(&self) -> bool {
+        self.borrowed
+    }
+    fn return_cursor(&mut self, p: Point) {
+        self.hardware = p;
+    }
+    fn close_slot(&mut self) {
+        self.slot_closed = true;
+    }
+    fn moving(&self, src: Source) -> bool {
+        self.native_move && src == WINDOW
+    }
+    fn direct_begin(&mut self, src: Source, p: Point) -> bool {
+        assert!(self.captured && !self.direct && self.over_source(src, p));
+        self.hardware = p;
+        self.direct = true;
+        true
+    }
+    fn direct_end(&mut self) -> bool {
+        assert!(self.captured && self.direct);
+        self.direct = false;
+        self.resumed += 1;
+        true
+    }
+    fn over_source(&self, src: Source, p: Point) -> bool {
+        self.attached
+            && !self.covered
+            && src == WINDOW
+            && self.foreground.is_some_and(|r| r.contains(p))
+    }
     fn grab(&mut self) -> bool {
         assert!(!self.captured);
         self.captured = true;
@@ -126,6 +175,7 @@ impl Desktop for Mock {
     fn release(&mut self, p: Point) {
         assert!(self.captured);
         self.captured = false;
+        self.direct = false;
         self.hardware = p;
     }
     fn input(&mut self, p: Point, held: u8, action: Option<&Input>) {
@@ -160,6 +210,13 @@ impl Desktop for Mock {
     fn title(&self, src: Source) -> String {
         assert_eq!(src, WINDOW);
         "Macdows 测试编辑器".into()
+    }
+    fn shape(&self, src: Source, p: Point) -> u8 {
+        assert_eq!(src, WINDOW);
+        if p.y > 90 { 1 } else { 0 }
+    }
+    fn view_shape(&mut self, shape: u8) {
+        self.shape = shape;
     }
     fn stream(&mut self, src: Source, id: u64, v: Video) -> Live {
         assert_eq!(src, WINDOW);
@@ -198,8 +255,10 @@ impl Desktop for Mock {
         assert_eq!(src, WINDOW);
     }
     fn hit(&self, p: Point) -> bool {
-        self.visible
-            .is_some_and(|(r, s)| r.contains(p) && s != ViewState::Transit)
+        !self.covered
+            && self
+                .visible
+                .is_some_and(|(r, s)| r.contains(p) && s != ViewState::Transit)
     }
     fn show(&mut self, r: Rect, phase: ViewState, _: &str) {
         assert!(
@@ -787,4 +846,373 @@ fn a_trackpad_tap_shorter_than_a_poll_hits_the_remote_window_exactly_once() {
         p.back();
         assert_eq!(p.a.d.targets.len(), 2);
     }
+}
+
+#[test]
+fn fast_release_at_the_seam_is_one_drop_not_a_cancel() {
+    for mac in [false, true] {
+        for edge in Edge::ALL {
+            for delayed in [false, true] {
+                let mut p = Pair::new(mac, edge);
+                let start = p.at(330);
+                let rect = EDITOR.at(start.x - 225, start.y - 22);
+                p.a.d.foreground = Some(rect);
+                p.a.d.hardware = start;
+                p.a.d.motion = Some(Grab::new(rect, start));
+                p.a.d.buttons = 1;
+                p.a.step();
+                let end = p.at(0);
+                p.a.d.hardware = end;
+                p.a.d.buttons = 0;
+                if delayed {
+                    p.a.step();
+                    assert!(p.a.out.is_none() && p.a.seam_release.is_some());
+                }
+                p.a.d.move_window(end);
+                p.until(|p| {
+                    p.b.view.as_ref().is_some_and(|v| v.interactive())
+                        && p.a.d.moves.last().is_some_and(|m| m.1 == Placement::Park)
+                });
+                assert!(matches!(p.b.role,Role::Guest(g) if g.buttons==0 && g.injected==0));
+                assert!(p.b.hand.is_none() && p.a.seam_release.is_none());
+                assert_eq!(
+                    p.a.d
+                        .moves
+                        .iter()
+                        .filter(|m| m.1 == Placement::Park)
+                        .count(),
+                    1
+                );
+                assert!(p.a.d.targets.is_empty());
+                p.back();
+                assert!(p.b.view.as_ref().unwrap().interactive());
+            }
+        }
+    }
+}
+#[test]
+fn expired_or_reversed_seam_release_cannot_claim_a_later_window_move() {
+    for moved in [false, true] {
+        let mut p = Pair::new(false, Edge::Left);
+        let start = p.at(332);
+        let rect = EDITOR.at(start.x - 200, start.y - 18);
+        p.a.d.foreground = Some(rect);
+        p.a.d.hardware = start;
+        p.a.d.buttons = 1;
+        p.a.step();
+        let end = p.at(0);
+        p.a.d.hardware = end;
+        p.a.d.buttons = 0;
+        p.a.step();
+        assert!(p.a.seam_release.is_some());
+        if moved {
+            p.a.d.hardware = p.at(10);
+        } else {
+            p.a.seam_release = Some((end, Instant::now() - Duration::from_millis(95)));
+        }
+        p.a.step();
+        p.a.d.foreground = Some(rect.at(rect.x - 332, rect.y));
+        p.a.step();
+        assert!(p.a.seam_release.is_none() && p.a.out.is_none() && !p.a.d.captured);
+    }
+}
+#[test]
+fn origin_activation_pauses_keys_and_keeps_the_mouse_on_the_peer() {
+    let mut p = Pair::new(false, Edge::Left);
+    p.transfer();
+    let code = if crate::MAC { 56 } else { 0x2a };
+    p.a.event(event(false, native::PHYSICAL, code, 1, ZERO, ""));
+    p.a.event(event(false, native::PAUSE_KEYS, 0, 0, ZERO, ""));
+    p.a.event(event(false, native::PHYSICAL, code, 0, ZERO, ""));
+    p.until(|p| p.b.d.keyboard.len() == 2);
+    assert_eq!(
+        p.b.d.keyboard,
+        [Input::Physical(0x2a, true), Input::Physical(0x2a, false)]
+    );
+    let r = p.b.d.visible.unwrap().0;
+    p.steer(Point::new(r.x + 150, r.y + 160));
+    p.hold(true);
+    p.hold(false);
+    p.until(|p| p.a.d.targets.len() == 2);
+    assert!(p.a.d.captured && p.b.view.as_ref().unwrap().interactive());
+    p.a.event(event(false, native::BLUR, 0, 0, ZERO, ""));
+    p.settled();
+}
+
+fn display_for(p: &Pair) -> Rect {
+    let s = p.a.d.s;
+    let (w, h) = (2400, 1540);
+    match p.a.edge() {
+        Edge::Left => Rect::new(-w, 0, w, h),
+        Edge::Right => Rect::new(s.w, 0, w, h),
+        Edge::Top => Rect::new(0, -h, w, h),
+        Edge::Bottom => Rect::new(0, s.h, w, h),
+    }
+}
+fn point_at_original(p: &mut Pair) -> (Rect, Rect) {
+    p.transfer();
+    let slot = display_for(p);
+    let original = EDITOR.at(slot.x + 340, slot.y + 128);
+    let display = p.b.d.visible.unwrap().0;
+    p.a.d.foreground = Some(original);
+    p.a.slot = Some(slot);
+    p.steer(Point::new(
+        display.x + display.w / 2,
+        display.y + display.h / 2,
+    ));
+    (original, display)
+}
+#[test]
+fn physical_hardware_goes_to_the_original_without_duplicate_clicks() {
+    for mac in [false, true] {
+        for edge in Edge::ALL {
+            let mut p = Pair::new(mac, edge);
+            let (source, view) = point_at_original(&mut p);
+            p.until(|p| p.a.d.direct);
+            assert!(
+                p.a.d
+                    .hardware
+                    .distance(source.map(Point::new(source.x + 305, source.y + 180), source))
+                    <= 2
+            );
+            let pos = Point::new(source.x + 180, source.y + 100);
+            p.a.d.hardware = pos;
+            p.a.d.buttons = 1;
+            p.until(|p| p.b.d.hardware.distance(source.map(pos, view)) <= 1);
+            assert!(matches!(p.b.role,Role::Guest(g) if g.buttons==0));
+            p.a.d.buttons = 0;
+            p.a.step();
+            assert!(p.a.d.targets.is_empty());
+            assert!(p.b.d.actions.iter().all(|(_, _, e)| e.is_none()));
+            p.a.d.hardware = Point::new(source.x + 120, source.y + 16);
+            p.until(|p| !p.a.d.direct);
+            assert_eq!(p.a.d.resumed, 1);
+            p.back();
+            assert!(p.b.view.as_ref().unwrap().interactive());
+        }
+    }
+}
+#[test]
+fn obscuring_either_end_switches_out_of_direct_mode() {
+    for viewer in [true, false] {
+        let mut p = Pair::new(false, Edge::Left);
+        point_at_original(&mut p);
+        p.until(|p| p.a.d.direct);
+        if viewer {
+            p.b.d.covered = true;
+        } else {
+            p.a.d.covered = true;
+        }
+        p.until(|p| !p.a.d.direct);
+        assert_eq!(p.a.d.resumed, 1);
+        assert!(p.a.d.targets.is_empty());
+        assert!(p.a.d.captured);
+        p.back();
+    }
+}
+#[test]
+fn unplug_restores_real_window_and_cursor_before_releasing_display() {
+    for mac in [false, true] {
+        let mut p = Pair::new(mac, Edge::Right);
+        point_at_original(&mut p);
+        p.until(|p| p.a.d.direct);
+        p.a.d.attached = false;
+        p.a.checked = Instant::now() - Duration::from_secs(1);
+        assert!(!p.a.step());
+        assert!(!p.a.d.direct && !p.a.d.captured && p.a.d.slot_closed);
+        assert!(p.a.d.s.bounds().contains(p.a.d.hardware));
+        assert_eq!(p.a.d.moves.last().unwrap().1, Placement::Restore);
+        assert!(p.a.d.s.work.contains(p.a.d.foreground.unwrap().origin()));
+    }
+}
+#[test]
+fn a_local_click_on_the_extension_is_not_a_second_crossing() {
+    let mut p = Pair::new(false, Edge::Left);
+    let slot = display_for(&p);
+    p.a.slot = Some(slot);
+    p.a.d.hardware = Point::new(slot.x + 800, slot.y + 530);
+    p.a.d.borrowed = true;
+    for b in [0, 1, 1, 0] {
+        p.a.d.buttons = b;
+        p.a.step();
+        assert!(!p.a.d.captured && p.a.hand.is_none());
+    }
+    p.a.d.hardware = p.at(95);
+    p.a.d.borrowed = false;
+    p.a.step();
+    p.enter();
+    p.back();
+}
+#[test]
+fn virtual_display_crossings_preserve_overshoot_in_all_directions() {
+    for mac in [false, true] {
+        for e in Edge::ALL {
+            let mut p = Pair::new(mac, e);
+            let slot = display_for(&p);
+            p.a.slot = Some(slot);
+            let raw = e.at(p.a.d.s, 368, -95);
+            let depth = e.opposite().depth(slot.map(raw, p.b.d.s.bounds()), p.b.d.s);
+            let expected = e.project(e.at(p.a.d.s, 368, 0), p.a.d.s, p.b.d.s, depth);
+            p.a.d.hardware = raw;
+            p.until(|p| matches!(p.b.role, Role::Guest(_)));
+            assert_eq!(p.b.d.hardware, expected);
+            assert!(e.opposite().depth(expected, p.b.d.s) > 10);
+            p.back();
+        }
+    }
+}
+#[test]
+fn verified_native_move_can_start_on_first_edge_sample() {
+    let mut p = Pair::new(false, Edge::Left);
+    let at = p.at(0);
+    let initial = EDITOR.at(at.x - 120, at.y - 15);
+    p.a.d.foreground = Some(initial);
+    p.a.d.hardware = at;
+    p.a.d.buttons = 1;
+    p.a.d.native_move = true;
+    p.a.step();
+    assert!(p.a.d.captured);
+    p.until(|p| p.b.hand.is_some());
+    p.hold(false);
+    p.until(|p| p.b.view.as_ref().is_some_and(|v| v.interactive()));
+    p.back();
+}
+
+#[test]
+fn late_window_manager_move_during_handoff_retries_but_manual_recall_wins() {
+    let mut p = Pair::new(false, Edge::Left);
+    p.transfer();
+    let id = p.b.view.as_ref().unwrap().id;
+    let parked = p.a.d.foreground.unwrap();
+    p.a.d.foreground = Some(EDITOR.at(-60, 310));
+    p.until(|p| {
+        p.a.d
+            .moves
+            .iter()
+            .filter(|m| m.1 == Placement::Park)
+            .count()
+            == 2
+    });
+    assert_eq!(p.b.view.as_ref().unwrap().id, id);
+    assert!(p.b.view.as_ref().unwrap().interactive());
+    assert_eq!(p.a.d.foreground.unwrap(), parked);
+    thread::sleep(Duration::from_millis(170));
+    p.a.step();
+    let recalled = EDITOR.at(85, 162);
+    p.a.d.foreground = Some(recalled);
+    p.until(|p| p.a.out.is_none() && p.b.view.is_none());
+    assert_eq!(p.a.d.foreground, Some(recalled));
+    assert_eq!(
+        p.a.d
+            .moves
+            .iter()
+            .filter(|m| m.1 == Placement::Park)
+            .count(),
+        2
+    );
+}
+#[test]
+fn work_area_changes_do_not_end_a_transfer() {
+    let mut p = Pair::new(true, Edge::Right);
+    p.transfer();
+    p.a.d.s.work = p.a.d.s.bounds();
+    p.b.d.s.work.h -= 16;
+    p.a.checked = Instant::now() - Duration::from_secs(1);
+    p.b.checked = Instant::now() - Duration::from_secs(1);
+    p.until(|p| p.a.peer.unwrap().screen == p.b.d.s && p.b.peer.unwrap().screen == p.a.d.s);
+    assert!(p.a.out.is_some() && p.b.view.as_ref().unwrap().interactive());
+    assert!(!p.a.d.slot_closed && !p.b.d.slot_closed);
+    p.back();
+}
+#[test]
+fn another_mouse_can_take_over_an_active_original_without_echo() {
+    let mut p = Pair::new(false, Edge::Left);
+    let (_, view) = point_at_original(&mut p);
+    p.until(|p| p.a.d.direct);
+    let q = Point::new(view.x + 190, view.y + 120);
+    if let Role::Guest(g) = &mut p.b.role {
+        g.last_motion = Instant::now() - Duration::from_secs(1);
+    }
+    p.b.d.hardware = q;
+    p.settled();
+    assert!(!p.a.d.direct && p.a.out.is_some());
+    for b in [1, 0] {
+        p.b.event(event(true, native::BUTTON, 0, b, q, ""));
+    }
+    p.until(|p| p.a.d.targets.len() == 2);
+    assert_eq!(p.a.d.targets[0].2, Some(Input::Button(0, true)));
+    assert_eq!(p.a.d.targets[1].2, Some(Input::Button(0, false)));
+}
+
+#[test]
+fn only_the_current_window_can_choose_a_cursor_shape() {
+    let mut p = Pair::new(true, Edge::Right);
+    p.transfer();
+    let id = p.b.view.as_ref().unwrap().id;
+    let r = p.b.d.visible.unwrap().0;
+    p.b.event(event(
+        true,
+        native::MOVE,
+        0,
+        0,
+        Point::new(r.x + 123, r.y + 185),
+        "",
+    ));
+    p.until(|p| p.b.d.shape == 1);
+    p.b.receive(Msg::Shape(id + 2, 2));
+    p.b.receive(Msg::Shape(id, 31));
+    assert_eq!(p.b.d.shape, 1);
+    p.b.command(Command::Return);
+    assert_eq!(p.b.d.shape, 0);
+    p.b.receive(Msg::Shape(id, 2));
+    assert_eq!(p.b.d.shape, 0);
+}
+#[test]
+fn a_dpi_change_during_landing_does_not_shrink_the_original_on_recall() {
+    let mut p = Pair::new(false, Edge::Left);
+    p.transfer();
+    let parked = p.a.d.foreground.unwrap();
+    p.a.d.foreground = Some(Rect::new(parked.x, parked.y, 488, 288));
+    p.until(|p| p.b.view.as_ref().is_some_and(|v| v.original.w == 488));
+    p.b.command(Command::Return);
+    p.until(|p| p.a.out.is_none());
+    let actual = p.a.d.foreground.unwrap();
+    assert_eq!((actual.w, actual.h), (EDITOR.w, EDITOR.h));
+}
+#[test]
+fn same_side_layout_revision_and_access_recovery_complete_the_handshake() {
+    let mut p = Pair::new(true, Edge::Right);
+    p.a.command(Command::Layout(Layout {
+        mac: p.a.layout.mac,
+        revision: 108,
+    }));
+    p.until(|p| p.a.ready() && p.b.ready() && p.b.layout.revision == 108);
+    p.a.d.access = false;
+    p.a.checked = Instant::now() - Duration::from_secs(2);
+    p.until(|p| !p.a.ready() && !p.b.ready());
+    p.a.d.access = true;
+    p.a.checked = Instant::now() - Duration::from_secs(2);
+    p.until(|p| p.a.ready() && p.b.ready());
+    p.enter();
+    p.back();
+}
+#[test]
+fn an_unrealistic_viewport_cannot_reposition_the_physical_mouse() {
+    let mut p = Pair::new(false, Edge::Left);
+    p.transfer();
+    let id = p.b.view.as_ref().unwrap().id;
+    let Role::Drive(a) = p.a.role else { panic!() };
+    let area = display_for(&p);
+    p.a.slot = Some(area);
+    p.a.d.foreground = Some(EDITOR.at(area.x + 34, area.y + 10));
+    for invalid in [
+        Msg::Over(a.seq, Some((id, Rect::new(0, 0, 65535, 65535)))),
+        Msg::Over(a.seq, Some((id + 2, p.b.d.s.bounds()))),
+        Msg::Over(a.seq, Some((id, Rect::new(-800, -120, 1920, 1080)))),
+    ] {
+        assert!(p.a.receive(invalid));
+        assert!(matches!(p.a.role,Role::Drive(d) if d.hover.is_none()));
+    }
+    assert!(!p.a.d.direct);
+    p.back();
 }

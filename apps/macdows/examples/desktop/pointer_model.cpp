@@ -1,0 +1,139 @@
+// A deterministic Win32 model for the two native input paths.
+// All interactive APIs below are replaced before including production code.
+// No window is created and no input can be delivered to a real application.
+// cl /std:c++20 /EHsc /DNOMINMAX /DUNICODE /D_UNICODE pointer_model.cpp user32.lib
+#include <windows.h>
+#include <cassert>
+#include <algorithm>
+#include <cstdio>
+#include <vector>
+#include "../../src/native.h"
+namespace {
+constexpr MdSource fixture{10,101};
+constexpr MdRect desktop{-2560,0,2560,1440};
+constexpr RECT rectangle{-2050,200,-1050,1000};
+HWND fixtureRoot=(HWND)(uintptr_t)fixture.window;
+HWND other=(HWND)(uintptr_t)12;
+HWND front=fixtureRoot,top=fixtureRoot;
+bool desktopVisible=true,live=true,driving=false;
+RECT clip{-2560,0,2560,1440};
+int clicks=0,typed=0,post=0,fallbacks=0,pressed=0,penCount=0,seenUps=0;
+DWORD tick=100;
+POINT cursor{200,320};
+std::vector<INPUT> mouseEvents;
+std::vector<POINTER_TYPE_INFO> penEvents;
+HWND checked(MdSource src){return src.window==fixture.window && src.pid==fixture.pid ? fixtureRoot : nullptr;}
+RECT bounds(HWND){return rectangle;}
+int metric(int n){
+    switch(n){
+        case SM_XVIRTUALSCREEN:return -2560;
+        case SM_YVIRTUALSCREEN:return 0;
+        case SM_CXVIRTUALSCREEN:return 5120;
+        case SM_CYVIRTUALSCREEN:return 1440;
+        case SM_CXSCREEN:return 2560;
+        case SM_CYSCREEN:return 1440;
+    }
+    return 0;
+}
+UINT fakeBatch(UINT n,INPUT *events,int){
+    for(unsigned i=0;i<n;i++){
+        auto &event=events[i];
+        assert(event.type==INPUT_MOUSE);
+        mouseEvents.push_back(event);
+        auto &m=event.mi;
+        if(m.dwFlags&MOUSEEVENTF_MOVE){
+            assert(m.dwFlags&MOUSEEVENTF_ABSOLUTE);
+            assert(m.dwFlags&MOUSEEVENTF_VIRTUALDESK);
+            cursor={LONG(m.dx*5120/65536-2560),LONG(m.dy*1440/65536)};
+            assert(PtInRect(&rectangle,cursor));
+        }
+        if(m.dwFlags&(MOUSEEVENTF_LEFTDOWN|MOUSEEVENTF_RIGHTDOWN|MOUSEEVENTF_MIDDLEDOWN))clicks++;
+        if(m.dwFlags&(MOUSEEVENTF_LEFTUP|MOUSEEVENTF_RIGHTUP|MOUSEEVENTF_MIDDLEUP))seenUps++;
+    }
+    return n;
+}
+BOOL touch(HSYNTHETICPOINTERDEVICE,const POINTER_TYPE_INFO *items,UINT n){
+    assert(n==1&&items->type==PT_PEN);
+    assert(PtInRect(&rectangle,items->penInfo.pointerInfo.ptPixelLocation));
+    penEvents.push_back(*items);
+    return TRUE;
+}
+}
+int md_unlocked(){return desktopVisible;}
+namespace attached {bool secondary(HWND,HWND){return false;}}
+int md_pad_active(){return driving;}
+int md_windows_slot(MdRect *out){*out=desktop;return live;}
+int md_slot_active(MdRect){return live;}
+int md_buttons(){return pressed;}
+int md_target(MdSource,MdPoint,int,int,int,int,const char*){++fallbacks;return 1;}
+void md_keyboard(int,int,const char*){++typed;}
+#undef PostMessageW
+#define PostMessageW(...) (++post)
+#define GetSystemMetrics metric
+#define WindowFromPoint(...) top
+#define GetAncestor(window,...) (window)
+#define IsWindowVisible(...) TRUE
+#define IsIconic(...) FALSE
+#define IsWindowEnabled(...) TRUE
+#define GetForegroundWindow() front
+#define GetWindowThreadProcessId(...) (1u)
+#define GetGUIThreadInfo(n,gui) ((gui)->hwndFocus=front,TRUE)
+#define GetCursorPos(p) (*(p)=cursor,TRUE)
+#define GetClipCursor(p) (*(p)=clip,TRUE)
+#define SetCursorPos(x,y) (cursor=POINT{x,y},TRUE)
+#define GetTickCount64() (tick)
+#define SendInput fakeBatch
+#define CreateSyntheticPointerDevice(...) ((HSYNTHETICPOINTERDEVICE)(uintptr_t)(++penCount))
+#define DestroySyntheticPointerDevice(...) ((void)0)
+#define InjectSyntheticPointerInput touch
+#include "../../src/windows_pointer.hpp"
+
+int main(){
+    MdPoint location{120,150};
+    auto local=[&](int kind,int a,int b){return md_local_target(fixture,location,kind,a,b,0,"test");};
+    assert(local(MD_BUTTON,0,1)&&md_borrowing_pointer());
+    assert(cursor.x==-1930&&cursor.y==350);
+    location={420,460};
+    assert(local(MD_MOVE,0,0)&&cursor.x==-1630&&cursor.y==660);
+    assert(local(MD_BUTTON,0,0));
+    tick+=25;md_poll_pointer();
+    assert(!md_borrowing_pointer() && clicks==1 && seenUps==1 && cursor.x==200 && cursor.y==320);
+    assert(local(MD_SCROLL,120,-90));
+    assert(mouseEvents.back().mi.dwFlags&MOUSEEVENTF_HWHEEL);
+    assert(int(mouseEvents.back().mi.mouseData)==-90);
+    tick+=23;md_poll_pointer();
+    assert(local(MD_TEXT,0,0)&&typed==1);
+    front=other;assert(local(MD_TEXT,0,0)&&typed==1&&fallbacks==1);front=fixtureRoot;
+    top=other;assert(!local(MD_BUTTON,0,1));top=fixtureRoot;
+    desktopVisible=false;assert(!local(MD_BUTTON,0,1));desktopVisible=true;
+    pressed=1;assert(!local(MD_BUTTON,0,1));pressed=0;
+    clip.left=0;assert(!local(MD_BUTTON,0,1));clip.left=-2560;
+    location={-10,90};assert(!local(MD_BUTTON,1,1));location={680,350};
+    assert(clicks==1 && !md_borrowing_pointer());
+    assert(local(MD_BUTTON,1,1));
+    top=other;assert(!local(MD_MOVE,0,0));top=fixtureRoot;
+    assert(!md_borrowing_pointer()&&clicks==2&&seenUps==2&&post==1);
+    assert(local(MD_BUTTON,2,1));
+    extension::cancel();
+    assert(clicks==3&&seenUps==3&&!md_borrowing_pointer());
+    driving=true;
+    auto &pen=extension::pen;
+    for(int b:{0,1}){
+        assert(pen.route(fixture,fixtureRoot,{-1600,320},desktop,MD_BUTTON,b,1)==1);
+        assert(pen.route(fixture,fixtureRoot,{-1500,403},desktop,MD_MOVE,0,0)==1);
+        assert(pen.route(fixture,fixtureRoot,{-1460,483},desktop,MD_BUTTON,b,0)==1);
+        assert(penEvents.size()==4);
+        auto &first=penEvents.front().penInfo;
+        assert(first.pointerInfo.pointerFlags&POINTER_FLAG_DOWN);
+        assert((first.penFlags&PEN_FLAG_BARREL)==unsigned(b?PEN_FLAG_BARREL:0));
+        assert(penEvents[1].penInfo.pointerInfo.pointerFlags&POINTER_FLAG_UPDATE);
+        assert(penEvents[3].penInfo.pointerInfo.pointerFlags&POINTER_FLAG_UP);
+        penEvents.clear();
+    }
+    assert(pen.route(fixture,fixtureRoot,{-1710,435},desktop,MD_BUTTON,0,1)==1);
+    top=other;
+    assert(pen.route(fixture,fixtureRoot,{-1700,440},desktop,MD_MOVE,0,0)==0);
+    assert(penEvents.back().penInfo.pointerInfo.pointerFlags&POINTER_FLAG_CANCELED);
+    assert(cursor.x==200&&cursor.y==320);
+    printf("virtual mouse, wheel, text, pen, held-button cleanup, occlusion and rejected targets passed\n");
+}

@@ -1,6 +1,6 @@
 //! The only boundary that deals in native window identifiers. No HWND, PID,
 //! CGWindowID or arbitrary native event number is accepted from the network.
-use macdows_core::{Point, Rect, Screen};
+use macdows_core::{Edge, Point, Rect, Screen};
 use std::{
     collections::VecDeque,
     ffi::{CStr, CString, c_char, c_void},
@@ -36,6 +36,7 @@ pub const ACTIVATE: i32 = 10;
 pub const ZOOM: i32 = 11;
 pub const MINIMIZED: i32 = 12;
 pub const PHYSICAL: i32 = 13;
+pub const PAUSE_KEYS: i32 = 14;
 
 #[repr(i32)]
 #[derive(PartialEq, Debug, Clone, Copy)]
@@ -77,6 +78,25 @@ unsafe extern "C" {
         held: i32,
         text: *const c_char,
     ) -> i32;
+    fn md_arrange(edge: i32, width: i32, height: i32, out: *mut Rect) -> i32;
+    fn md_slot_active(expected: Rect) -> i32;
+    fn md_borrowing_pointer() -> i32;
+    fn md_return_cursor(point: Point);
+    fn md_close_slot();
+    fn md_over_source(src: Source, p: Point) -> i32;
+    fn md_direct_begin(src: Source, p: Point) -> i32;
+    fn md_direct_end() -> i32;
+    fn md_shape(s: Source, p: Point) -> i32;
+    fn md_view_shape(value: i32);
+    fn md_local_target(
+        src: Source,
+        p: Point,
+        kind: i32,
+        a: i32,
+        b: i32,
+        held: i32,
+        text: *const c_char,
+    ) -> i32;
     fn md_camera(src: Source) -> *mut c_void;
     fn md_next_frame(cam: *mut c_void, out: *mut Pixels) -> i32;
     fn md_close_camera(cam: *mut c_void);
@@ -96,6 +116,45 @@ unsafe extern "C" {
 }
 pub fn screen() -> Screen {
     unsafe { md_display() }
+}
+pub fn over_source(src: Source, p: Point) -> bool {
+    unsafe { md_over_source(src, p) != 0 }
+}
+pub fn direct_begin(src: Source, p: Point) -> bool {
+    unsafe { md_direct_begin(src, p) != 0 }
+}
+pub fn direct_end() -> bool {
+    unsafe { md_direct_end() != 0 }
+}
+pub fn shape(s: Source, p: Point) -> u8 {
+    unsafe { md_shape(s, p).clamp(0, 3) as u8 }
+}
+pub fn view_shape(value: u8) {
+    unsafe { md_view_shape(value.min(3).into()) }
+}
+pub fn arrange(edge: Edge, here: Screen, peer: Screen) -> Option<Rect> {
+    let side = match edge {
+        Edge::Left => 0,
+        Edge::Right => 1,
+        Edge::Top => 2,
+        Edge::Bottom => 3,
+    };
+    let convert = |n: i32| ((n * here.scale + peer.scale / 2) / peer.scale).clamp(480, 4096);
+    let mut out = Rect::default();
+    let ok = unsafe { md_arrange(side, convert(peer.w), convert(peer.h), &mut out) };
+    (ok == 1 && edge.adjacent(here, out)).then_some(out)
+}
+pub fn active(expected: Rect) -> bool {
+    unsafe { md_slot_active(expected) != 0 }
+}
+pub fn borrowed() -> bool {
+    unsafe { md_borrowing_pointer() != 0 }
+}
+pub fn return_cursor(p: Point) {
+    unsafe { md_return_cursor(p) }
+}
+pub fn close_slot() {
+    unsafe { md_close_slot() }
 }
 pub fn pointer() -> Point {
     unsafe { md_pointer() }
@@ -165,6 +224,12 @@ impl Source {
             return false;
         };
         unsafe { md_target(self, p, kind, a, b, held.into(), t.as_ptr()) != 0 }
+    }
+    pub fn local_target(self, p: Point, kind: i32, a: i32, b: i32, held: u8, text: &str) -> bool {
+        let Ok(t) = CString::new(text) else {
+            return false;
+        };
+        unsafe { md_local_target(self, p, kind, a, b, held.into(), t.as_ptr()) != 0 }
     }
 }
 pub struct Camera(*mut c_void);

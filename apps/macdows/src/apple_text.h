@@ -12,6 +12,7 @@ static NSString *plainText(id string){
     return [string isKindOfClass:NSAttributedString.class]?[string string]:string;
 }
 @implementation MDTextSurface
+- (BOOL)acceptsFirstMouse:(NSEvent *)event{return YES;}
 - (BOOL)acceptsFirstResponder{return YES;}
 - (instancetype)initWithFrame:(NSRect)r{
     if((self=[super initWithFrame:r])){

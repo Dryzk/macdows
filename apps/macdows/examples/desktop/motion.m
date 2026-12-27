@@ -16,6 +16,11 @@ static CGError mdAssociate(boolean_t v){if(v)associated++;return kCGErrorSuccess
 #import "../../src/apple_surface.m"
 void md_emit(int target,int kind,int a,int b,int c,int d,const char *utf8){}
 void md_place_cursor(MdPoint p){}
+void md_check_pointer(void){}
+int md_over_source(MdSource s,MdPoint p){return 0;}
+int md_unlocked(void){return 1;}
+int md_buttons(void){return 0;}
+void md_return_cursor(MdPoint p){}
 @interface PadTest : MDControl
 @end
 @implementation PadTest
@@ -45,6 +50,21 @@ int main(){
     }
     printf("Foreground 512 reports -> %d samples, total=(%d,%d), warps=%d\n",emitted,sum.x,sum.y,warps);
     if(sum.x!=128||sum.y!=352||warps!=0||emitted!=512)return 2;
+    atomic_store(&relative,false);atomic_store(&usingMotionTap,true);
+    sum=(MdPoint){0};emitted=0;
+    CGEventRef event=CGEventCreateMouseEvent(NULL,kCGEventMouseMoved,lastPos,kCGMouseButtonLeft);
+    for(int i=0;i<512;i++){
+        CGEventSetIntegerValueField(event,kCGMouseEventDeltaX,2);
+        CGEventSetIntegerValueField(event,kCGMouseEventDeltaY,i<256?4:-3);
+        if(moveCursor(NULL,i%2?kCGEventMouseMoved:kCGEventLeftMouseDragged,event,NULL))return 6;
+        MdPoint d=md_delta();sum.x+=d.x;sum.y+=d.y;emitted+=(d.x||d.y);
+    }
+    printf("Background motion 512 reports -> %d samples, total=(%d,%d), warps=%d\n",emitted,sum.x,sum.y,warps);
+    if(sum.x!=1024||sum.y!=256||warps!=0||emitted!=512)return 7;
+    if(moveCursor(NULL,kCGEventKeyDown,event,NULL)!=event)return 8;
+    atomic_store(&usingMotionTap,false);
+    if(moveCursor(NULL,kCGEventMouseMoved,event,NULL)!=event)return 9;
+    CFRelease(event);
     atomic_store(&relative,false);atomic_store(&anchorX,640);atomic_store(&anchorY,800);
     lastPos=CGPointMake(640,800);sum=(MdPoint){0};emitted=0;
     for(int i=0;i<512;i++){

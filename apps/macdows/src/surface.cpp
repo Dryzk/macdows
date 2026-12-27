@@ -66,15 +66,30 @@ struct State{
     int phase=MD_TRANSIT;
     POINT anchor{};
     bool active=false,focused=false,closing=false,clipped=false;
-    bool requested=false;
+    bool requested=false,direct=false;
+    MdSource source{};
+    ULONGLONG started{},interacted{},lost{};
     bool composing=false;
     POINT insertion{32,44};
     RECT limit{};
     int held=0;
+    int shape=MD_ARROW;
     wchar_t high=0;
     Renderer renderer;
 };
 thread_local State st;
+bool original(HWND h){
+    if(!h || !st.source.window || !st.source.pid)return false;
+    HWND expected=(HWND)(uintptr_t)st.source.window;
+    DWORD pid=0;
+    return GetWindowThreadProcessId(expected,&pid) && pid==st.source.pid &&
+        (GetAncestor(h,GA_ROOT)==expected || GetAncestor(h,GA_ROOTOWNER)==expected);
+}
+void releaseClip(){
+    RECT active{};
+    if(st.clipped && GetClipCursor(&active) && EqualRect(&active,&st.limit))ClipCursor(nullptr);
+    st.clipped=false;
+}
 std::wstring utf16(const char *s){
     if(!s||!*s)return L"Macdows";
     int n=MultiByteToWideChar(CP_UTF8,0,s,-1,nullptr,0);
@@ -170,6 +185,9 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         HCURSOR shape=LoadCursorW(nullptr,IDC_ARROW);
         if(pad && st.active)shape=nullptr;
         else if(!pad){
+            if(st.shape==MD_IBEAM)shape=LoadCursorW(nullptr,IDC_IBEAM);
+            if(st.shape==MD_HAND)shape=LoadCursorW(nullptr,IDC_HAND);
+            if(st.shape==MD_CROSS)shape=LoadCursorW(nullptr,IDC_CROSS);
             POINT p{};GetCursorPos(&p);ScreenToClient(hwnd,&p);
             RECT rc{};GetClientRect(hwnd,&rc);
             if(p.x>=rc.right-9&&p.y>=rc.bottom-9)shape=LoadCursorW(nullptr,IDC_SIZENWSE);
@@ -186,14 +204,20 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         if(!pad && st.phase!=MD_TRANSIT)md_emit(MD_VIEW,MD_ACTIVATE,0,0,0,0,nullptr);
     }
     if(msg==WM_KILLFOCUS && !st.closing){
-        if(pad && st.clipped){ClipCursor(nullptr);st.clipped=false;}
         st.high=0;st.composing=false;
-        if(!pad||st.focused)md_emit(target,MD_BLUR,0,0,0,0,nullptr);
+        if(!pad)md_emit(target,MD_BLUR,0,0,0,0,nullptr);
+        else if(st.active && st.focused){
+            releaseClip();
+            st.focused=false;
+            st.lost=GetTickCount64();
+            md_emit(MD_PAD,MD_PAUSE_KEYS,0,0,0,0,nullptr);
+        }
     }
     if((pad&&!st.active)||(!pad&&st.phase==MD_TRANSIT))return DefWindowProcW(hwnd,msg,w,l);
+    if(pad && st.direct && msg>=WM_MOUSEFIRST && msg<=WM_MOUSELAST)return 0;
     if(pad && !st.focused){
         if(msg==WM_MOUSEACTIVATE)return MA_ACTIVATE;
-        if(msg==WM_MOUSEMOVE && !st.requested){
+        if(msg==WM_MOUSEMOVE && !st.requested && !st.lost){
             st.requested=true;
             SetForegroundWindow(hwnd);
         }
@@ -278,11 +302,44 @@ void md_init(){
     makeWindows();
 }
 void md_poll(){
+    md_poll_pointer();
     MSG m{};
     for(int n=0;n<400 && PeekMessageW(&m,nullptr,0,0,PM_REMOVE);n++){
         if(m.hwnd!=st.pad)TranslateMessage(&m);
         DispatchMessageW(&m);
     }
+}
+void md_interacting(MdSource s){
+    st.source=s;
+    st.interacted=s.window?GetTickCount64():0;
+}
+int md_pad_active(){return st.active;}
+int md_direct_begin(MdSource src,MdPoint at){
+    if(!st.active||st.direct||md_buttons()||!md_unlocked()||!md_over_source(src,at))return 0;
+    releaseClip();
+    if(!SetCursorPos(at.x,at.y))return 0;
+    st.direct=true;md_interacting(src);
+    POINT p{};
+    if(!GetCursorPos(&p)||abs(p.x-at.x)>2||abs(p.y-at.y)>2||!md_over_source(src,at)){
+        st.direct=false;SetCursorPos(st.anchor.x,st.anchor.y);return 0;
+    }
+    // Leave focus alone until the user actually clicks the application.
+    return 1;
+}
+int md_direct_end(){
+    if(!st.active)return 0;
+    if(!st.direct)return 1;
+    st.direct=false;st.requested=false;st.lost=0;st.started=GetTickCount64();
+    if(!md_unlocked()||!SetCursorPos(st.anchor.x,st.anchor.y))return 0;
+    auto foreground=GetForegroundWindow();
+    if(original(foreground)||foreground==st.pad||!foreground){
+        SetForegroundWindow(st.pad);
+        if(GetForegroundWindow()==st.pad)SetFocus(st.pad);
+    }
+    st.focused=GetForegroundWindow()==st.pad;
+    SetCursor(nullptr);
+    InvalidateRect(st.pad,nullptr,FALSE);
+    return 1;
 }
 int md_start_pad(){
     if(!st.pad||st.active)return 0;
@@ -291,7 +348,8 @@ int md_start_pad(){
     int w=238*s.scale/1000,h=54*s.scale/1000;
     int x=s.work.x+(s.work.w-w)/2,y=s.work.y+s.work.h-h-18;
     st.prev=GetForegroundWindow();st.focused=false;st.requested=false;
-    st.active=true;
+    st.started=GetTickCount64();st.interacted=st.lost=0;st.source={};
+    st.active=true;st.direct=false;
     st.anchor={x+w/2,y+h/2};
     st.limit={x+2,y+2,x+w-2,y+h-2};
     if(!SetWindowPos(st.pad,HWND_TOPMOST,x,y,w,h,SWP_NOACTIVATE|SWP_SHOWWINDOW)
@@ -308,23 +366,35 @@ void md_stop_pad(MdPoint p){
     if(!st.active)return;
     st.closing=true;
     const bool wasActive=GetForegroundWindow()==st.pad;
-    st.active=false;
-    if(st.clipped)ClipCursor(nullptr);
-    st.clipped=false;
+    st.active=false;st.direct=false;
+    releaseClip();
+    st.lost=st.interacted=0;st.source={};
     SetCursor(LoadCursorW(nullptr,IDC_ARROW));
     ShowWindow(st.pad,SW_HIDE);
     if(wasActive && st.prev && IsWindowVisible(st.prev) && !IsIconic(st.prev)){
         RECT r{}; GetWindowRect(st.prev,&r);
-        if(MonitorFromRect(&r,MONITOR_DEFAULTTONULL))SetForegroundWindow(st.prev);
+        auto main=md_display();
+        RECT primary{0,0,main.w,main.h},overlap{};
+        if(IntersectRect(&overlap,&r,&primary))SetForegroundWindow(st.prev);
     }
     md_place_cursor(p);st.closing=false;
 }
 MdPoint md_delta(){
     if(!st.active)return {};
+    if(st.direct){
+        HWND h=GetForegroundWindow();
+        if(GetAsyncKeyState(VK_ESCAPE)<0)md_emit(MD_PAD,MD_DISMISS,0,0,0,0,nullptr);
+        else if(h && h!=st.pad && !original(h) && h!=st.prev)
+            md_emit(MD_PAD,MD_BLUR,0,0,0,0,nullptr);
+        return {};
+    }
     // Foreground activation may finish asynchronously. Never confuse a
     // pending request with a real focus loss. The mouse can always return
     // even if activation is deferred until the first natural click.
-    if(GetForegroundWindow()==st.pad){
+    auto foreground=GetForegroundWindow();
+    auto now=GetTickCount64();
+    if(foreground==st.pad){
+        st.lost=0;
         if(!st.focused){
             st.focused=true;SetFocus(st.pad);
             InvalidateRect(st.pad,nullptr,FALSE);
@@ -334,14 +404,43 @@ MdPoint md_delta(){
     if(GetAsyncKeyState(VK_ESCAPE)<0){
         md_emit(MD_PAD,MD_DISMISS,0,0,0,0,nullptr);return {};
     }
-    if(st.focused && GetForegroundWindow()!=st.pad){
-        md_emit(MD_PAD,MD_BLUR,0,0,0,0,nullptr);return {};
+    if(foreground!=st.pad && (st.focused || st.lost)){
+        if(st.focused){
+            st.focused=false;st.lost=now;releaseClip();
+            md_emit(MD_PAD,MD_PAUSE_KEYS,0,0,0,0,nullptr);
+        }
+        // A click on the actual transferred window can transiently move
+        // foreground ownership. This isn't a keyboard shortcut or a local
+        // takeover. A switch to any unrelated app still ends the handoff.
+        bool self=original(foreground) && st.interacted && st.lost<=st.interacted+850;
+        bool starting=foreground==st.prev && now-st.started<180;
+        if(self || starting) {
+            if(now-st.lost>=30 && !st.requested){
+                st.requested=true;
+                SetForegroundWindow(st.pad);
+            }
+        }else if(foreground || now-st.lost>90) {
+            md_emit(MD_PAD,MD_BLUR,0,0,0,0,nullptr);return {};
+        }
+    }else if(st.focused){
+        st.requested=false;
     }
     POINT p{};
     if(!GetCursorPos(&p)){
         md_emit(MD_PAD,MD_WATCHDOG,0,0,0,0,nullptr);return {};
     }
     int dx=p.x-st.anchor.x,dy=p.y-st.anchor.y;
+    bool snapped=p.x==st.limit.left||p.x==st.limit.right-1||p.y==st.limit.top||p.y==st.limit.bottom-1;
+    if(now-st.started<65 && snapped && (abs(dx)>94||abs(dy)>22)){
+        if(!SetCursorPos(st.anchor.x,st.anchor.y))md_emit(MD_PAD,MD_WATCHDOG,0,0,0,0,nullptr);
+        return {};
+    }
+    // Snap may restore the pre-drag pointer after WM_CANCELMODE. Never
+    // interpret a warp across a whole screen as an immediate reversal.
+    if(now-st.started<150 && !PtInRect(&st.limit,p) && (abs(dx)>300||abs(dy)>160)){
+        if(!SetCursorPos(st.anchor.x,st.anchor.y))md_emit(MD_PAD,MD_WATCHDOG,0,0,0,0,nullptr);
+        return {};
+    }
     if((dx||dy)&&!SetCursorPos(st.anchor.x,st.anchor.y))md_emit(MD_PAD,MD_WATCHDOG,0,0,0,0,nullptr);
     return {dx,dy};
 }
@@ -367,6 +466,12 @@ void md_view_pixels(const uint8_t *pixels,int width,int height){
 }
 int md_view_at(MdPoint p){
     return st.view && st.phase!=MD_TRANSIT && WindowFromPoint(POINT{p.x,p.y})==st.view;
+}
+void md_view_shape(int shape){
+    st.shape=shape;
+    POINT p{};
+    if(st.view&&st.phase==MD_WINDOW&&GetCursorPos(&p)&&WindowFromPoint(p)==st.view)
+        SendMessageW(st.view,WM_SETCURSOR,(WPARAM)st.view,MAKELPARAM(HTCLIENT,WM_MOUSEMOVE));
 }
 void md_view_hide(){
     if(st.view){

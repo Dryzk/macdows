@@ -12,6 +12,7 @@
 #include <memory>
 #include <vector>
 #include <algorithm>
+#include "windows_owned.hpp"
 
 namespace {
 using namespace winrt;
@@ -20,6 +21,31 @@ using namespace winrt::Windows::Graphics::Capture;
 using namespace winrt::Windows::Graphics::DirectX;
 using namespace winrt::Windows::Graphics::DirectX::Direct3D11;
 constexpr auto format=DirectXPixelFormat::B8G8R8A8UIntNormalized;
+// WGC can composite menus clipped to the selected window starting with
+// Windows 11 24H2. Never expand the capture to the entire display. Inspect
+// only covering popup ownership; no text or pixels are read from siblings.
+bool ownedPopup(HWND root){
+    RECT frame{};
+    if(!GetWindowRect(root,&frame))return false;
+    bool found=false;
+    HWND prior=GetWindow(root,GW_HWNDPREV);
+    for(int n=0;prior&&n<256;n++,prior=GetWindow(prior,GW_HWNDPREV)){
+        if(!IsWindowVisible(prior)||IsIconic(prior))continue;
+        RECT r{},overlap{};
+        if(!GetWindowRect(prior,&r)||!IntersectRect(&overlap,&r,&frame))continue;
+        DWORD cloaked{};
+        if(SUCCEEDED(DwmGetWindowAttribute(prior,DWMWA_CLOAKED,&cloaked,sizeof(cloaked)))&&cloaked)continue;
+        if(!attached::secondary(root,prior))return false;
+        found=true;
+    }
+    return found&&!prior;
+}
+template<class T> bool configureSecondary(T const &s,bool enable){
+    if constexpr(requires{ s.IncludeSecondaryWindows(enable); }){
+        try{s.IncludeSecondaryWindows(enable);return true;}catch(...){}
+    }
+    return false;
+}
 struct Camera {
     HWND window{};
     MdSource owner{};
@@ -28,7 +54,9 @@ struct Camera {
     void *pixels{};
     int dibw{},dibh{};
     ULONGLONG last{};
-    bool gpu=false,preview=false,attempted=false;
+    bool gpu=false,preview=false,attempted=false,delivered=false;
+    bool secondary=false,unsupported=false;
+    ULONGLONG checkedPopup=0;
     com_ptr<ID3D11Device> device;
     com_ptr<ID3D11DeviceContext> ctx;
     com_ptr<ID3D11Texture2D> staging;
@@ -111,11 +139,30 @@ struct Camera {
         }
         if(gpu){
             try{
-                if(next(out)==1){last=GetTickCount64();return 1;}
+                const bool parked=md_display_source(owner)!=0;
+                ULONGLONG check=GetTickCount64();
+                if(!unsupported&&((parked && check-checkedPopup>=55)||secondary)){
+                    checkedPopup=check;
+                    bool needed=parked&&ownedPopup(window);
+                    if(secondary!=needed){
+                        if(!configureSecondary(session,needed)){
+                            if(secondary)return -1;
+                            unsupported=true;
+                        }else{
+                            secondary=needed;
+                            // Discard frames queued with the previous scope.
+                            for(int n=0;n<2;n++){auto oldFrame=pool.TryGetNextFrame();if(!oldFrame)break;oldFrame.Close();}
+                        }
+                    }
+                }
+                if(next(out)==1){last=GetTickCount64();delivered=true;return 1;}
             }catch(...){gpu=false;}
         }
         auto now=GetTickCount64();
-        if(!gpu||now-last>=(gone?16u:110u)){
+        // A stationary window can legitimately produce no new GPU frames.
+        // Replacing its last good frame with PrintWindow every 110 ms
+        // makes modern GPU-backed apps go blank or blink while idle.
+        if(!gpu||((!delivered||gone)&&now-last>=(gone?16u:110u))){
             last=now;return paint(out);
         }
         return 0;

@@ -43,6 +43,10 @@ int md_buttons(void){
 void md_place_cursor(MdPoint p){
     CGWarpMouseCursorPosition(CGPointMake(p.x,p.y));
 }
+void md_return_cursor(MdPoint p){
+    md_place_cursor(p);
+    CGAssociateMouseAndMouseCursorPosition(true);
+}
 typedef struct {CFAbsoluteTime stamp;MdPoint at;int button;int clicks;MdPoint prev;} Click;
 static _Thread_local Click desktop,replica;
 // WindowServer performs this conversion for real mouse events. A PID-directed
@@ -143,7 +147,9 @@ static void forgetTracked(MdSource s){
         replica=(Click){0};
     }
 }
+static void endContact(void);
 void md_forget(MdSource s){
+    endContact();
     forgetTracked(s);
     md_remove_auxiliary();
 }
@@ -316,6 +322,28 @@ static AXUIElementRef controlAt(MdSource s,CGPoint p){
     }
     return control;
 }
+int md_shape(MdSource s,MdPoint at){
+    @autoreleasepool{
+        NSDictionary *w=info(s);
+        MdRect r=windowRect(w);
+        if(!w||at.x<0||at.y<0||at.x>=r.w||at.y>=r.h)return MD_ARROW;
+        MdPoint p={r.x+at.x,r.y+at.y};
+        if(!md_on_auxiliary(p))return MD_ARROW;
+        AXUIElementRef el=controlAt(s,CGPointMake(p.x,p.y));
+        if(!el)return MD_ARROW;
+        CFTypeRef role=NULL;
+        AXUIElementCopyAttributeValue(el,kAXRoleAttribute,&role);
+        int kind=MD_ARROW;
+        if(role){
+            if(CFEqual(role,kAXTextFieldRole)||CFEqual(role,kAXTextAreaRole)||
+               CFEqual(role,kAXComboBoxRole))kind=MD_IBEAM;
+            else if(CFEqual(role,CFSTR("AXLink")))kind=MD_HAND;
+            CFRelease(role);
+        }
+        CFRelease(el);
+        return kind;
+    }
+}
 // Bring this window to the top of its own app, including on the temporary
 // display. Do not redirect text to whichever other window happens to be key.
 static BOOL focusSource(MdSource s){
@@ -360,8 +388,165 @@ static BOOL invokeReady(AXUIElementRef control){
     BOOL found=CFArrayContainsValue(actions,CFRangeMake(0,CFArrayGetCount(actions)),kAXPressAction);
     CFRelease(actions);return found;
 }
+
+// Keep foreground activation separate from hover. A background NSWindow
+// may have its own "focused" AX control while its process is still inactive.
+// In that state editors have no insertion cursor and many custom views drop
+// clicks, even when the window number and local coordinates are correct.
+static BOOL frontSource(MdSource s){
+    if(!findWindow(s))return NO;
+    focusSource(s);
+    AXUIElementRef app=AXUIElementCreateApplication(s.pid);
+    AXUIElementSetMessagingTimeout(app,.05f);
+    CFTypeRef front=NULL;
+    AXUIElementCopyAttributeValue(app,kAXFrontmostAttribute,&front);
+    BOOL active=front && CFEqual(front,kCFBooleanTrue);
+    if(front)CFRelease(front);
+    if(!active){
+        md_expect_source(s.pid);
+        AXUIElementSetAttributeValue(app,kAXFrontmostAttribute,kCFBooleanTrue);
+        AXUIElementRef w=findWindow(s);
+        if(w)AXUIElementPerformAction(w,kAXRaiseAction);
+    }
+    CFRelease(app);
+    return hasFocus(s);
+}
+typedef struct {
+    MdSource source;
+    MdPoint home,at;
+    int buttons;
+    CFAbsoluteTime restoreAt;
+} MDContact;
+static _Thread_local MDContact contact;
+static _Thread_local Click auxiliaryClicks;
+static _Thread_local unsigned actualDowns;
+unsigned md_click_count(void){return actualDowns;}
+extern int md_cursor_returning(void);
+int md_borrowing_pointer(void){return contact.source.pid!=0||md_cursor_returning();}
+static BOOL matchContact(MdSource s){
+    return contact.source.pid==s.pid && contact.source.window==s.window && s.pid && s.window;
+}
+static BOOL topOnAuxiliary(MdSource s,MdPoint p){
+    if(!md_on_auxiliary(p))return NO;
+    NSArray *list=CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
+    for(NSDictionary *w in list){
+        if([w[(id)kCGWindowAlpha] doubleValue]<.01)continue;
+        MdRect r=windowRect(w);
+        if(p.x<r.x||p.y<r.y||p.x>=r.x+r.w||p.y>=r.y+r.h)continue;
+        return [w[(id)kCGWindowNumber] unsignedIntValue]==s.window &&
+               [w[(id)kCGWindowOwnerPID] unsignedIntValue]==s.pid &&
+               [w[(id)kCGWindowLayer] intValue]==0;
+    }
+    return NO;
+}
+int md_over_source(MdSource s,MdPoint p){
+    @autoreleasepool{return topOnAuxiliary(s,p);}
+}
+static void putBackPointer(void){
+    if(contact.source.pid && md_on_auxiliary(md_pointer()) &&
+       CGRectContainsPoint(CGDisplayBounds(CGMainDisplayID()),CGPointMake(contact.home.x,contact.home.y))){
+        md_place_cursor(contact.home);
+        CGAssociateMouseAndMouseCursorPosition(true);
+    }
+    contact=(MDContact){0};
+}
+void md_check_pointer(void){
+    if(!contact.source.pid)return;
+    if(!contact.buttons&&CFAbsoluteTimeGetCurrent()>=contact.restoreAt)putBackPointer();
+}
+static void endContact(void){
+    if(!contact.source.pid)return;
+    for(int i=0;i<3;i++){
+        if(!(contact.buttons&(1<<i)))continue;
+        // Release only a button this session actually put down. Never start
+        // a new click on a replacement window during cleanup.
+        MdPoint last=contact.at;
+        CGEventRef up=mouseEvent(last,MD_BUTTON,i,0,0,&auxiliaryClicks);
+        if(up){
+            CGEventSetFlags(up,0);
+            if(md_unlocked() && topOnAuxiliary(contact.source,last)){
+                CGEventPost(kCGHIDEventTap,up);
+            }else{
+                NSDictionary *w=info(contact.source);
+                MdRect r=windowRect(w);
+                if(w && bindWindow(up,contact.source,r,(MdPoint){last.x-r.x,last.y-r.y}))
+                    CGEventPostToPid(contact.source.pid,up);
+            }
+            CFRelease(up);
+        }
+    }
+    putBackPointer();
+    auxiliaryClicks=(Click){0};
+}
+// A physical desktop event is only possible on the auxiliary surface we
+// own, and never while our own keyboard/mouse is driving the peer. Use the
+// normal window-addressed path for hover and whenever a precondition fails.
+static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,BOOL begin){
+    if(kind!=MD_BUTTON&&kind!=MD_MOVE&&kind!=MD_SCROLL)return -1;
+    BOOL ongoing=matchContact(s)&&contact.buttons;
+    if(!ongoing&&(!begin||kind==MD_MOVE||(kind==MD_BUTTON&&!b)))return -1;
+    if(kind==MD_BUTTON&&(a<0||a>2))return 0;
+    if(!ongoing&&(md_buttons()!=0||!md_unlocked()||!AXIsProcessTrusted()))return -1;
+    if(ongoing && (!md_unlocked()||!AXIsProcessTrusted())){endContact();return 0;}
+    NSDictionary *w=info(s);
+    MdRect r=windowRect(w);
+    MdPoint p={r.x+pos.x,r.y+pos.y};
+    if(!w||pos.x<0||pos.x>=r.w||pos.y<0||pos.y>=r.h||!topOnAuxiliary(s,p)){
+        if(ongoing){endContact();return 0;}
+        return -1;
+    }
+    if(!ongoing&&kind==MD_BUTTON){
+        frontSource(s);
+        if(!topOnAuxiliary(s,p))return -1;
+    }
+    if(!ongoing){
+        MdPoint here=md_pointer();
+        if(!matchContact(s)||!md_on_auxiliary(here)){
+            if(!CGRectContainsPoint(CGDisplayBounds(CGMainDisplayID()),CGPointMake(here.x,here.y)))return -1;
+            contact=(MDContact){s,here,p,0,0};
+        }
+    }
+    CGEventRef event=mouseEvent(p,kind,a,b,held,&auxiliaryClicks);
+    if(!event){endContact();return 0;}
+    CGEventSetFlags(event,0);
+    if(kind==MD_BUTTON&&b){
+        CGEventSetDoubleValueField(event,kCGMouseEventPressure,1.);
+        CGEventSetIntegerValueField(event,kCGMouseEventDeltaX,0);
+        CGEventSetIntegerValueField(event,kCGMouseEventDeltaY,0);
+    }
+    // Some third-party frameworks query the actual cursor when dispatching
+    // a press. A one-time move puts it on the correct virtual surface.
+    if(!ongoing){
+        md_place_cursor(p);
+        MdPoint cursor=md_pointer();
+        if(abs(cursor.x-p.x)>2||abs(cursor.y-p.y)>2||!topOnAuxiliary(s,cursor)){
+            CFRelease(event);putBackPointer();return -1;
+        }
+    }
+    CGEventPost(kCGHIDEventTap,event);
+    CFRelease(event);
+    contact.at=p;
+    if(kind==MD_BUTTON){
+        if(b){contact.buttons|=1<<a;actualDowns++;}
+        else contact.buttons&=~(1<<a);
+    }
+    contact.restoreAt=CFAbsoluteTimeGetCurrent()+.018;
+    return 1;
+}
+int md_local_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *utf8){
+    @autoreleasepool{
+        int handled=auxiliaryEvent(s,pos,kind,a,b,held,YES);
+        if(handled>=0)return handled;
+        return md_target(s,pos,kind,a,b,held,utf8);
+    }
+}
 int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *utf8){
     @autoreleasepool{
+        if(matchContact(s)&&contact.buttons){
+            int handled=auxiliaryEvent(s,pos,kind,a,b,held,NO);
+            if(handled>=0)return handled;
+        }
         NSDictionary *w=info(s);
         if(!w||!AXIsProcessTrusted())return 0;
         if(kind==MD_KEY || kind==MD_TEXT){
@@ -373,7 +558,7 @@ int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *u
         if(pos.x<0||pos.x>=r.w||pos.y<0||pos.y>=r.h)return 0;
         CGPoint p=CGPointMake(r.x+pos.x,r.y+pos.y);
         if(kind==MD_BUTTON && b){
-            focusSource(s);
+            frontSource(s);
             AXUIElementRef control=controlAt(s,p);
             if(control){
                 if(textElement(control))AXUIElementSetAttributeValue(control,kAXFocusedAttribute,kCFBooleanTrue);

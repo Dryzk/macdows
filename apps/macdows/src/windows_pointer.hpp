@@ -1,0 +1,204 @@
+// The pointer may be borrowed only for the exact root window physically
+// visible on this session's extension. A covered point, changed root, loss
+// of the display or a switch of desktop stops the gesture. No window IDs,
+// absolute screen positions, or other targets are provided by the peer.
+#pragma once
+namespace extension {
+inline bool inside(MdRect r,POINT p){
+    return p.x>=r.x&&p.y>=r.y&&p.x<r.x+r.w&&p.y<r.y+r.h;
+}
+inline bool primary(POINT p){
+    return p.x>=0&&p.y>=0&&p.x<GetSystemMetrics(SM_CXSCREEN)&&p.y<GetSystemMetrics(SM_CYSCREEN);
+}
+inline bool same(MdSource a,MdSource b){return a.window==b.window&&a.pid==b.pid&&a.window&&a.pid;}
+inline bool atRoot(HWND root,POINT p,MdRect screen){
+    if(!root||!inside(screen,p)||!IsWindowVisible(root)||IsIconic(root))return false;
+    HWND hit=WindowFromPoint(p);
+    if(!hit || !IsWindowEnabled(hit))return false;
+    HWND surface=GetAncestor(hit,GA_ROOT);
+    return surface==root?IsWindowEnabled(root):attached::secondary(root,surface);
+}
+inline INPUT pointer(POINT p,DWORD flags,DWORD data=0){
+    INPUT e{};e.type=INPUT_MOUSE;
+    auto &m=e.mi;
+    int x=p.x-GetSystemMetrics(SM_XVIRTUALSCREEN),y=p.y-GetSystemMetrics(SM_YVIRTUALSCREEN);
+    m.dx=LONG(((int64_t)x*65536+32768)/std::max(1,GetSystemMetrics(SM_CXVIRTUALSCREEN)));
+    m.dy=LONG(((int64_t)y*65536+32768)/std::max(1,GetSystemMetrics(SM_CYVIRTUALSCREEN)));
+    m.dwFlags=flags|MOUSEEVENTF_ABSOLUTE|MOUSEEVENTF_VIRTUALDESK|MOUSEEVENTF_MOVE;
+    m.mouseData=data;
+    return e;
+}
+constexpr DWORD press[]={MOUSEEVENTF_LEFTDOWN,MOUSEEVENTF_RIGHTDOWN,MOUSEEVENTF_MIDDLEDOWN};
+constexpr DWORD lift[]={MOUSEEVENTF_LEFTUP,MOUSEEVENTF_RIGHTUP,MOUSEEVENTF_MIDDLEUP};
+
+struct Mouse {
+    MdSource source{};
+    POINT home{},at{};
+    int buttons=0;
+    ULONGLONG last{};
+    void finish(){
+        if(!source.window)return;
+        POINT p{};MdRect slot{};
+        bool onScreen=GetCursorPos(&p)&&md_windows_slot(&slot)&&inside(slot,p);
+        if(buttons){
+            // Balance only our own injected presses. Never generate a
+            // replacement press on a different window on cancellation.
+            INPUT up{};up.type=INPUT_MOUSE;
+            for(int i=0;i<3;i++)if(buttons&(1<<i))up.mi.dwFlags|=lift[i];
+            if(md_unlocked())SendInput(1,&up,sizeof(INPUT));
+            if(auto h=checked(source))PostMessageW(h,WM_CANCELMODE,0,0);
+        }
+        if(onScreen&&primary(home)&&md_unlocked())SetCursorPos(home.x,home.y);
+        *this={};
+    }
+    void poll(){
+        if(!source.window)return;
+        auto elapsed=GetTickCount64()-last;
+        if((!buttons&&elapsed>=20)||elapsed>15000)finish();
+    }
+    int send(MdSource s,HWND root,POINT p,MdRect screen,int kind,int a,int b){
+        bool active=same(s,source)&&buttons;
+        if(!active && (kind==MD_MOVE||(kind==MD_BUTTON&&!b)))return -1;
+        if(kind==MD_BUTTON&&(a<0||a>2))return 0;
+        if(!active && md_buttons()!=0)return 0;
+        if(!active && !md_slot_active(screen))return 0;
+        if(!md_unlocked()||!atRoot(root,p,screen)){finish();return 0;}
+        RECT limit{};
+        GUITHREADINFO thread{sizeof(thread)};
+        if(!GetClipCursor(&limit)||!PtInRect(&limit,p)||
+            (GetGUIThreadInfo(0,&thread) && thread.hwndCapture &&
+             GetAncestor(thread.hwndCapture,GA_ROOT)!=root)){
+            if(active)finish();
+            return 0;
+        }
+        POINT here{};
+        if(!GetCursorPos(&here))return 0;
+        if(!active&&(!same(s,source)||!inside(screen,here))){
+            if(!primary(here))return 0;
+            home=here;
+        }
+        if(active && !inside(screen,here) && GetTickCount64()-last>20){
+            finish();return 0;
+        }
+        // The absolute movement and its button transition are atomic in one
+        // call. A mouse move from the desk cannot separate the two events.
+        INPUT batch[3]{};
+        unsigned n=0;
+        batch[n++]=pointer(p,0);
+        if(kind==MD_BUTTON)batch[n++]=pointer(p,b?press[a]:lift[a]);
+        if(kind==MD_SCROLL){
+            if(a)batch[n++]=pointer(p,MOUSEEVENTF_WHEEL,DWORD(a));
+            if(b)batch[n++]=pointer(p,MOUSEEVENTF_HWHEEL,DWORD(b));
+        }
+        if(checked(s)!=root||!atRoot(root,p,screen)){if(active)finish();return 0;}
+        source=s;at=p;last=GetTickCount64();
+        if(SendInput(n,batch,sizeof(INPUT))!=n){finish();return 0;}
+        if(kind==MD_BUTTON){
+            if(b)buttons|=1<<a;else buttons&=~(1<<a);
+        }
+        return 1;
+    }
+};
+thread_local Mouse mouse;
+
+// When the Windows mouse itself is controlling the Mac, it is already
+// occupied. A separate system pointer delivers a real pen contact instead
+// of recentering the mouse underneath a physical press.
+struct Pen {
+    HSYNTHETICPOINTERDEVICE device{};
+    MdSource source{};
+    int button=-1;
+    POINT at{};
+    ULONGLONG last{};
+    bool send(POINT p,POINTER_FLAGS flags){
+        if(!device)device=CreateSyntheticPointerDevice(PT_PEN,1,POINTER_FEEDBACK_NONE);
+        if(!device)return false;
+        POINTER_TYPE_INFO event{};event.type=PT_PEN;
+        auto &pen=event.penInfo;
+        auto &info=pen.pointerInfo;
+        info.pointerType=PT_PEN;
+        info.pointerId=1;
+        info.ptPixelLocation=p;
+        info.pointerFlags=flags;
+        if(flags&POINTER_FLAG_INCONTACT){
+            info.pointerFlags|=button==1?POINTER_FLAG_SECONDBUTTON:POINTER_FLAG_FIRSTBUTTON;
+            pen.penMask=PEN_MASK_PRESSURE;pen.pressure=600;
+        }
+        if(button==1)pen.penFlags=PEN_FLAG_BARREL;
+        for(int retry=0;retry<3;retry++){
+            if(InjectSyntheticPointerInput(device,&event,1)){at=p;last=GetTickCount64();return true;}
+            if(GetLastError()!=ERROR_NOT_READY)break;
+            Sleep(1);
+        }
+        return false;
+    }
+    void finish(){
+        if(button>=0 && device)send(at,POINTER_FLAG_CANCELED|POINTER_FLAG_UP);
+        if(device)DestroySyntheticPointerDevice(device);
+        source={};button=-1;device=nullptr;last=0;
+    }
+    ~Pen(){finish();}
+    int route(MdSource s,HWND root,POINT p,MdRect screen,int kind,int a,int b){
+        if(button<0){
+            if(kind!=MD_BUTTON||!b||a<0||a>1)return -1;
+            if(!md_pad_active()||!md_slot_active(screen)||!md_unlocked()||!atRoot(root,p,screen))return 0;
+            source=s;button=a;
+            if(!send(p,POINTER_FLAG_DOWN|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT)){
+                button=-1;finish();return -1;
+            }
+            return 1;
+        }
+        if(!same(s,source)||!atRoot(root,p,screen)){
+            finish();return 0;
+        }
+        if(kind==MD_SCROLL)return -1;
+        if(kind==MD_BUTTON&&(a!=button||b))return 0;
+        if((p.x!=at.x||p.y!=at.y)&&!send(p,POINTER_FLAG_UPDATE|POINTER_FLAG_INRANGE|POINTER_FLAG_INCONTACT)){
+            finish();return 0;
+        }
+        if(kind==MD_BUTTON){
+            if(!send(p,POINTER_FLAG_UP)){finish();return 0;}
+            source={};button=-1;
+        }
+        return 1;
+    }
+};
+thread_local Pen pen;
+void cancel(){
+    mouse.finish();
+    pen.finish();
+}
+}
+int md_borrowing_pointer(){return extension::mouse.source.window!=0;}
+int md_over_source(MdSource s,MdPoint p){
+    MdRect slot{};
+    return md_windows_slot(&slot) && extension::atRoot(checked(s),{p.x,p.y},slot);
+}
+void md_poll_pointer(){
+    extension::mouse.poll();
+    auto &pen=extension::pen;
+    if(pen.button>=0&&GetTickCount64()-pen.last>15000)pen.finish();
+}
+int md_local_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *text){
+    HWND root=checked(s);
+    if(!root)return 0;
+    MdRect slot{};
+    if(md_windows_slot(&slot)){
+        if(kind==MD_BUTTON||kind==MD_MOVE||kind==MD_SCROLL){
+            RECT r=bounds(root);
+            POINT p{r.left+pos.x,r.top+pos.y};
+            if(!PtInRect(&r,p))return 0;
+            int ret=extension::mouse.send(s,root,p,slot,kind,a,b);
+            if(ret>=0)return ret;
+        }else if((kind==MD_KEY||kind==MD_TEXT)&&GetForegroundWindow()==root&&md_unlocked()){
+            RECT r=bounds(root);
+            GUITHREADINFO gui{sizeof(gui)};
+            if(extension::inside(slot,{r.left+(r.right-r.left)/2,r.top+(r.bottom-r.top)/2})&&
+               GetGUIThreadInfo(GetWindowThreadProcessId(root,nullptr),&gui)&&gui.hwndFocus&&
+               GetAncestor(gui.hwndFocus,GA_ROOT)==root&&checked(s)==root&&GetForegroundWindow()==root){
+                md_keyboard(kind==MD_KEY?a:0,b,text);return 1;
+            }
+        }
+    }
+    return md_target(s,pos,kind,a,b,held,text);
+}

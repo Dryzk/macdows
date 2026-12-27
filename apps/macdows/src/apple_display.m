@@ -27,6 +27,8 @@
 
 static id<MDVirtualScreen> shelf;
 static CGDirectDisplayID active;
+static int side=MD_EAST,plannedWidth=2112,plannedHeight=1280;
+static BOOL linked;
 
 #ifdef MD_DESKTOP_TEST
 #define NO_DISPLAY do{fprintf(stderr,"temporary display: setup failed at %d\\n",__LINE__);return NO;}while(0)
@@ -39,7 +41,7 @@ static BOOL setup(void){
     Class screen=NSClassFromString(@"CGVirtualDisplay");
     Class mode=NSClassFromString(@"CGVirtualDisplayMode");
     if(!descriptor || !settings || !screen || !mode)NO_DISPLAY;
-    const unsigned w=2112,h=1280;
+    const unsigned w=plannedWidth,h=plannedHeight;
     id<MDVirtualDescriptor> spec=[descriptor new];
     spec.name=@"Macdows";
     spec.queue=dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE,0);
@@ -62,10 +64,16 @@ static BOOL setup(void){
     CGDirectDisplayID list[32];
     uint32_t n=0;
     if(CGGetActiveDisplayList(32,list,&n)!=kCGErrorSuccess||!n||n>=32)NO_DISPLAY;
-    CGFloat right=CGRectGetMaxX(prior),bottom=CGRectGetMaxY(prior);
+    CGRect target=CGRectMake(0,0,w,h);
+    switch(side){
+        case MD_WEST:target.origin.x=-(CGFloat)w;break;
+        case MD_EAST:target.origin.x=CGRectGetMaxX(prior);break;
+        case MD_NORTH:target.origin.y=-(CGFloat)h;break;
+        case MD_SOUTH:target.origin.y=CGRectGetMaxY(prior);break;
+        default:NO_DISPLAY;
+    }
     for(unsigned i=0;i<n;i++){
-        CGRect r=CGDisplayBounds(list[i]);
-        if(CGRectGetMaxX(r)>right){right=CGRectGetMaxX(r);bottom=CGRectGetMaxY(r);}
+        if(CGRectIntersectsRect(CGDisplayBounds(list[i]),target))NO_DISPLAY;
     }
     id<MDVirtualScreen> device=[(id<MDVirtualScreen>)[screen alloc] initWithDescriptor:spec];
     if(!device||![device applySettings:plan])NO_DISPLAY;
@@ -83,15 +91,20 @@ static BOOL setup(void){
 #endif
     if(!display || !CGDisplayIsActive(display) || CGDisplayIsInMirrorSet(display) ||
        main!=CGMainDisplayID() || !CGRectEqualToRect(prior,CGDisplayBounds(main)))NO_DISPLAY;
-    // Leave the real display's edges unobstructed, sharing only the corner.
+    // Adjacent on the actual configured edge. Only our display moves.
+    CGRect created=CGDisplayBounds(display);
+    if(side==MD_WEST)target.origin.x=-created.size.width;
+    if(side==MD_NORTH)target.origin.y=-created.size.height;
     CGDisplayConfigRef changes=NULL;
     if(CGBeginDisplayConfiguration(&changes)!=kCGErrorSuccess)NO_DISPLAY;
-    if(CGConfigureDisplayOrigin(changes,display,(int32_t)right,(int32_t)bottom-1)!=kCGErrorSuccess){
+    if(CGConfigureDisplayOrigin(changes,display,(int32_t)target.origin.x,(int32_t)target.origin.y)!=kCGErrorSuccess){
         CGCancelDisplayConfiguration(changes);NO_DISPLAY;
     }
     if(CGCompleteDisplayConfiguration(changes,kCGConfigureForSession)!=kCGErrorSuccess)NO_DISPLAY;
     CGRect space=CGDisplayBounds(display);
-    if(CGRectIsEmpty(space)||CGRectIntersectsRect(space,prior))NO_DISPLAY;
+    if(CGRectIsEmpty(space)||CGRectIntersectsRect(space,prior)||
+        !CGPointEqualToPoint(space.origin,target.origin)||main!=CGMainDisplayID()||
+        !CGRectEqualToRect(prior,CGDisplayBounds(main)))NO_DISPLAY;
     for(unsigned i=0;i<n;i++){
         if(CGRectIntersectsRect(space,CGDisplayBounds(list[i])))NO_DISPLAY;
     }
@@ -101,7 +114,7 @@ static BOOL setup(void){
 int md_auxiliary(MdRect *r){
     @autoreleasepool{
         @try{
-            if(!shelf&&!setup())return 0;
+            if(!shelf&&(linked||!setup()))return 0;
             if(!active||!CGDisplayIsActive(active)||CGDisplayIsInMirrorSet(active))return 0;
             CGRect f=CGDisplayBounds(active);
             if(CGRectIsEmpty(f)||CGRectIntersectsRect(f,CGDisplayBounds(CGMainDisplayID())))return 0;
@@ -114,7 +127,29 @@ int md_auxiliary(MdRect *r){
                 return 0;}
     }
 }
-void md_remove_auxiliary(void){active=0;shelf=nil;}
+int md_on_auxiliary(MdPoint p){
+    // A hit test must never create a display or target a mirrored surface.
+    if(!active||!shelf||!CGDisplayIsActive(active)||CGDisplayIsInMirrorSet(active))return 0;
+    CGDirectDisplayID display=0;
+    uint32_t count=0;
+    return CGGetDisplaysWithPoint(CGPointMake(p.x,p.y),1,&display,&count)==kCGErrorSuccess &&
+           count==1 && display==active && display!=CGMainDisplayID();
+}
+void md_remove_auxiliary(void){if(!linked){active=0;shelf=nil;}}
+int md_arrange(int edge,int width,int height,MdRect *out){
+    if(!out||edge<MD_WEST||edge>MD_SOUTH||shelf)return 0;
+    side=edge;
+    plannedWidth=(MIN(3072,MAX(1536,width))+1)&~1;
+    plannedHeight=(MIN(2048,MAX(1024,height))+1)&~1;
+    int ok=md_auxiliary(out);
+    linked=YES;
+    return ok;
+}
+int md_slot_active(MdRect expected){
+    if(!active||!shelf||!CGDisplayIsActive(active)||CGDisplayIsInMirrorSet(active))return 0;
+    return CGRectEqualToRect(CGDisplayBounds(active),CGRectMake(expected.x,expected.y,expected.w,expected.h));
+}
+void md_close_slot(void){linked=NO;md_remove_auxiliary();}
 #ifdef MD_DISPLAY_PROBE
 static void listScreens(void){
     CGDirectDisplayID list[32];uint32_t n=0;CGGetActiveDisplayList(32,list,&n);

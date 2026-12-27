@@ -13,7 +13,7 @@ typedef struct { const uint8_t *pixels; int w,h,stride; } MdPixels;
 // forward their UI events. No keys are recorded outside those windows.
 enum { MD_PAD=0, MD_VIEW=1 };
 enum { MD_MOVE=1, MD_BUTTON, MD_SCROLL, MD_TEXT, MD_KEY, MD_BLUR,
-       MD_DISMISS, MD_SIZE, MD_WATCHDOG, MD_ACTIVATE, MD_ZOOM, MD_MINIMIZED, MD_PHYSICAL };
+       MD_DISMISS, MD_SIZE, MD_WATCHDOG, MD_ACTIVATE, MD_ZOOM, MD_MINIMIZED, MD_PHYSICAL, MD_PAUSE_KEYS };
 enum { MD_SHIFT=1, MD_PRIMARY=2, MD_ALT=4, MD_CTRL=8 };
 enum { MD_LEFT=1, MD_RIGHT=2, MD_MIDDLE=4 };
 enum { MD_FOLLOW=0, MD_PARK=1, MD_RESTORE=2, MD_RESIZE=3 };
@@ -39,7 +39,31 @@ int md_moving(MdSource s);
 int md_place(MdSource s,MdRect rect,int mode);
 int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *utf8);
 void md_forget(MdSource s);
+enum { MD_WEST=0, MD_EAST=1, MD_NORTH=2, MD_SOUTH=3 };
+int md_arrange(int edge, int width, int height, MdRect *out);
+int md_slot_active(MdRect expected);
+int md_borrowing_pointer(void);
+void md_return_cursor(MdPoint point);
+void md_close_slot(void);
+int md_over_source(MdSource s, MdPoint point);
+int md_direct_begin(MdSource s, MdPoint point);
+int md_direct_end(void);
+enum { MD_ARROW=0, MD_IBEAM=1, MD_HAND=2, MD_CROSS=3 };
+int md_shape(MdSource s,MdPoint point);
+void md_view_shape(int value);
+#ifdef _WIN32
+void md_interacting(MdSource s);
+int md_windows_slot(MdRect *out);
+int md_is_zako(int x,int y);
+int md_pad_active(void);
+void md_poll_pointer(void);
+int md_display_source(MdSource s);
+#endif
+int md_local_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *text);
 #ifdef __APPLE__
+void md_expect_source(uint32_t pid);
+int md_on_auxiliary(MdPoint p);
+void md_check_pointer(void);
 int md_auxiliary(MdRect *r);
 void md_remove_auxiliary(void);
 #endif

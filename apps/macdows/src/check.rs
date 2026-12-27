@@ -15,9 +15,11 @@ unsafe extern "C" {
     fn md_check_init();
     fn md_check_pump();
     fn md_editor_check();
+    fn md_click_count() -> u32;
 }
 fn pump() {
     unsafe { md_check_pump() }
+    native::poll();
 }
 fn advance(ms: u64) {
     let t = Instant::now();
@@ -64,6 +66,7 @@ fn verify(src: Source) -> Result<(), &'static str> {
     }
     let left = Point::new(131, at.h - 134);
     let right = Point::new(223, at.h - 134);
+    let initial = unsafe { md_click_count() };
     for (p, kind, a, b, held) in [
         (left, native::BUTTON, 0, 1, 1),
         (right, native::MOVE, 0, 0, 1),
@@ -72,7 +75,7 @@ fn verify(src: Source) -> Result<(), &'static str> {
         (left, native::BUTTON, 1, 0, 0),
         (left, native::SCROLL, 120, 0, 0),
     ] {
-        if !src.target(p, kind, a, b, held, "") {
+        if !src.local_target(p, kind, a, b, held, "") {
             return Err("native pointer event refused");
         }
         advance(25);
@@ -88,9 +91,15 @@ fn verify(src: Source) -> Result<(), &'static str> {
         }
         advance(30);
     }
-    println!("click=true drag=true right_click=true scroll=true");
+    let downs = unsafe { md_click_count() } - initial;
+    println!("click=true drag=true right_click=true scroll=true virtual_presses={downs}");
+    if downs != 2 {
+        return Err("native desktop delivery unavailable");
+    }
     let p = Point::new(120, 70);
-    if !src.target(p, native::BUTTON, 0, 1, 1, "") || !src.target(p, native::BUTTON, 0, 0, 0, "") {
+    if !src.local_target(p, native::BUTTON, 0, 1, 1, "")
+        || !src.local_target(p, native::BUTTON, 0, 0, 0, "")
+    {
         return Err("click delivery failed");
     }
     advance(55);
@@ -115,7 +124,10 @@ fn verify(src: Source) -> Result<(), &'static str> {
             break;
         }
     }
-    println!("typed={visible} frame_updated={changed}");
+    println!(
+        "typed_and_focused={visible} frame_updated={changed} pointer_returned={}",
+        !native::borrowed()
+    );
     if !visible || !changed {
         return Err("window input or redraw missing");
     }

@@ -60,8 +60,7 @@ void md_editor_check(void){
         MDCheckCanvas *canvas=[[MDCheckCanvas alloc] initWithFrame:NSMakeRect(80,60,260,180)];
         [test.contentView addSubview:canvas];
         [test makeFirstResponder:editor];
-        [test makeKeyAndOrderFront:nil];
-        [NSApp activate];
+        [test orderFrontRegardless];
         [test display];
         printf("%ld\n",(long)test.windowNumber);fflush(stdout);
         CFAbsoluteTime deadline=CFAbsoluteTimeGetCurrent()+12;
@@ -73,7 +72,8 @@ void md_editor_check(void){
                 last=canvas.received;
                 test.title=[NSString stringWithFormat:@"Macdows · mouse %u",last];
             }
-            if(last==63 && !ok && [editor.string containsString:@"Macdows 2715"]){
+            if(last==63 && !ok && NSApp.active && test.keyWindow && test.firstResponder==editor &&
+               [editor.string containsString:@"Macdows 2715"]){
                 ok=YES;test.title=@"Macdows · OK";
             }
         }

@@ -10,12 +10,24 @@
 static atomic_int anchorX,anchorY;
 static atomic_int motionX,motionY;
 static atomic_bool relative;
+static atomic_bool usingMotionTap;
 static _Thread_local double residualX,residualY,previousX,previousY;
 static _Thread_local BOOL havePosition;
 static atomic_bool anchored;
 static atomic_bool driving;
+static atomic_bool onOriginal;
+static atomic_bool returning;
+int md_cursor_returning(void){return atomic_load(&returning);}
 static atomic_int viewNumber;
 static atomic_uint_fast64_t latestBeat;
+static atomic_uint_fast64_t expectedUntil;
+static atomic_uint expectedProcess;
+void md_expect_source(uint32_t pid){
+    if(atomic_load(&driving)){
+        atomic_store(&expectedProcess,pid);
+        atomic_store(&expectedUntil,clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)+750*NSEC_PER_MSEC);
+    }
+}
 static MdRect work;
 static int screenW,screenH;
 static NSObject *lock;
@@ -54,13 +66,77 @@ static void activeBeat(void){atomic_store(&latestBeat,clock_gettime_nsec_np(CLOC
 @end
 static MDControl *pad;
 static MDPanel *view;
+static int currentShape;
+static void updateCursor(void){
+    switch(currentShape){
+        case MD_IBEAM:[NSCursor.IBeamCursor set];break;
+        case MD_HAND:[NSCursor.pointingHandCursor set];break;
+        case MD_CROSS:[NSCursor.crosshairCursor set];break;
+        default:[NSCursor.arrowCursor set];break;
+    }
+}
+void md_view_shape(int shape){
+    dispatch_async(dispatch_get_main_queue(),^{
+        currentShape=shape;
+        if(view && view.isVisible && view.phase==MD_WINDOW &&
+           [NSWindow windowNumberAtPoint:NSEvent.mouseLocation belowWindowWithWindowNumber:0]==view.windowNumber)updateCursor();
+    });
+}
 #import "apple_detail.h"
 static __weak NSWindow *prior;
 static id screenObserver;
 // Keep a source alive for this control session only. Repeated raw Quartz
 // warps can suppress real trackpad motion for a quarter second per warp.
 static CGEventSourceRef controlSource;
+static CFMachPortRef motionTap;
+static CFRunLoopSourceRef motionEvents;
+static void addMotion(double x,double y){
+    if(!isfinite(x)||!isfinite(y)||fabs(x)>8192||fabs(y)>8192)return;
+    atomic_fetch_add(&motionX,(int)round(x*1024.));
+    atomic_fetch_add(&motionY,(int)round(y*1024.));
+}
+// A background NSPanel doesn't necessarily receive mouseMoved:. Subscribe
+// only to pointer motion while this paired cursor is over on Windows. Never
+// subscribe to keys, button presses or scrolls, or install a persistent tap.
+static CGEventRef moveCursor(CGEventTapProxy proxy,CGEventType type,CGEventRef event,void *user){
+    if(!atomic_load(&usingMotionTap)||!atomic_load(&driving)||!atomic_load(&anchored))return event;
+    if(type==kCGEventTapDisabledByTimeout||type==kCGEventTapDisabledByUserInput||
+       clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)>atomic_load(&latestBeat)+900*NSEC_PER_MSEC){
+        atomic_store(&usingMotionTap,false);
+        md_emit(MD_PAD,MD_WATCHDOG,0,0,0,0,NULL);
+        return event;
+    }
+    if(!event || (type!=kCGEventMouseMoved&&type!=kCGEventLeftMouseDragged&&
+       type!=kCGEventRightMouseDragged&&type!=kCGEventOtherMouseDragged))return event;
+    addMotion(CGEventGetDoubleValueField(event,kCGMouseEventDeltaX),
+              CGEventGetDoubleValueField(event,kCGMouseEventDeltaY));
+    // The physical cursor stays on this app's strip so clicks can't land on
+    // the document underneath. The worker integrates all deltas at 2 ms.
+    return NULL;
+}
+static void stopMotionTap(void){
+    atomic_store(&usingMotionTap,false);
+    if(motionTap)CGEventTapEnable(motionTap,false);
+    if(motionEvents){
+        CFRunLoopRemoveSource(CFRunLoopGetMain(),motionEvents,kCFRunLoopCommonModes);
+        CFRelease(motionEvents);motionEvents=NULL;
+    }
+    if(motionTap){CFMachPortInvalidate(motionTap);CFRelease(motionTap);motionTap=NULL;}
+}
+static void startMotionTap(void){
+    CGEventMask events=CGEventMaskBit(kCGEventMouseMoved)|CGEventMaskBit(kCGEventLeftMouseDragged)|
+        CGEventMaskBit(kCGEventRightMouseDragged)|CGEventMaskBit(kCGEventOtherMouseDragged);
+    motionTap=CGEventTapCreate(kCGSessionEventTap,kCGHeadInsertEventTap,
+                                kCGEventTapOptionDefault,events,moveCursor,NULL);
+    if(!motionTap)return;
+    motionEvents=CFMachPortCreateRunLoopSource(kCFAllocatorDefault,motionTap,0);
+    if(!motionEvents){stopMotionTap();return;}
+    CFRunLoopAddSource(CFRunLoopGetMain(),motionEvents,kCFRunLoopCommonModes);
+    CGEventTapEnable(motionTap,true);
+    atomic_store(&usingMotionTap,CGEventTapIsEnabled(motionTap));
+}
 static void stopRelative(void){
+    stopMotionTap();
     atomic_store(&relative,false);
     if(pad.detached){
         CGAssociateMouseAndMouseCursorPosition(true);
@@ -77,6 +153,7 @@ static void finishPad(void){
     if(!pad)return;
     pad.turn++; pad.stopping=YES;
     atomic_store(&anchored,false);
+    atomic_store(&onOriginal,false);
     stopRelative();
     unhideCursor();
     [pad orderOut:nil];
@@ -137,10 +214,30 @@ static void sendPhysical(NSEvent *e){
 }
 - (void)resignKeyWindow{
     [super resignKeyWindow];
-    stopRelative();
-    unhideCursor();
     if(self.stopping || !self.hadFocus)return;
     self.hadFocus=NO;
+    if(atomic_load(&onOriginal)){
+        md_emit(MD_PAD,MD_PAUSE_KEYS,0,0,0,0,NULL);
+        return;
+    }
+    // The nonactivating panel can lose key status just after crossing
+    // from another foreground app, or the original can gain focus when
+    // clicked. Keep mouse-only delivery independent from keyboard focus.
+    uint64_t now=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    BOOL original=now<atomic_load(&expectedUntil) &&
+        NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier==atomic_load(&expectedProcess);
+    if(atomic_load(&driving)&&(original||!atomic_load(&anchored)||
+       (!NSApp.isActive&&atomic_load(&usingMotionTap)))){
+        md_emit(MD_PAD,MD_PAUSE_KEYS,0,0,0,0,NULL);
+        self.hint.stringValue=@"鼠标在 Windows · 单击接入键盘";
+        if(atomic_load(&anchored)&&!atomic_load(&usingMotionTap)){
+            stopRelative();
+            startMotionTap();
+        }
+        return;
+    }
+    stopRelative();
+    unhideCursor();
     if(atomic_exchange(&driving,false))md_emit(MD_PAD,MD_BLUR,0,0,0,0,NULL);
 }
 - (void)performClose:(id)sender{md_emit(MD_PAD,MD_DISMISS,1,0,0,0,NULL);}
@@ -166,8 +263,7 @@ static void sendPhysical(NSEvent *e){
             // Only the key panel receives relative events. Sum sub-point
             // trackpad deltas between ticks instead of rounding each one.
             if(self.isKeyWindow && atomic_load(&relative) && atomic_load(&anchored)){
-                atomic_fetch_add(&motionX,(int)round(e.deltaX*1024.));
-                atomic_fetch_add(&motionY,(int)round(e.deltaY*1024.));
+                addMotion(e.deltaX,e.deltaY);
             }
             return;
         default:[super sendEvent:e];
@@ -281,6 +377,7 @@ static int specialKey(int vk){
             [self makeFirstResponder:textView];
         }
         if(move){
+            if(e.type==NSEventTypeMouseMoved)updateCursor();
             md_emit(MD_VIEW,MD_MOVE,0,0,x,y,NULL);
         }else if(e.buttonNumber<=2){
             md_emit(MD_VIEW,MD_BUTTON,(int)e.buttonNumber,down?MAX(1,MIN(2,(int)e.clickCount)):0,x,y,NULL);
@@ -319,11 +416,52 @@ void md_init(void){
         if(!view)view=makeView();
     });
 }
-void md_poll(void){}
+void md_poll(void){md_check_pointer();}
+static void startRelative(void){
+    atomic_store(&motionX,0);atomic_store(&motionY,0);
+    pad.detached=pad.isKeyWindow && NSApp.isActive &&
+        CGAssociateMouseAndMouseCursorPosition(false)==kCGErrorSuccess;
+    if(!pad.detached){
+        CGAssociateMouseAndMouseCursorPosition(true);
+        startMotionTap();
+    }
+    atomic_store(&relative,pad.detached);
+    atomic_store(&anchored,true);
+}
+int md_direct_begin(MdSource src,MdPoint at){
+    if(!atomic_load(&driving)||!atomic_load(&anchored)||atomic_load(&onOriginal)||
+       md_buttons()||!md_unlocked()||!md_over_source(src,at))return 0;
+    atomic_store(&onOriginal,true);
+    atomic_store(&anchored,false);
+    dispatch_async(dispatch_get_main_queue(),^{
+        if(!pad||!atomic_load(&driving)||!atomic_load(&onOriginal))return;
+        stopRelative();
+        unhideCursor();
+        if(!md_buttons()&&md_over_source(src,at))md_return_cursor(at);
+    });
+    return 1;
+}
+int md_direct_end(void){
+    if(!atomic_load(&driving))return 0;
+    if(!atomic_exchange(&onOriginal,false))return 1;
+    havePosition=NO;residualX=0;residualY=0;
+    dispatch_async(dispatch_get_main_queue(),^{
+        if(!pad||!atomic_load(&driving)||atomic_load(&onOriginal))return;
+        stopRelative();
+        [pad orderFrontRegardless];
+        [pad makeKeyWindow];
+        md_return_cursor((MdPoint){atomic_load(&anchorX),atomic_load(&anchorY)});
+        if(!pad.hiddenCursor)pad.hiddenCursor=CGDisplayHideCursor(CGMainDisplayID())==kCGErrorSuccess;
+        startRelative();
+    });
+    return 1;
+}
 int md_start_pad(void){
     if(atomic_exchange(&driving,true))return 0;
     residualX=0;residualY=0;
     havePosition=NO;
+    atomic_store(&onOriginal,false);
+    atomic_store(&expectedUntil,0);
     atomic_store(&anchored,false);
     activeBeat();
     dispatch_async(dispatch_get_main_queue(),^{
@@ -345,21 +483,18 @@ int md_start_pad(void){
         }
         atomic_store(&anchorX,(int)center.x);
         atomic_store(&anchorY,(int)center.y);
-        atomic_store(&motionX,0);atomic_store(&motionY,0);
-        // Foreground: let AppKit deliver native deltas without any more
-        // warps. A nonactivating panel must not depend on becoming active.
-        pad.detached=pad.isKeyWindow && NSApp.isActive &&
-            CGAssociateMouseAndMouseCursorPosition(false)==kCGErrorSuccess;
-        if(!pad.detached)CGAssociateMouseAndMouseCursorPosition(true);
-        atomic_store(&relative,pad.detached);
-        atomic_store(&anchored,true);
+        startRelative();
     });
     return 1;
 }
 MdPoint md_delta(void){
     activeBeat();
+    if(atomic_load(&driving)&&atomic_load(&onOriginal)&&
+       CGEventSourceKeyState(kCGEventSourceStateHIDSystemState,kVK_Escape)){
+        md_emit(MD_PAD,MD_DISMISS,0,0,0,0,NULL);return (MdPoint){0};
+    }
     if(!atomic_load(&driving)||!atomic_load(&anchored))return (MdPoint){0};
-    if(atomic_load(&relative)){
+    if(atomic_load(&relative)||atomic_load(&usingMotionTap)){
         int x=atomic_load(&motionX)/1024,y=atomic_load(&motionY)/1024;
         if(x)atomic_fetch_sub(&motionX,x*1024);
         if(y)atomic_fetch_sub(&motionY,y*1024);
@@ -389,7 +524,9 @@ MdPoint md_delta(void){
     return (MdPoint){x,y};
 }
 void md_stop_pad(MdPoint p){
+    atomic_store(&returning,true);
     atomic_store(&driving,false);
+    atomic_store(&onOriginal,false);
     atomic_store(&anchored,false);
     dispatch_async(dispatch_get_main_queue(),^{
         BOOL wasKey=pad.isKeyWindow;
@@ -397,6 +534,7 @@ void md_stop_pad(MdPoint p){
         if(wasKey && prior.isVisible && prior.canBecomeKeyWindow)[prior makeKeyWindow];
         md_place_cursor(p);
         CGAssociateMouseAndMouseCursorPosition(true);
+        atomic_store(&returning,false);
     });
 }
 void md_view_position(MdRect r,int phase,const char *name){

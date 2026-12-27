@@ -50,7 +50,8 @@ inline Host identify(MdSource s,HWND root){
     wchar_t cls[128]{};
     GetClassNameW(root,cls,128);
     if(!_wcsnicmp(cls,L"Chrome_WidgetWin_",17)||!_wcsicmp(cls,L"MozillaWindowClass"))return host;
-    if(modern(root)||!_wcsicmp(cls,L"ApplicationFrameWindow"))host.content=s.pid;
+    if(modern(root)||!_wcsicmp(cls,L"ApplicationFrameWindow")||
+       !_wcsicmp(cls,L"CabinetWClass")||!_wcsicmp(cls,L"ExploreWClass"))host.content=s.pid;
     EnumChildWindows(root,checkChild,reinterpret_cast<LPARAM>(&host));
 #ifdef MD_DESKTOP_TEST
     if(s.pid==GetCurrentProcessId()&&GetPropW(root,L"Macdows.Test.Controls")&&
@@ -95,6 +96,9 @@ template<class T> inline ComPtr<T> pattern(IUIAutomationElement *e,PATTERNID id)
     return obj;
 }
 struct Controls {
+    Element selection;
+    POINT selectionPoint{};
+    ULONGLONG selectedAt{};
     ComPtr<IUIAutomation> client;
     ComPtr<IUIAutomationCacheRequest> cache;
     ComPtr<IUIAutomationCondition> all;
@@ -188,6 +192,30 @@ struct Controls {
             if(hit.role==UIA_EditControlTypeId){
                 if(current())e->SetFocus();
                 return true;
+            }
+            // In compatibility mode a single file click selects the item.
+            // An invocation belongs only to a double-click on the same
+            // live element. Never open a different item after a list refresh.
+            if(hit.role==UIA_ListItemControlTypeId||hit.role==UIA_DataItemControlTypeId||
+               hit.role==UIA_TreeItemControlTypeId){
+                if(auto select=pattern<IUIAutomationSelectionItemPattern>(e,UIA_SelectionItemPatternId)){
+                    BOOL same=FALSE,selected=FALSE;
+                    if(selection&&r.stamp-selectedAt<GetDoubleClickTime()&&
+                       abs(selectionPoint.x-r.at.x)<GetSystemMetrics(SM_CXDOUBLECLK)&&
+                       abs(selectionPoint.y-r.at.y)<GetSystemMetrics(SM_CYDOUBLECLK)&&
+                       SUCCEEDED(client->CompareElements(selection.Get(),e,&same))&&same&&
+                       SUCCEEDED(select->get_CurrentIsSelected(&selected))&&selected){
+                        selection.Reset();
+                        if(auto invoke=pattern<IUIAutomationInvokePattern>(e,UIA_InvokePatternId)){
+                            if(current())invoke->Invoke();
+                            return true;
+                        }
+                    }
+                    if(current()&&SUCCEEDED(select->Select())){
+                        selection=hit.node;selectionPoint=r.at;selectedAt=r.stamp;
+                    }
+                    return true;
+                }
             }
             if(auto p=pattern<IUIAutomationTogglePattern>(e,UIA_TogglePatternId)){
                 if(current())p->Toggle();

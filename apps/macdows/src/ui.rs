@@ -540,11 +540,21 @@ impl App {
             Font::monospace(26.),
             BLUE,
         );
+        #[cfg(windows)]
+        let extra = self.extension.available();
+        #[cfg(not(windows))]
+        let extra = false;
         center(
             ui,
             x,
             382.,
-            "两边一致再确认。连接后键鼠可双向跨屏，拖到交界处的窗口会传给对方。",
+            if extra {
+                "确认后 Windows 将请求创建临时扩展屏。取消系统提示可继续使用兼容模式。"
+            } else if MAC {
+                "连接后启用双向键鼠和临时扩展屏。请先核对两端配对码。"
+            } else {
+                "两边一致再确认。连接后可跨屏使用键鼠，部分窗口仅支持兼容模式。"
+            },
             14.,
             GRAY,
         );
@@ -556,6 +566,8 @@ impl App {
             "配对码一致，允许连接",
             BLUE,
         ) {
+            #[cfg(windows)]
+            self.extension.prepare();
             let l = self.link.as_mut().unwrap();
             l.approve();
             if l.paired() {
@@ -592,7 +604,9 @@ impl App {
                 self.choose(edge);
             }
         }
-        if !s.ready {
+        if s.preparing {
+            center(ui, x, 374., "正在接入两端的屏幕…", 16., INK);
+        } else if !s.ready {
             center(
                 ui,
                 x,
@@ -618,6 +632,7 @@ impl App {
         } else {
             let live = match s.activity {
                 Activity::Local => "鼠标越过相邻边缘就能切换电脑".into(),
+                Activity::Driving if s.native_pointer => "正在直接操作移出的原窗口".into(),
                 Activity::Driving => format!("正在使用 {PEER}，沿原路移回即可返回"),
                 Activity::Receiving => format!("{PEER} 的键鼠正在这里使用"),
             };
@@ -665,7 +680,16 @@ impl App {
                     ui,
                     x,
                     405.,
-                    "按住窗口标题栏拖过边缘，松手后继续使用。按 Esc 可让键鼠回到本机。",
+                    if let Some(r) = s.display {
+                        format!(
+                            "临时扩展屏 {} × {}   ·   拖动标题栏跨屏，按 Esc 返回本机",
+                            r.w, r.h
+                        )
+                    } else if MAC {
+                        "临时扩展屏未接入，可继续使用跨屏键鼠。".into()
+                    } else {
+                        "兼容模式   ·   部分应用可能无法操作，按 Esc 返回本机。".into()
+                    },
                     14.,
                     GRAY,
                 );
