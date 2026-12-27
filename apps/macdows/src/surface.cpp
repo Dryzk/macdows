@@ -311,6 +311,12 @@ void md_view_hide(){
     }
 }
 void md_view_minimize(){if(st.view)ShowWindow(st.view,SW_MINIMIZE);}
+#ifdef MD_DESKTOP_TEST
+extern "C" MdSource md_lab_view(){
+    if(!st.view || !IsWindowVisible(st.view) || (GetWindowLongPtrW(st.view,GWL_STYLE)&WS_CAPTION))return {};
+    return {(uint32_t)(uintptr_t)st.view,GetCurrentProcessId()};
+}
+#endif
 void md_view_conceal(){
     if(st.view){st.phase=MD_TRANSIT;st.held=0;
         if(GetCapture()==st.view)ReleaseCapture();

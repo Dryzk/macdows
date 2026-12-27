@@ -16,11 +16,9 @@ mod session;
 mod wire;
 
 use macdows_core::{Edge, Point, Rect, Screen};
-#[cfg(windows)]
 use native::NativeEvent;
 use native::{Placement, Source, ViewState};
 use platform::{Desktop, Stream, System};
-#[cfg(windows)]
 use session::Activity;
 use session::Session;
 use std::{
@@ -31,12 +29,25 @@ use std::{
 use wire::{Input, Layout, Link, Msg, Video};
 
 const MAC: bool = cfg!(target_os = "macos");
+const REVERSE_TEXT: &str = "Macdows    Mac → Windows    键鼠双向使用";
+fn reverse() -> bool {
+    std::env::var_os("MACDOWS_TEST_REVERSE").is_some()
+}
+mod reverse;
+#[cfg(windows)]
+unsafe extern "C" {
+    fn md_lab_view() -> Source;
+}
 const PORT: u16 = 45971;
 const TEST_TEXT: &str = "Macdows    Windows → Mac    窗口可编辑  012345";
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn md_lab_init();
+    fn md_lab_window() -> Source;
+    fn md_lab_position(r: Rect, mode: Placement) -> i32;
+    fn md_lab_text(text: *const std::ffi::c_char) -> i32;
+    fn md_lab_capture(p: *mut reverse::LabPixels) -> i32;
     fn md_lab_pump();
     fn md_lab_surface(r: *mut Rect) -> i32;
     fn md_lab_edit() -> i32;
@@ -77,10 +88,19 @@ fn connect() -> Link {
     link.agreed = true;
     link
 }
+struct LabFeed(Option<Stream>);
+impl platform::Feed for LabFeed {
+    fn healthy(&self) -> bool {
+        self.0.as_ref().is_none_or(platform::Feed::healthy)
+    }
+}
 struct Isolated {
+    sends: bool,
+    mac_window: Option<Source>,
+    mac_stream: Option<(u64, Video, media::Encoder)>,
     system: System,
     #[cfg(windows)]
-    editor: editor::Fixture,
+    editor: Option<editor::Fixture>,
     sample: Point,
     delta: Point,
     buttons: u8,
@@ -96,10 +116,22 @@ impl Isolated {
         unsafe {
             md_lab_init();
         }
+        let sends = MAC == reverse();
+        #[cfg(target_os = "macos")]
+        let mac_window = if sends {
+            Some(unsafe { md_lab_window() })
+        } else {
+            None
+        };
+        #[cfg(windows)]
+        let mac_window = None;
         let s = Self {
+            sends,
+            mac_window,
+            mac_stream: None,
             system: System::init(),
             #[cfg(windows)]
-            editor: editor::Fixture::new(),
+            editor: sends.then(editor::Fixture::new),
             sample: Point::new(520, 310),
             delta: Point::default(),
             buttons: 0,
@@ -125,16 +157,16 @@ impl Isolated {
     fn ours(&self) -> Source {
         #[cfg(windows)]
         {
-            self.editor.src
+            self.editor.as_ref().unwrap().src
         }
         #[cfg(target_os = "macos")]
         {
-            panic!("no capture or targeted input on Mac in this test")
+            self.mac_window.unwrap()
         }
     }
 }
 impl Desktop for Isolated {
-    type Feed = Stream;
+    type Feed = LabFeed;
     fn screen(&self) -> Screen {
         self.system.screen()
     }
@@ -143,7 +175,7 @@ impl Desktop for Isolated {
         true
     }
     fn permissions(&self) -> (bool, bool) {
-        (true, !MAC)
+        (true, self.sends)
     }
     fn sample(&self) -> (Point, u8) {
         (self.sample, self.buttons)
@@ -166,7 +198,7 @@ impl Desktop for Isolated {
         self.sample = p;
     }
     fn pick(&self, p: Point) -> Option<Source> {
-        if MAC {
+        if !self.sends {
             return None;
         }
         let src = self.ours();
@@ -182,31 +214,62 @@ impl Desktop for Isolated {
     }
     fn stream(&mut self, src: Source, id: u64, video: Video) -> Self::Feed {
         assert_eq!(src, self.ours());
-        self.system.stream(src, id, video)
+        #[cfg(target_os = "macos")]
+        {
+            self.mac_stream = Some((id, video, media::Encoder::default()));
+            self.picture();
+            LabFeed(None)
+        }
+        #[cfg(windows)]
+        {
+            LabFeed(Some(self.system.stream(src, id, video)))
+        }
     }
     fn end_drag(&mut self, src: Source) {
         assert_eq!(src, self.ours());
+        #[cfg(windows)]
         src.end_drag();
     }
     fn place(&mut self, src: Source, r: Rect, mode: Placement) -> bool {
         assert_eq!(src, self.ours());
-        src.place(r, mode)
+        #[cfg(windows)]
+        {
+            src.place(r, mode)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            unsafe { md_lab_position(r, mode) != 0 }
+        }
     }
     fn target(&mut self, src: Source, p: Point, held: u8, i: Option<&Input>) -> bool {
         assert_eq!(src, self.ours());
         // No clipboard actions or shortcuts, only this run's known test text.
         assert!(match i {
-            Some(Input::Text(s)) => s == "AppKit" || s == TEST_TEXT,
+            Some(Input::Text(s)) => s == "AppKit" || s == TEST_TEXT || s == REVERSE_TEXT,
             None | Some(Input::Button(0, _) | Input::Scroll(_, _)) => true,
             _ => false,
         });
         if i.is_some() {
             self.hits += 1;
         }
-        self.system.target(src, p, held, i)
+        #[cfg(windows)]
+        {
+            self.system.target(src, p, held, i)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let _ = (p, held);
+            if let Some(Input::Text(text)) = i {
+                let c = std::ffi::CString::new(text.as_str()).unwrap();
+                assert_ne!(unsafe { md_lab_text(c.as_ptr()) }, 0);
+                self.picture();
+            }
+            true
+        }
     }
     fn forget(&mut self, src: Source) {
         assert_eq!(src, self.ours());
+        self.mac_stream = None;
         src.forget();
     }
     fn hit(&self, p: Point) -> bool {
@@ -215,16 +278,13 @@ impl Desktop for Isolated {
         hit
     }
     fn show(&mut self, r: Rect, phase: ViewState, title: &str) {
-        if !MAC {
-            panic!("Only the Mac may present the test window");
-        }
+        assert!(!self.sends);
         self.placed = Some((r, phase));
         self.system.show(r, phase, title);
     }
     fn image(&mut self, f: &media::Frame) {
-        if !MAC {
-            panic!("Only the Mac may present the test window");
-        }
+        assert!(!self.sends);
+        #[cfg(target_os = "macos")]
         assert!(
             f.w >= 675 && f.w <= 750 && f.h > 400 && f.h <= 460,
             "incorrect DPI crop {} x {}",
@@ -240,9 +300,7 @@ impl Desktop for Isolated {
         self.system.image(f);
     }
     fn hide(&mut self, clear: bool) {
-        if !MAC {
-            panic!("Only the Mac may present the test window");
-        }
+        assert!(!self.sends);
         self.placed = None;
         self.system.hide(clear);
     }
@@ -283,6 +341,10 @@ fn run_ms(s: &mut Lab, n: u64) {
     run_until(s, n + 4000, |_| t.elapsed() >= Duration::from_millis(n));
 }
 fn main() {
+    #[cfg(target_os = "macos")]
+    if let Some(p) = std::env::var_os("MACDOWS_TEST_WORK") {
+        std::env::set_current_dir(p).unwrap();
+    }
     let mut s = Lab::new(
         Isolated::new(),
         connect(),
@@ -293,7 +355,11 @@ fn main() {
         MAC,
     );
     run_until(&mut s, 4500, |s| s.status().ready);
-    run(&mut s);
+    if reverse() {
+        reverse::run(&mut s);
+    } else {
+        run(&mut s);
+    }
     eprintln!("end to end editor test OK");
 }
 
@@ -337,7 +403,10 @@ fn run(s: &mut Lab) {
         start_time.elapsed()
     );
     run_ms(s, 570);
-    eprintln!("AppKit typing observed: {:?}", s.d.editor.text());
+    eprintln!(
+        "AppKit typing observed: {:?}",
+        s.d.editor.as_ref().unwrap().text()
+    );
     s.d.delta = Point::new(0, 145);
     run_ms(s, 40);
     s.d.buttons = 1;
@@ -354,10 +423,12 @@ fn run(s: &mut Lab) {
         text: TEST_TEXT.into(),
         at: then,
     });
-    run_until(s, 2400, |s| s.d.editor.text().contains(TEST_TEXT));
+    run_until(s, 2400, |s| {
+        s.d.editor.as_ref().unwrap().text().contains(TEST_TEXT)
+    });
     eprintln!(
         "typed in actual offscreen editor: {:?} after {:?}, {} inputs",
-        s.d.editor.text(),
+        s.d.editor.as_ref().unwrap().text(),
         then.elapsed(),
         s.d.hits
     );
@@ -381,7 +452,7 @@ fn run(s: &mut Lab) {
     let arrived = src.geometry().unwrap();
     eprintln!("editor arrived back at {arrived:?}");
     assert!(arrived.contains(Point::new(775, 254)));
-    assert!(s.d.editor.text().contains(TEST_TEXT));
+    assert!(s.d.editor.as_ref().unwrap().text().contains(TEST_TEXT));
     // The Mac closes the test link after observing the NSWindow disappear.
     let finishing = Instant::now();
     while s.step() {

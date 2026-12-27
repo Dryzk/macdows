@@ -1,4 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#[cfg(target_os = "macos")]
+mod check;
 mod cli;
 mod media;
 mod native;
@@ -23,9 +25,24 @@ const MAC: bool = cfg!(target_os = "macos");
 const PEER: &str = if MAC { "Windows" } else { "Mac" };
 
 fn main() -> std::process::ExitCode {
-    if std::env::args_os().len() > 1 && std::env::args_os().nth(1).is_some_and(|x| x == "map-edge")
-    {
-        return cli::run();
+    if let Some(arg) = std::env::args_os().nth(1) {
+        if arg == "--diagnostics" {
+            println!(
+                "Macdows {} unlocked={} accessibility={} capture={}",
+                env!("CARGO_PKG_VERSION"),
+                native::unlocked(),
+                os::access(),
+                os::screen()
+            );
+            return std::process::ExitCode::SUCCESS;
+        }
+        #[cfg(target_os = "macos")]
+        if arg == "--self-test" || arg == "--self-test-editor" {
+            return check::run(arg == "--self-test-editor");
+        }
+        if arg == "map-edge" {
+            return cli::run();
+        }
     }
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

@@ -38,6 +38,10 @@ int md_moving(MdSource s);
 int md_place(MdSource s,MdRect rect,int mode);
 int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *utf8);
 void md_forget(MdSource s);
+#ifdef __APPLE__
+int md_auxiliary(MdRect *r);
+void md_remove_auxiliary(void);
+#endif
 void *md_camera(MdSource s);
 int md_next_frame(void *camera,MdPixels *frame);
 void md_close_camera(void *camera);

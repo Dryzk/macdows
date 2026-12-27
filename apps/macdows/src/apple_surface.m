@@ -308,26 +308,23 @@ void md_view_conceal(void){
         [view orderOut:nil];
     });
 }
+static BOOL hitWindow(MdPoint p,int target){
+    if(!target||!view.isVisible||view.ignoresMouseEvents||target!=view.windowNumber)return NO;
+    NSPoint point=NSMakePoint(p.x+.5,desktopHeight()-p.y-.5);
+    return [NSWindow windowNumberAtPoint:point belowWindowWithWindowNumber:0]==target;
+}
 int md_view_at(MdPoint p){
-    int target=atomic_load(&viewNumber);if(!target)return 0;
+    int target=atomic_load(&viewNumber);
+    if(!target)return 0;
     @autoreleasepool{
-        NSArray *windows=CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
-        for(NSDictionary *w in windows){
-            if([w[(id)kCGWindowLayer] intValue]>NSStatusWindowLevel || [w[(id)kCGWindowAlpha] doubleValue]<0.01)continue;
-            CGRect bounds=CGRectZero;
-            CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)w[(id)kCGWindowBounds],&bounds);
-            if(CGRectContainsPoint(bounds,CGPointMake(p.x,p.y))){
-                BOOL match=[w[(id)kCGWindowNumber] intValue]==target;
-#ifdef MD_DESKTOP_TEST
-                if(!match)fprintf(stderr,"view behind another layer (level %d, own %d), own AppKit rect %.0f %.0f %.0f %.0f, level %ld, same id %d\n",
-                    [w[(id)kCGWindowLayer] intValue], [w[(id)kCGWindowOwnerPID] intValue]==NSProcessInfo.processInfo.processIdentifier,
-                    view.frame.origin.x,desktopHeight()-NSMaxY(view.frame),view.frame.size.width,view.frame.size.height,
-                    (long)view.level,view.windowNumber==target);
-#endif
-                return match;
-            }
-        }
-        return 0;
+        if(NSThread.isMainThread)return hitWindow(p,target);
+        __block BOOL hit=NO;
+        dispatch_semaphore_t done=dispatch_semaphore_create(0);
+        dispatch_async(dispatch_get_main_queue(),^{
+            hit=hitWindow(p,target);dispatch_semaphore_signal(done);
+        });
+        if(dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,25*NSEC_PER_MSEC)))return 0;
+        return hit;
     }
 }
 void md_shutdown(void){
@@ -343,11 +340,13 @@ void md_shutdown(void){
 #ifdef MD_DESKTOP_TEST
 // Only linked into the opt-in integration build. Exercise the real NSWindow
 // on AppKit's main thread. Events are delivered to this view alone.
+#include "../examples/desktop/editor.m"
 void md_lab_init(void){
     @autoreleasepool{
         [NSApplication sharedApplication];
-        [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
         [NSApp finishLaunching];
+        [NSApp activate];
     }
 }
 void md_lab_pump(void){

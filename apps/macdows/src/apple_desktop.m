@@ -112,14 +112,18 @@ int md_caption(MdSource s,char *out,int size){
 // bounds and title; never move an arbitrary front window if the lookup fails.
 static _Thread_local AXUIElementRef tracked;
 static _Thread_local MdSource owner;
-void md_forget(MdSource s){
+static void forgetTracked(MdSource s){
     if(tracked&&s.window==owner.window&&s.pid==owner.pid){
         CFRelease(tracked);tracked=NULL;owner=(MdSource){0};
     }
 }
+void md_forget(MdSource s){
+    forgetTracked(s);
+    md_remove_auxiliary();
+}
 static AXUIElementRef findWindow(MdSource s){
     if(tracked&&owner.window==s.window&&owner.pid==s.pid)return tracked;
-    md_forget(owner);
+    forgetTracked(owner);
     NSDictionary *w=info(s);if(!w||!AXIsProcessTrusted())return NULL;
     MdRect rect=windowRect(w);
     AXUIElementRef app=AXUIElementCreateApplication(s.pid);
@@ -178,11 +182,9 @@ int md_place(MdSource s,MdRect r,int mode){
         }
         CGPoint p=CGPointMake(r.x,r.y);
         if(mode==MD_PARK){
-            CGDirectDisplayID displays[32];uint32_t count=0;
-            CGGetActiveDisplayList(32,displays,&count);
-            CGFloat right=CGRectGetMaxX(CGDisplayBounds(CGMainDisplayID()));
-            for(unsigned i=0;i<count;i++)right=MAX(right,CGRectGetMaxX(CGDisplayBounds(displays[i])));
-            p=CGPointMake(right+36,64);
+            MdRect space;
+            if(!md_auxiliary(&space))return 0;
+            p=CGPointMake(space.x+10,space.y+50);
         }
         AXValueRef position=AXValueCreate(kAXValueCGPointType,&p);
         if(!position)return 0;

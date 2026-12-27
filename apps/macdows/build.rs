@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rerun-if-changed=examples/desktop/editor.m");
     println!("cargo:rerun-if-changed=src/native.h");
     #[cfg(windows)]
     native_windows();
@@ -38,7 +39,14 @@ fn main() {
     let out = std::env::var("OUT_DIR").unwrap();
     let lib = format!("{out}/libmacdows_apple.a");
     let mut objs = vec![];
-    for name in ["apple", "apple_camera", "apple_desktop", "apple_surface"] {
+    for name in [
+        "apple",
+        "apple_camera",
+        "apple_desktop",
+        "apple_surface",
+        "apple_display",
+        "apple_check",
+    ] {
         let src = format!("src/{name}.m");
         let obj = format!("{out}/{name}.o");
         println!("cargo:rerun-if-changed={src}");
@@ -95,7 +103,11 @@ fn native_windows() {
         let src = format!("src/{file}.cpp");
         println!("cargo:rerun-if-changed={src}");
 
-        cc::Build::new()
+        let mut build = cc::Build::new();
+        if std::env::var_os("CARGO_FEATURE_DESKTOP_TEST").is_some() {
+            build.define("MD_DESKTOP_TEST", None);
+        }
+        build
             .cpp(true)
             .file(src)
             .flag("/std:c++20")
