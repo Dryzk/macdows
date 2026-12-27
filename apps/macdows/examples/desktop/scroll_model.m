@@ -44,7 +44,23 @@ static CGEventRef position(CGEventSourceRef src){
 }
 static CGError warp(CGPoint p){warps++;cursor=p;return kCGErrorSuccess;}
 static CGError associate(boolean_t on){assert(on);restored++;return kCGErrorSuccess;}
+static void checkSample(CGEventRef event){
+    if(CGEventGetType(event)!=kCGEventScrollWheel)return;
+    CFDataRef bytes=CGEventCreateData(NULL,event);
+    assert(bytes);
+    CGEventRef copy=CGEventCreateFromData(NULL,bytes);
+    assert(copy);
+    assert(CGEventGetDoubleValueField(copy,kCGScrollWheelEventScrollCount)==1.);
+    assert(CGEventGetIntegerValueField(copy,kCGScrollWheelEventIsContinuous)==1);
+    NSEvent *e=[NSEvent eventWithCGEvent:copy];
+    assert(e.hasPreciseScrollingDeltas && e.phase==NSEventPhaseNone && e.momentumPhase==NSEventPhaseNone);
+    assert(e.scrollingDeltaY==CGEventGetIntegerValueField(event,kCGScrollWheelEventPointDeltaAxis1));
+    assert(e.scrollingDeltaX==CGEventGetIntegerValueField(event,kCGScrollWheelEventPointDeltaAxis2));
+    CFRelease(copy);
+    CFRelease(bytes);
+}
 static void toHid(CGEventTapLocation where,CGEventRef event){
+    checkSample(event);
     BOOL wheel=CGEventGetType(event)==kCGEventScrollWheel;
     assert(where==(wheel?kCGSessionEventTap:kCGHIDEventTap) && !posted);
     if(wheel){
@@ -57,6 +73,7 @@ static void toHid(CGEventTapLocation where,CGEventRef event){
     hid++;
 }
 static void toPid(pid_t destination,CGEventRef event){
+    checkSample(event);
     assert(destination==fixture.pid && !posted);
     posted=(CGEventRef)CFRetain(event);
     atPost=cursor;
@@ -169,6 +186,7 @@ static void bindingControls(void){
     // The 0.3.1 constructor did not set MD_OWN_POINTER. Use a fresh event.
     CGEventRef e=CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitPixel,2,40,0);
     assert(e);
+    assert(!CGEventGetDoubleValueField(e,kCGScrollWheelEventScrollCount));
     CGEventSetLocation(e,CGPointMake(1611,268));
     CGEventSetFlags(e,0);
     checkWheel(e,120,0,NO);

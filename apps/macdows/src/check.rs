@@ -51,11 +51,15 @@ fn clear_wheel(src: Source, child: &mut impl Write, round: u32) -> Result<(), &'
 fn wheel_result(src: Source, round: u32, name: &str, posted: bool, expected: i16) -> (u64, bool) {
     let start = Instant::now();
     let mut flags = 0;
+    let mut arrival = None;
     while start.elapsed() < Duration::from_millis(650) {
-        advance(15);
+        advance(if arrival.is_some() { 15 } else { 4 });
         flags = mouse_flags(src, round).unwrap_or(flags);
-        if flags & 32 != 0 && start.elapsed() >= Duration::from_millis(245) {
-            break;
+        if flags & 32 != 0 {
+            let seen = *arrival.get_or_insert_with(Instant::now);
+            if seen.elapsed() >= Duration::from_millis(265) {
+                break;
+            }
         }
     }
     let net = (flags >> 24) as i16;
@@ -64,7 +68,8 @@ fn wheel_result(src: Source, round: u32, name: &str, posted: bool, expected: i16
     let passed =
         posted && flags & 0x7e0 == 0x3e0 && net == expected && distance == expected.unsigned_abs();
     println!(
-        "wheel={name} posted={posted} queue={count} addressed={} window={} canvas={} exact={} wrong={} net={net} travel={distance} expected={expected} passed={passed}",
+        "wheel={name} posted={posted} observed_ms={} queue={count} addressed={} window={} canvas={} exact={} wrong={} net={net} travel={distance} expected={expected} passed={passed}",
+        arrival.map_or(-1, |t| t.duration_since(start).as_millis() as i64),
         flags & 512 != 0,
         flags & 64 != 0,
         flags & 128 != 0,
@@ -154,6 +159,7 @@ fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
     let wheel = still && src.local_target(left, native::SCROLL, -120, 0, 0, "");
     accepted &= wheel;
     let (live, hovered_ok) = wheel_result(src, 1, "hover", wheel, -40);
+    src.hover_state(true);
     clear_wheel(src, child, 2)?;
     // Exercise desktop delivery only while the disposable child is still
     // the verified, unobscured owner of this point on our temporary screen.

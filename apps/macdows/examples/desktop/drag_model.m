@@ -187,16 +187,28 @@ static void sourceTest(void){
         assert(md_local_target(fixture,title,MD_BUTTON,0,0,0,NULL));
         modelTime+=.020;
         md_check_pointer();
-        assert(!md_borrowing_pointer() && CGPointEqualToPoint(cursor,home));
+        assert(!md_borrowing_pointer() && CGRectContainsPoint(frame,cursor));
+        assert(!homeMoves && !warped);
         MdPoint delta=md_delta();
         assert(!delta.x && !delta.y && md_pointer_stream() && !jobs.count);
     }
     assert(activations==16 && presses==16 && releases==16 && scrolls==16 && moves==32);
-    assert(!warped && homeMoves==16 && localHovers==32);
+    assert(!warped && !homeMoves && localHovers==32);
+    // Reproduce a tap followed by a second tap without resetting the
+    // physical position between them. Only md_stop_pad may return home.
+    for(int i=0;i<32;i++){
+        assert(md_pointer_stream() && CGRectContainsPoint(frame,cursor));
+        assert(md_local_target(fixture,content,MD_BUTTON,0,1,MD_LEFT,NULL));
+        assert(md_local_target(fixture,content,MD_BUTTON,0,0,0,NULL));
+        modelTime+=.035;
+        md_check_pointer();
+        assert(!md_borrowing_pointer() && CGRectContainsPoint(frame,cursor));
+        assert(!homeMoves && !warped);
+    }
     assert(md_local_target(fixture,content,MD_BUTTON,0,1,MD_LEFT,NULL));
     md_end_pointer_stream();
-    assert(releases==17 && !md_borrowing_pointer() && homeMoves==16);
-    printf("Source: 32 targeted hovers, 16 scrolls, balanced drags and interrupted press, no echo\n");
+    assert(presses==49 && releases==49 && !md_borrowing_pointer() && !homeMoves);
+    printf("Source: 32 targeted hovers, 16 scrolls, 16 drags, 32 taps, one cancellation and no return echo\n");
     stopMotionTap();
     atomic_store(&driving,false);
     assert(md_source_state(fixture)==0);

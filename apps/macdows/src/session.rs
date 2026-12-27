@@ -25,14 +25,17 @@ mod tests;
 
 // Opt-in support diagnostics. Only fixed transition names and elapsed times
 // reach stderr. No screen positions, app identifiers, keystrokes or frames.
-fn route_event(label: &'static str) {
+fn route_start() -> Option<Instant> {
     static BEGIN: std::sync::LazyLock<Option<Instant>> = std::sync::LazyLock::new(|| {
         std::env::args_os()
             .nth(1)
             .is_some_and(|arg| arg == "--routing-check")
             .then(Instant::now)
     });
-    if let Some(t) = *BEGIN {
+    *BEGIN
+}
+fn route_event(label: &'static str) {
+    if let Some(t) = route_start() {
         use std::io::Write;
         let _ = writeln!(
             std::io::stderr(),
@@ -44,14 +47,18 @@ fn route_event(label: &'static str) {
 // Report only that the path was used, once per wheel burst. Never log a
 // wheel amount, direction, device, position or target.
 fn wheel_route(label: &'static str) {
+    if route_start().is_none() {
+        return;
+    }
     thread_local! {
-        static LAST: std::cell::Cell<Option<(&'static str, Instant)>> = const { std::cell::Cell::new(None) };
+        static LAST: std::cell::RefCell<std::collections::HashMap<&'static str, Instant>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
     }
     LAST.with(|last| {
-        let previous = last.replace(Some((label, Instant::now())));
-        if previous
-            .is_none_or(|(path, t)| path != label || t.elapsed() > Duration::from_millis(450))
-        {
+        // A round trip over the sender's own window alternates two paths.
+        // Rate limit each independently, including when they interleave.
+        let previous = last.borrow_mut().insert(label, Instant::now());
+        if previous.is_none_or(|t| t.elapsed() > Duration::from_millis(450)) {
             route_event(label);
         }
     });

@@ -89,6 +89,10 @@ static BOOL wheelPoints(MdSource source,int *y,int *x){
 static CGEventRef wheelEvent(MdPoint p,int y,int x){
     CGEventRef ev=CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitPixel,2,y,x);
     if(ev){
+        // One already-scaled, continuous sample. A zero count with no
+        // gesture phase is mistaken for an unprocessed mechanical wheel by
+        // Mos. Keep the sample independent of any local momentum gesture.
+        CGEventSetIntegerValueField(ev,kCGScrollWheelEventScrollCount,1);
         CGEventSetLocation(ev,CGPointMake(p.x,p.y));
         CGEventSetFlags(ev,0);
     }
@@ -512,6 +516,7 @@ typedef struct {
     MdSource source;
     MdPoint home,at;
     int buttons;
+    BOOL fromStream;
     CFAbsoluteTime restoreAt,hoverUntil,checked,last;
 } MDContact;
 static _Thread_local MDContact contact;
@@ -544,15 +549,14 @@ int md_over_source(MdSource s,MdPoint p){
     @autoreleasepool{return topOnAuxiliary(s,p);}
 }
 static void putBackPointer(void){
-    if(contact.source.pid){
+    // When the Mac is driving Windows, the auxiliary screen is already
+    // part of that trip. A mouse-up is not the end of the trip. A move back
+    // across the seam here can come back as a reverse trackpad delta.
+    // md_stop_pad will perform the one return at the actual exit position.
+    if(contact.source.pid && !contact.fromStream && !md_pointer_stream()){
         BOOL primary=CGRectContainsPoint(CGDisplayBounds(CGMainDisplayID()),CGPointMake(contact.home.x,contact.home.y));
         MdPoint here=md_pointer();
-        if(md_pointer_stream()){
-            // Finish the hover with a marked event. An unmarked warp during
-            // a swipe can be reflected back as a physical return gesture.
-            if(md_on_auxiliary(here) && (primary || md_on_auxiliary(contact.home)))
-                md_mouse(contact.home,MD_MOVE,0,0,0);
-        }else if(primary){
+        if(primary){
             if(md_on_auxiliary(here))md_return_cursor(contact.home);
             else if(CGRectContainsPoint(CGDisplayBounds(CGMainDisplayID()),CGPointMake(here.x,here.y)))
                 contact.home=here;
@@ -676,7 +680,7 @@ static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,B
             // the driver starts. Only the active stream owns that position.
             if(!CGRectContainsPoint(CGDisplayBounds(CGMainDisplayID()),CGPointMake(here.x,here.y)) &&
                !(md_pointer_stream()&&md_on_auxiliary(here)))return -1;
-            contact=(MDContact){.source=s,.home=here,.at=p};
+            contact=(MDContact){.source=s,.home=here,.at=p,.fromStream=md_pointer_stream()};
         }
     }
     CGEventRef event=mouseEvent(p,kind,a,b,held,&auxiliaryClicks);
