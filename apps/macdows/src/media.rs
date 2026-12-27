@@ -203,8 +203,11 @@ impl Encoder {
             .updated
             .replace(std::time::Instant::now())
             .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(160));
+        // A rolling resize of a photographic window is also motion. Keep
+        // the first image and all text frames at the native pixel size.
+        // refine() intentionally clears last before rebuilding a full base.
         if recent
-            && (self.last.w, self.last.h) == (self.next.w, self.next.h)
+            && self.last.w != 0
             && rect.w * rect.h > 3_000_000
             && rect.w * rect.h * 2 >= self.next.w * self.next.h
             && detailed(&self.next)
@@ -521,6 +524,46 @@ mod tests {
             final_frame = dec.decode(&p).unwrap();
         }
         assert_eq!(&**final_frame.pixels, &v);
+    }
+    #[test]
+    fn a_resizing_photo_recovers_the_final_dimensions_even_on_an_idle_stream() {
+        let (w, h) = (2149, 1411);
+        let pixels: Vec<u8> = (0..w * h * 4)
+            .map(|n| ((n * 17 + n / 235) % 251) as u8)
+            .collect();
+        let mut e = Encoder::default();
+        let mut d = Decoder::default();
+        let seed = [120; 32 * 32 * 4];
+        let b = e
+            .encode(&Shot {
+                bytes: &seed,
+                w: 32,
+                h: 32,
+                stride: 32 * 4,
+            })
+            .unwrap()
+            .unwrap();
+        d.decode(&b).unwrap();
+        for height in [h - 2, h] {
+            e.updated = Some(std::time::Instant::now());
+            let p = e
+                .encode(&Shot {
+                    bytes: &pixels,
+                    w,
+                    h: height,
+                    stride: w * 4,
+                })
+                .unwrap()
+                .unwrap();
+            let f = d.decode(&p).unwrap();
+            assert_eq!((f.w, f.h), (w / 2, height / 2));
+        }
+        let mut f = d.decode(&e.refine().unwrap()).unwrap();
+        assert_eq!((f.w, f.h), (w, h));
+        while let Some(b) = e.refine() {
+            f = d.decode(&b).unwrap();
+        }
+        assert_eq!(&**f.pixels, &pixels);
     }
     #[test]
     fn accepts_stride_resize_and_jpeg_rejects_damaged_layouts() {

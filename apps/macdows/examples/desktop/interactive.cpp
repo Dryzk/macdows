@@ -9,7 +9,7 @@
 namespace {
 struct Totals {
     unsigned down=0,up=0,moves=0,right=0,wheels=0,clicks=0,doubles=0;
-    bool typing=false;
+    bool typing=false,hover=false;
 } counts;
 HWND edit{},button{};
 HFONT titleFont{},textFont{};
@@ -55,14 +55,14 @@ void paint(HWND h){
     RECT client{};GetClientRect(h,&client);
     FillRect(dc,&client,(HBRUSH)GetStockObject(WHITE_BRUSH));
     auto frame=canvas(h);
-    auto blue=CreateSolidBrush(RGB(39,79,206));
+    auto blue=CreateSolidBrush(counts.hover?RGB(5,123,102):RGB(39,79,206));
     FillRect(dc,&frame,blue);DeleteObject(blue);
     draw(dc,box(20,10,490,48),L"拖到 Mac 后，用鼠标或触控板操作",titleFont,RGB(19,37,71));
-    draw(dc,box(39,78,438,35),L"在蓝色区域内点击、双击、拖动或滚动",textFont,RGB(255,255,255));
+    draw(dc,box(39,78,438,35),counts.hover?L"已收到悬浮　试试点击、双击、拖动或滚动":L"将鼠标移入蓝色区域，悬浮时会变绿",textFont,RGB(255,255,255));
     wchar_t s[128]{};
     swprintf_s(s,L"按下 %u　松开 %u　双击 %u　右键 %u",counts.down,counts.up,counts.doubles,counts.right);
     draw(dc,box(39,119,438,32),s,textFont,RGB(255,255,255));
-    swprintf_s(s,L"拖动 %u　滚轮 %u",counts.moves,counts.wheels);
+    swprintf_s(s,L"拖动 %u　滚轮 %u　客户区 %ld × %ld px",counts.moves,counts.wheels,client.right,client.bottom);
     draw(dc,box(39,154,438,32),s,textFont,RGB(255,255,255));
     MONITORINFO mon{sizeof(mon)};
     GetMonitorInfoW(MonitorFromWindow(h,MONITOR_DEFAULTTONEAREST),&mon);
@@ -97,6 +97,10 @@ LRESULT CALLBACK handler(HWND h,UINT m,WPARAM w,LPARAM l){
             if(LOWORD(w)==101 && HIWORD(w)==EN_CHANGE)counts.typing=true;
             InvalidateRect(h,nullptr,FALSE);return 0;
         case WM_PAINT:paint(h);return 0;
+        case WM_MOUSELEAVE:{
+            if(counts.hover){counts.hover=false;auto r=canvas(h);InvalidateRect(h,&r,FALSE);}
+            return 0;
+        }
         case WM_ERASEBKGND:return TRUE;
         case WM_DESTROY:
             if(textFont)DeleteObject(textFont);
@@ -106,6 +110,17 @@ LRESULT CALLBACK handler(HWND h,UINT m,WPARAM w,LPARAM l){
         case WM_MOUSEWHEEL:case WM_MOUSEMOVE:case WM_LBUTTONUP:{
             POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
             auto hit=canvas(h);
+            if(m==WM_MOUSEMOVE){
+                bool inside=PtInRect(&hit,p)!=0;
+                if(inside!=counts.hover){
+                    counts.hover=inside;
+                    if(inside){
+                        TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,h,0};
+                        TrackMouseEvent(&track);
+                    }
+                    InvalidateRect(h,&hit,FALSE);
+                }
+            }
             if(m==WM_MOUSEWHEEL)ScreenToClient(h,&p);
             if(!PtInRect(&hit,p)&&GetCapture()!=h)return DefWindowProcW(h,m,w,l);
             if(m==WM_MOUSEWHEEL)counts.wheels++;

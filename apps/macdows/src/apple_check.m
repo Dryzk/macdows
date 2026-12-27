@@ -2,6 +2,7 @@
 // reads the clipboard, or forwards user input. It closes automatically.
 #import <AppKit/AppKit.h>
 #import <unistd.h>
+#import <poll.h>
 #import "native.h"
 
 // Deliberately lacks buttons or AX actions. This verifies that custom-drawn
@@ -10,6 +11,9 @@
 @property unsigned received;
 @end
 @implementation MDCheckCanvas
+- (void)mouseEntered:(NSEvent *)e {
+    if(!self.received)self.window.title=@"Macdows · hover";
+}
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (void)record:(NSEvent *)e bit:(unsigned)bit {
     NSPoint q=[self convertPoint:e.locationInWindow fromView:nil];
@@ -46,7 +50,7 @@ void md_editor_check(void){
     @autoreleasepool{
         md_check_init();
         NSWindow *test=[[NSWindow alloc] initWithContentRect:NSMakeRect(240,220,570,320)
-            styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskResizable
+            styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskResizable|NSWindowStyleMaskMiniaturizable
             backing:NSBackingStoreBuffered defer:NO];
         test.releasedWhenClosed=NO;
         test.animationBehavior=NSWindowAnimationBehaviorNone;
@@ -59,15 +63,24 @@ void md_editor_check(void){
         [test.contentView addSubview:editor];
         MDCheckCanvas *canvas=[[MDCheckCanvas alloc] initWithFrame:NSMakeRect(80,60,260,180)];
         [test.contentView addSubview:canvas];
+        [canvas addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
+            options:NSTrackingMouseEnteredAndExited|NSTrackingActiveAlways|NSTrackingInVisibleRect
+            owner:canvas userInfo:nil]];
         [test makeFirstResponder:editor];
         [test orderFrontRegardless];
         [test display];
         printf("%ld\n",(long)test.windowNumber);fflush(stdout);
-        CFAbsoluteTime deadline=CFAbsoluteTimeGetCurrent()+12;
+        CFAbsoluteTime deadline=CFAbsoluteTimeGetCurrent()+20;
         BOOL ok=NO;
         unsigned last=0;
-        while(test.visible && CFAbsoluteTimeGetCurrent()<deadline){
+        while((test.visible||test.miniaturized) && CFAbsoluteTimeGetCurrent()<deadline){
             md_check_pump();
+            // The self-test's private pipe may only minimize this child.
+            struct pollfd fd={.fd=STDIN_FILENO,.events=POLLIN};
+            if(ok && poll(&fd,1,0)>0 && (fd.revents&POLLIN)){
+                char cmd;
+                if(read(fd.fd,&cmd,1)==1 && cmd=='m')[test miniaturize:nil];
+            }
             if(last!=canvas.received){
                 last=canvas.received;
                 test.title=[NSString stringWithFormat:@"Macdows · mouse %u",last];

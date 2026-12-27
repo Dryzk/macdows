@@ -124,3 +124,54 @@ fn queued_drag_positions_collapse_before_release_without_an_old_slice_after_drop
     );
     assert!(p.a.out.as_ref().unwrap().parked);
 }
+
+#[test]
+fn stale_source_dimensions_do_not_drop_a_valid_returning_window() {
+    for mac in [true, false] {
+        let mut p = Pair::new(mac, Edge::Right);
+        p.transfer();
+        p.back();
+        let id = p.a.out.as_ref().unwrap().id;
+        let old = Rect::new(50, 80, 920, 560);
+        let here = Grab::new(old, Point::new(510, 110));
+        let there = here.on(p.a.d.s, p.b.d.s);
+        let mut carry = Carry { id, here, there };
+        carry.id += 2;
+        assert!(!p.a.attach(carry));
+        carry.id = id;
+        assert!(p.a.attach(carry));
+        let c = p.a.hand.unwrap().c;
+        assert_eq!(c.here.original.w, EDITOR.w);
+        assert_eq!(c.here.original.h, EDITOR.h);
+        assert!(c.here.offset.distance(Point::new(305, 19)) <= 1);
+    }
+}
+
+#[test]
+fn dragging_a_maximized_view_restores_the_original_layout_on_drop() {
+    for mac in [true, false] {
+        let mut p = Pair::new(mac, Edge::Right);
+        p.transfer();
+        p.back();
+        let initial = p.b.d.visible.unwrap().0;
+        p.b.command(Command::Zoom);
+        p.until(|p| {
+            p.a.d.foreground.unwrap().w > EDITOR.w + 300
+                && p.b.view.as_ref().unwrap().original.w > EDITOR.w + 300
+        });
+        let work = p.b.d.s.work;
+        let start = Point::new(work.x + work.w / 2, work.y + p.b.d.s.px(16));
+        let finish = Point::new(start.x + 38, start.y + 115);
+        p.b.view_press(start, 0, false, false);
+        p.b.drag(finish);
+        p.b.view_release(finish, 0);
+        assert!(!p.b.status().zoomed);
+        let visible = p.b.d.visible.unwrap().0;
+        assert_eq!((visible.w, visible.h), (initial.w, initial.h));
+        p.until(|p| {
+            let r = p.a.d.foreground.unwrap();
+            (r.w - EDITOR.w).abs() <= 1 && (r.h - EDITOR.h).abs() <= 1
+        });
+        assert_eq!(p.a.d.moves.last().unwrap().1, Placement::Resize);
+    }
+}

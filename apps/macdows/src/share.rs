@@ -61,6 +61,7 @@ pub(super) struct Portal {
     pub focus: bool,
     pub minimized: bool,
     zoomed: Option<Rect>,
+    reflow_on_drop: bool,
     held: u8,
     cursor: Point,
     last_title: Option<(Instant, Point)>,
@@ -400,6 +401,7 @@ impl<D: Desktop> Session<D> {
                     if let Some(r) = v.zoomed.take() {
                         let at = v.rect.map(start, r);
                         g = Grab::new(r, at);
+                        v.reflow_on_drop = true;
                     }
                     let offset = g.original.at(0, 0).map(g.offset, v.original.at(0, 0));
                     let c = Carry {
@@ -500,25 +502,35 @@ impl<D: Desktop> Session<D> {
         self.probe = None;
         Some(hand.c.reversed())
     }
-    pub(super) fn attach(&mut self, c: Carry) -> bool {
+    pub(super) fn attach(&mut self, mut c: Carry) -> bool {
         if !c.valid() || self.hand.is_some() {
             return false;
         }
-        let same = |a: Rect, b: Rect| a.w == b.w && a.h == b.h;
+        // The app can finish a pending resize (or a DPI change) between
+        // the grab and handoff. Its identity comes from the offer, never
+        // from geometry. Rebase the grab on our last confirmed dimensions.
+        let rebase = |grab: &mut Grab, r: Rect| {
+            if grab.original.w != r.w || grab.original.h != r.h {
+                grab.offset = grab.original.at(0, 0).map(grab.offset, r.at(0, 0));
+                grab.original = r;
+            }
+        };
         if let Some(v) = &mut self.view
             && v.id == c.id
         {
-            if !same(c.there.original, v.original) {
+            if !good_size(c.there.original.w, c.there.original.h) {
                 return false;
             }
+            rebase(&mut c.there, v.original);
             v.zoomed = None;
         } else if let Some(o) = &mut self.out
             && o.id == c.id
             && o.detached
         {
-            if !same(c.here.original, o.size) {
+            if !good_size(c.here.original.w, c.here.original.h) || o.state.asleep {
                 return false;
             }
+            rebase(&mut c.here, o.size);
             o.parked = false;
             o.wants_park = false;
             o.landing = None;
@@ -553,7 +565,21 @@ impl<D: Desktop> Session<D> {
             && v.id == id
         {
             v.place(&mut self.d, final_rect, Some(ViewState::Drop));
+            // Fit an oversized source to the destination's work area by
+            // asking the native application to lay out its content there.
+            let from = if v.state.scale > 0 {
+                v.state.scale
+            } else {
+                self.peer.unwrap().screen.scale
+            };
+            let to = self.here.screen.scale;
+            v.reflow_on_drop |= state::convert(v.original.w, from, to) > final_rect.w + 2
+                || state::convert(v.original.h, from, to) > final_rect.h + 2;
+            let reflow = v.frame && std::mem::take(&mut v.reflow_on_drop);
             self.send(Msg::Place(id, hand.c.there.original, Aspect::Drop));
+            if reflow {
+                self.request_size(0, true);
+            }
         } else {
             // A native drag released before the cursor crossed belongs to its OS.
             self.end(id, (!hand.native).then_some(final_rect), true);
@@ -584,6 +610,7 @@ impl<D: Desktop> Session<D> {
                     minimized: false,
                     focus: false,
                     zoomed: None,
+                    reflow_on_drop: false,
                     held: 0,
                     cursor: Point::default(),
                     last_title: None,
@@ -846,7 +873,11 @@ impl<D: Desktop> Session<D> {
             if !v.frame {
                 v.frame = true;
                 v.present(&mut self.d);
+                let reflow = v.interactive() && std::mem::take(&mut v.reflow_on_drop);
                 self.send(Msg::Presented(id));
+                if reflow {
+                    self.request_size(0, true);
+                }
             }
         }
         if !self.track_source() {

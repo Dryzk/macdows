@@ -6,7 +6,7 @@ use crate::{
 };
 use macdows_core::Point;
 use std::{
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Write},
     process::{Command, ExitCode, Stdio},
     time::{Duration, Instant},
 };
@@ -41,12 +41,19 @@ fn frame(cam: &mut Camera, ms: u64) -> Option<Vec<u8>> {
     }
     None
 }
-fn verify(src: Source) -> Result<(), &'static str> {
+fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
     advance(380);
     let r = src.geometry().ok_or("editor unavailable")?;
+    let began = Instant::now();
     let mut cam = Camera::new(src).ok_or("ScreenCaptureKit could not start")?;
     let preview = frame(&mut cam, 2300).ok_or("ScreenCaptureKit didn't deliver a frame")?;
-    println!("preview={} bytes; editor={}x{}", preview.len(), r.w, r.h);
+    println!(
+        "preview={} bytes; editor={}x{} first_frame_ms={}",
+        preview.len(),
+        r.w,
+        r.h,
+        began.elapsed().as_millis()
+    );
     let start = Instant::now();
     if !src.place(r, Placement::Park) {
         return Err("the editor declined the move");
@@ -67,6 +74,19 @@ fn verify(src: Source) -> Result<(), &'static str> {
     let left = Point::new(131, at.h - 134);
     let right = Point::new(223, at.h - 134);
     let initial = unsafe { md_click_count() };
+    let hover_sent = src.local_target(left, native::MOVE, 0, 0, 0, "");
+    let until = Instant::now() + Duration::from_millis(350);
+    while src.title() != "Macdows · hover" && Instant::now() < until {
+        advance(10);
+    }
+    let hovered = hover_sent
+        && native::borrowed()
+        && src.title() == "Macdows · hover"
+        && native::pointer().distance(Point::new(at.x + left.x, at.y + left.y)) <= 2;
+    src.hover_state(false);
+    advance(30);
+    let left_hover = !native::borrowed() && unsafe { md_click_count() } == initial;
+    println!("hover={hovered} hover_released={left_hover}");
     for (p, kind, a, b, held) in [
         (left, native::BUTTON, 0, 1, 1),
         (right, native::MOVE, 0, 0, 1),
@@ -128,8 +148,61 @@ fn verify(src: Source) -> Result<(), &'static str> {
         "typed_and_focused={visible} frame_updated={changed} pointer_returned={}",
         !native::borrowed()
     );
-    if !visible || !changed {
+    if !visible || !changed || native::borrowed() {
         return Err("window input or redraw missing");
+    }
+    let mut larger = at;
+    larger.w += 110;
+    larger.h += 66;
+    let began = Instant::now();
+    if !src.place(larger, Placement::Resize) {
+        return Err("editor refused resize");
+    }
+    let mut resized = false;
+    let mut scaled = false;
+    while began.elapsed() < Duration::from_millis(1600) {
+        advance(12);
+        resized = src
+            .geometry()
+            .is_some_and(|s| (s.w - larger.w).abs() <= 2 && (s.h - larger.h).abs() <= 2);
+        if let Ok(Some(f)) = cam.next_frame() {
+            scaled |= [1, 2].iter().any(|scale| {
+                (f.w as i32 - larger.w * scale).abs() <= 4
+                    && (f.h as i32 - larger.h * scale).abs() <= 4
+            });
+        }
+        if resized && scaled {
+            break;
+        }
+    }
+    println!(
+        "native_resized={resized} capture_resized={scaled} resize_ms={}",
+        began.elapsed().as_millis()
+    );
+    drop(cam);
+    child
+        .write_all(b"m")
+        .map_err(|_| "self-test child unavailable")?;
+    let deadline = Instant::now() + Duration::from_millis(1300);
+    while src.minimized() != Some(true) && Instant::now() < deadline {
+        advance(20);
+    }
+    let minimized = src.minimized() == Some(true);
+    let requested = minimized && src.reopen();
+    let deadline = Instant::now() + Duration::from_millis(1300);
+    while requested && src.minimized() != Some(false) && Instant::now() < deadline {
+        advance(20);
+    }
+    let reopened = requested && src.minimized() == Some(false) && src.geometry().is_some();
+    println!("minimized={minimized} reopened={reopened}");
+    if !hovered || !left_hover {
+        return Err("native hover missing");
+    }
+    if !resized || !scaled {
+        return Err("source or capture size did not follow");
+    }
+    if !reopened {
+        return Err("minimize / reopen failed");
     }
     Ok(())
 }
@@ -143,6 +216,7 @@ fn test() -> Result<(), &'static str> {
     let me = std::env::current_exe().map_err(|_| "missing binary")?;
     let mut child = Command::new(me)
         .arg("--self-test-editor")
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|_| "cannot start test window")?;
@@ -169,7 +243,10 @@ fn test() -> Result<(), &'static str> {
             }
             advance(30);
         };
-        let result = verify(src);
+        let result = verify(src, child.stdin.as_mut().ok_or("missing editor pipe")?);
+        if let Some(actual) = src.geometry() {
+            let _ = src.place(home.at(actual.x, actual.y), Placement::Resize);
+        }
         let back = src.place(home, Placement::Restore);
         advance(150);
         src.forget();
