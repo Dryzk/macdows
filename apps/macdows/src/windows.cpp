@@ -56,6 +56,7 @@ HWND child(HWND root,POINT screen){
 }
 struct Route {
     HWND root{},lastClick{},grab{},hover{};
+    HWND keyboard{},keyboardRoot{};
     DWORD lastTime{};
     MdPoint down{};
     int lastButton{-1};
@@ -259,6 +260,20 @@ int md_shape(MdSource s,MdPoint pos){
     if(!_wcsicmp(name,L"SysLink"))return MD_HAND;
     return MD_ARROW;
 }
+// The control bar may take keyboard focus back while the real mouse stays
+// over the source. Save only a verified HWND, never a control's contents.
+void md_remember_focus(MdSource s){
+    HWND root=checked(s);
+    if(!root||GetForegroundWindow()!=root)return;
+    if(route.root!=root){route={};route.root=root;}
+    HWND content=controls::bridge.keyboardRoot(root);
+    GUITHREADINFO g{sizeof(g)};
+    route.keyboardRoot=content;
+    route.keyboard=nullptr;
+    if(GetGUIThreadInfo(GetWindowThreadProcessId(content,nullptr),&g)&&
+       owned(content,g.hwndFocus)&&GetForegroundWindow()==root)
+        route.keyboard=g.hwndFocus;
+}
 int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *utf8){
     HWND root=checked(s);
     if(!root||!IsWindowVisible(root)||IsIconic(root)) return 0;
@@ -286,14 +301,16 @@ int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *u
         handled=controls::bridge.route(s,root,p,kind,a,b);
     }
     if(handled>=0)return handled;
-    HWND target=owned(root,route.grab)?route.grab:child(root,p);
     if(kind==MD_KEY||kind==MD_TEXT){
+        // Hover and scrolling do not move the caret. Do not use the child at
+        // the pointer as a keyboard fallback, even when the original lost focus.
         HWND content=controls::bridge.keyboardRoot(root);
-        if(content!=root)target=child(content,p);
+        HWND target=nullptr;
         GUITHREADINFO info{sizeof(info)};
         if(GetGUIThreadInfo(GetWindowThreadProcessId(content,nullptr),&info)&&owned(content,info.hwndFocus))target=info.hwndFocus;
+        else if(route.keyboardRoot==content)target=route.keyboard;
         else if(owned(content,route.lastClick))target=route.lastClick;
-        if(!owned(content,target)||!IsWindowEnabled(target))return 0;
+        if(!owned(content,target)||!IsWindowEnabled(target)||!IsWindowVisible(target)||checked(s)!=root)return 0;
         if(kind==MD_TEXT){
             auto text=wide(utf8);
             if(text.empty())return 0;
@@ -323,6 +340,7 @@ int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *u
         LPARAM params=1|(MapVirtualKeyW(key,MAPVK_VK_TO_VSC)<<16);
         return PostMessageW(target,WM_KEYDOWN,key,params)&&PostMessageW(target,WM_KEYUP,key,params|0xc0000000);
     }
+    HWND target=owned(root,route.grab)?route.grab:child(root,p);
     int flags=((held&MD_LEFT)?MK_LBUTTON:0)|((held&MD_RIGHT)?MK_RBUTTON:0)|((held&MD_MIDDLE)?MK_MBUTTON:0);
     if(!owned(root,target)||!IsWindowEnabled(target))return 0;
     // The captured frame uses DWM physical pixels. lParam is expressed in
@@ -360,6 +378,7 @@ int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *u
         if(route.lastClick==target && route.lastButton==a && when-route.lastTime<GetDoubleClickTime()
            && abs(pos.x-route.down.x)<GetSystemMetrics(SM_CXDOUBLECLK) && abs(pos.y-route.down.y)<GetSystemMetrics(SM_CYDOUBLECLK)
            && (GetClassLongPtrW(target,GCL_STYLE)&CS_DBLCLKS))msg=dbl[a];
+        route.keyboard=route.keyboardRoot=nullptr;
         route.grab=target;route.lastClick=target;route.down=pos;route.lastButton=a;
         route.lastTime=msg==dbl[a]?0:when;
     }else if(!held)route.grab=nullptr;
@@ -385,18 +404,14 @@ int md_unlocked(){
     CloseDesktop(desk);
     return ok && _wcsicmp(name,L"Default")==0;
 }
-void md_keyboard(int key,int mods,const char *utf8){
+void md_shortcut(int key,int mods){
     std::vector<INPUT> list;
     auto add=[&](WORD vk,WORD scan,DWORD flags){
         INPUT in{};in.type=INPUT_KEYBOARD;
         in.ki.wVk=vk;in.ki.wScan=scan;in.ki.dwFlags=flags;
         list.push_back(in);
     };
-    if(!key){
-        for(auto ch:wide(utf8)){
-            add(0,ch,KEYEVENTF_UNICODE);add(0,ch,KEYEVENTF_UNICODE|KEYEVENTF_KEYUP);
-        }
-    }else{
+    if(key){
         auto vk=(WORD)winKey(key);if(!vk)return;
         WORD control=(mods&(MD_PRIMARY|MD_CTRL))?VK_CONTROL:0;
         WORD shift=(mods&MD_SHIFT)?VK_SHIFT:0;

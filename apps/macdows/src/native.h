@@ -29,7 +29,6 @@ int md_buttons(void);
 void md_place_cursor(MdPoint p);
 // Normal desktop input, used only by the paired machine's active cursor.
 void md_mouse(MdPoint p,int kind,int a,int b,int held);
-void md_keyboard(int key,int modifiers,const char *utf8);
 void md_physical(int code,int down);
 int md_unlocked(void);
 // Native source window. All changes revalidate both the window ID and owner.
@@ -62,6 +61,8 @@ int md_shape(MdSource s,MdPoint point);
 void md_view_shape(int value);
 #ifdef _WIN32
 void md_interacting(MdSource s);
+void md_remember_focus(MdSource s);
+void md_shortcut(int key,int modifiers);
 int md_windows_slot(MdRect *out);
 int md_is_zako(int x,int y);
 int md_pad_active(void);
@@ -74,6 +75,7 @@ void md_hover_state(MdSource s,int keep);
 #ifdef __APPLE__
 int md_drive_buttons(void);
 int md_pointer_stream(void);
+void md_resume_source_keys(MdSource s);
 void md_end_pointer_stream(void);
 int md_on_auxiliary(MdPoint p);
 void md_check_pointer(void);
@@ -103,6 +105,7 @@ void md_view_hide(void);
 void md_view_conceal(void);
 void md_view_minimize(void);
 void md_view_focus(MdPoint p);
+int md_view_focused(void);
 int md_view_at(MdPoint p);
 #ifdef __cplusplus
 }

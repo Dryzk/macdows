@@ -117,6 +117,18 @@ static void requestKeys(uintptr_t epoch){
         [pad makeKeyWindow];
     });
 }
+void md_resume_source_keys(MdSource s){
+    uintptr_t epoch=atomic_load(&tapEpoch);
+    if(!ownsPointer(epoch))return;
+    // frontSource can activate the original after the tap's mouse-down.
+    // Resume just the nonactivating keyboard panel for that same handoff.
+    dispatch_async(dispatch_get_main_queue(),^{
+        if(!pad||!ownsPointer(epoch)||pad.isKeyWindow||md_drive_buttons())return;
+        if(NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier!=s.pid)return;
+        [pad orderFrontRegardless];
+        [pad makeKeyWindow];
+    });
+}
 static int scrollAmount(CGEventRef event,CGEventField pixels,CGEventField lines){
     BOOL precise=CGEventGetIntegerValueField(event,kCGScrollWheelEventIsContinuous)!=0;
     double n=CGEventGetDoubleValueField(event,precise?pixels:lines);
@@ -259,7 +271,7 @@ static void scroll(int target,NSEvent *e,int x,int y){
     md_emit(target,MD_SCROLL,v,h,x,y,NULL);
 }
 static void sendPhysical(NSEvent *e){
-    if(!pad.isKeyWindow || !atomic_load(&driving) || atomic_load(&onOriginal))return;
+    if(!pad.isKeyWindow || !atomic_load(&driving))return;
     if(e.keyCode==kVK_Escape){
         if(e.type==NSEventTypeKeyDown)md_emit(MD_PAD,MD_DISMISS,0,0,0,0,NULL);
         return;
@@ -317,7 +329,12 @@ static void startRelative(void);
     sendPhysical(e);return YES;
 }
 - (void)sendEvent:(NSEvent *)e{
-    if(!atomic_load(&driving)||atomic_load(&onOriginal))return;
+    if(!atomic_load(&driving))return;
+    if(atomic_load(&onOriginal)){
+        if(e.type==NSEventTypeKeyUp||e.type==NSEventTypeKeyDown||e.type==NSEventTypeFlagsChanged)
+            sendPhysical(e);
+        return;
+    }
     // The tap owns mouse edges. Do not duplicate a queued AppKit click.
     if(atomic_load(&usingMotionTap)&&e.type<64&&(pointerMask()&CGEventMaskBit(e.type)))return;
     switch(e.type){
@@ -382,6 +399,7 @@ static int specialKey(int vk){
 - (BOOL)canBecomeKeyWindow{return self.phase!=MD_TRANSIT;}
 - (void)miniChanged:(NSNotification *)n{
     if(self.stopping||self.phase!=MD_WINDOW)return;
+    if(self.isMiniaturized)[textView cancelComposition];
     atomic_store(&viewNumber,self.isMiniaturized?0:(int)self.windowNumber);
     if(!self.isMiniaturized)stillDetail();
     md_emit(MD_VIEW,MD_MINIMIZED,self.isMiniaturized,0,0,0,NULL);
@@ -393,13 +411,14 @@ static int specialKey(int vk){
 - (BOOL)canBecomeMainWindow{return self.phase!=MD_TRANSIT;}
 - (NSRect)constrainFrameRect:(NSRect)frame toScreen:(NSScreen *)screen{return frame;}
 - (void)resignKeyWindow{
+    [textView cancelComposition];
     [super resignKeyWindow];
     if(self.stopping)return;
-    [textView.inputContext discardMarkedText];[textView unmarkText];
     md_emit(MD_VIEW,MD_BLUR,0,0,0,0,NULL);
 }
 - (void)becomeKeyWindow{
     [super becomeKeyWindow];
+    textView.suspended=NO;
     md_emit(MD_VIEW,MD_ACTIVATE,0,0,0,0,NULL);
 }
 - (void)performClose:(id)sender{md_emit(MD_VIEW,MD_DISMISS,1,0,0,0,NULL);}
@@ -412,7 +431,7 @@ static int specialKey(int vk){
     return [super performKeyEquivalent:e];
 }
 - (void)keyDown:(NSEvent *)e{
-    if(!self.isKeyWindow||!NSApp.isActive)return;
+    if(self.phase!=MD_WINDOW||![textView canCompose])return;
     if([textView hasMarkedText]){[textView keyDown:e];return;}
     int who=MD_VIEW;
     if(e.keyCode==kVK_Escape){md_emit(who,MD_DISMISS,0,0,0,0,NULL);return;}
@@ -447,9 +466,11 @@ static int specialKey(int vk){
             scroll(MD_VIEW,e,x,y);return;
         }
         if(down){
+            if(textView.hasMarkedText)[textView cancelComposition];
             if(!self.isKeyWindow)[self makeKeyAndOrderFront:nil];
             textView.insertion=e.locationInWindow;
             [self makeFirstResponder:textView];
+            textView.suspended=NO;
         }
         if(move){
             if(e.type==NSEventTypeMouseMoved)updateCursor();
@@ -527,8 +548,8 @@ int md_direct_begin(MdSource src,MdPoint at){
         if(!pad||!atomic_load(&driving)||!atomic_load(&onOriginal))return;
         stopRelative();
         unhideCursor();
-        // Yield key status so the original can receive the physical click.
-        [pad orderOut:nil];
+        // Hover alone must not yield the keyboard. A physical click can
+        // still activate the original and release the panel's key status.
         if(!md_buttons()&&md_over_source(src,at))md_return_cursor(at);
     });
     return 1;
@@ -660,6 +681,7 @@ void md_view_position(MdRect r,int phase,const char *name){
             NSString *title=job.title;
             if(title && ![view.title isEqualToString:title])view.title=title;
             BOOL transit=phase==MD_TRANSIT;
+            if(transit&&view.phase!=MD_TRANSIT)[textView cancelComposition];
             if(view.ignoresMouseEvents!=transit)view.ignoresMouseEvents=transit;
             if(view.hasShadow==transit)view.hasShadow=!transit;
             view.phase=phase;
@@ -673,6 +695,7 @@ void md_view_position(MdRect r,int phase,const char *name){
                 [view makeKeyAndOrderFront:nil];
                 [view makeFirstResponder:textView];
                 [NSApp activate];
+                textView.suspended=NO;
                 view.phase=MD_WINDOW;
             }else if(!view.isVisible && !view.isMiniaturized)[view orderFrontRegardless];
             atomic_store(&viewNumber,transit?0:(int)view.windowNumber);
@@ -713,6 +736,7 @@ void md_view_hide(void){
     sealPosition();
     atomic_store(&viewNumber,0);
     dispatch_async(dispatch_get_main_queue(),^{
+        [textView cancelComposition];
         view.phase=MD_TRANSIT;
         [view orderOut:nil];
         clearPicture();atomic_store(&viewNumber,0);
@@ -722,11 +746,31 @@ void md_view_focus(MdPoint p){
     sealPosition();
     dispatch_async(dispatch_get_main_queue(),^{
         if(!view||!view.visible||view.isMiniaturized||view.phase!=MD_WINDOW)return;
+        if(textView.hasMarkedText)[textView cancelComposition];
         NSPoint at=NSMakePoint(p.x,desktopHeight()-p.y);
         textView.insertion=[view convertPointFromScreen:at];
-        if(!view.isKeyWindow){[view makeKeyAndOrderFront:nil];[NSApp activate];}
+        if(!view.isKeyWindow)[view makeKeyAndOrderFront:nil];
+        if(!NSApp.active)[NSApp activate];
         [view makeFirstResponder:textView];
+        textView.suspended=NO;
+        [textView.inputContext invalidateCharacterCoordinates];
     });
+}
+static BOOL viewerOwnsKeys(void){
+    return view&&view.phase==MD_WINDOW&&!view.stopping&&[textView canCompose];
+}
+int md_view_focused(void){
+    if(!atomic_load(&viewNumber))return 0;
+    @autoreleasepool{
+        if(NSThread.isMainThread)return viewerOwnsKeys();
+        __block BOOL focused=NO;
+        dispatch_semaphore_t done=dispatch_semaphore_create(0);
+        dispatch_async(dispatch_get_main_queue(),^{
+            focused=viewerOwnsKeys();dispatch_semaphore_signal(done);
+        });
+        if(dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,8*NSEC_PER_MSEC)))return 0;
+        return focused;
+    }
 }
 void md_view_minimize(void){
     sealPosition();
@@ -736,6 +780,7 @@ void md_view_conceal(void){
     sealPosition();
     atomic_store(&viewNumber,0);
     dispatch_async(dispatch_get_main_queue(),^{
+        [textView cancelComposition];
         view.phase=MD_TRANSIT;
         [view orderOut:nil];
     });
@@ -765,6 +810,7 @@ void md_shutdown(void){
     atomic_store(&driving,false);
     dispatch_async(dispatch_get_main_queue(),^{
         finishPad();pad.stopping=YES;view.stopping=YES;
+        [textView cancelComposition];
         if(view)[NSNotificationCenter.defaultCenter removeObserver:view];
         clearPicture();
         [pad close];[view close];pad=nil;view=nil;textView=nil;

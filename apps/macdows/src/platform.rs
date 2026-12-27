@@ -291,6 +291,9 @@ pub trait Desktop {
     fn image(&mut self, f: &Frame);
     fn hide(&mut self, clear: bool);
     fn focus_view(&mut self, _p: Point) {}
+    fn view_focused(&self) -> bool {
+        true
+    }
     fn minimize(&mut self);
 }
 
@@ -390,8 +393,8 @@ impl Desktop for System {
     fn input(&mut self, p: Point, held: u8, action: Option<&Input>) {
         match action {
             Some(Input::Physical(scan, down)) => native::physical(*scan, *down),
-            Some(Input::Text(t)) => native::keyboard(0, 0, t),
-            Some(Input::Key(k, m)) => native::keyboard(*k, *m, ""),
+            // Committed text and editing commands require a specific source.
+            Some(Input::Text(_) | Input::Key(_, _)) => {}
             _ => {
                 let (kind, a, b, _) = command(action);
                 native::mouse(p, kind, a, b, held);
@@ -509,6 +512,9 @@ impl Desktop for System {
     }
     fn focus_view(&mut self, p: Point) {
         native::focus_view(p)
+    }
+    fn view_focused(&self) -> bool {
+        native::view_focused()
     }
     fn minimize(&mut self) {
         native::minimize()

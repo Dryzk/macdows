@@ -318,13 +318,13 @@ int md_local_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const c
             if(!PtInRect(&r,p))return 0;
             int ret=extension::mouse.send(s,root,p,slot,kind,a,b);
             if(ret>=0)return ret;
-        }else if((kind==MD_KEY||kind==MD_TEXT)&&GetForegroundWindow()==root&&md_unlocked()){
+        }else if(kind==MD_KEY&&GetForegroundWindow()==root&&md_unlocked()){
             RECT r=bounds(root);
             GUITHREADINFO gui{sizeof(gui)};
             if(extension::inside(slot,{r.left+(r.right-r.left)/2,r.top+(r.bottom-r.top)/2})&&
                GetGUIThreadInfo(GetWindowThreadProcessId(root,nullptr),&gui)&&gui.hwndFocus&&
                GetAncestor(gui.hwndFocus,GA_ROOT)==root&&checked(s)==root&&GetForegroundWindow()==root){
-                md_keyboard(kind==MD_KEY?a:0,b,text);return 1;
+                md_shortcut(a,b);return 1;
             }
         }
     }

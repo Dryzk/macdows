@@ -28,6 +28,8 @@ const EDITOR: Rect = Rect::new(290, 220, 610, 360);
 const ZERO: Point = Point::new(0, 0);
 #[path = "test_drag.rs"]
 mod drag;
+#[path = "test_ime.rs"]
+mod text_input;
 #[path = "test_window_state.rs"]
 mod window_state;
 struct Live(Arc<AtomicBool>);
@@ -60,6 +62,8 @@ struct Mock {
     wait_video: bool,
     actions: Vec<(Point, u8, Option<Input>)>,
     direct: bool,
+    focus_requests: Vec<Point>,
+    focus_pending: bool,
     continuous: bool,
     native_caption: bool,
     mouse_move: Option<bool>,
@@ -105,6 +109,8 @@ impl Mock {
             wait_video: false,
             actions: vec![],
             direct: false,
+            focus_requests: Vec::new(),
+            focus_pending: false,
             continuous: false,
             native_caption: false,
             mouse_move: None,
@@ -162,6 +168,12 @@ impl Desktop for Mock {
     }
     fn active(&self, _: Rect) -> bool {
         self.attached
+    }
+    fn focus_view(&mut self, p: Point) {
+        self.focus_requests.push(p);
+    }
+    fn view_focused(&self) -> bool {
+        !self.focus_pending
     }
     fn borrowed(&self) -> bool {
         self.borrowed
@@ -553,8 +565,9 @@ fn one_mouse_moves_window_edits_scrolls_then_takes_it_back() {
             p.steer(editor);
             p.hold(true);
             p.hold(false);
-            p.a.event(event(false, native::TEXT, 0, 0, ZERO, "可编辑 · 246"));
-            p.a.event(event(false, native::KEY, 65, 2, ZERO, ""));
+            p.until(|p| p.a.d.targets.len() == 2);
+            p.b.event(event(true, native::TEXT, 0, 0, ZERO, "可编辑 · 246"));
+            p.b.event(event(true, native::KEY, 65, 2, ZERO, ""));
             p.a.event(event(false, native::SCROLL, -120, 0, ZERO, ""));
             p.until(|p| p.a.d.targets.len() >= 5);
             let events = &p.a.d.targets;

@@ -73,7 +73,11 @@ fn offscreen_controls_accept_click_drag_scroll_and_ime_commit() {
     use std::ptr::null_mut;
     use windows_sys::Win32::{
         Foundation::{HWND, LPARAM, LRESULT, WPARAM},
-        UI::{HiDpi::*, WindowsAndMessaging::*},
+        UI::{
+            HiDpi::*,
+            Input::KeyboardAndMouse::{GetFocus, SetFocus},
+            WindowsAndMessaging::*,
+        },
     };
     unsafe extern "system" fn control(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         unsafe {
@@ -151,6 +155,12 @@ fn offscreen_controls_accept_click_drag_scroll_and_ime_commit() {
         };
         let at = Point::new(197, 103);
         let outside = Point::new(410, 123);
+        // WS_EX_NOACTIVATE does not guarantee an empty focus slot in this
+        // test thread's queue. Clear only our own focus before the check.
+        SetFocus(null_mut());
+        assert!(GetFocus().is_null());
+        // The current pointer position alone is not a keyboard target.
+        assert!(!src.target(Point::new(97, 221), TEXT, 0, 0, 0, "unfocused"));
         assert!(src.target(at, BUTTON, 0, 1, 1, ""));
         assert!(src.target(outside, MOVE, 0, 0, 1, ""));
         assert!(src.target(outside, BUTTON, 0, 0, 0, ""));
@@ -162,10 +172,14 @@ fn offscreen_controls_accept_click_drag_scroll_and_ime_commit() {
         assert!(src.target(field, BUTTON, 0, 1, 1, ""));
         assert!(src.target(field, BUTTON, 0, 0, 0, ""));
         pump();
-        assert!(src.target(field, TEXT, 0, 0, 0, text));
+        assert!(src.target(at, MOVE, 0, 0, 0, ""));
+        assert!(src.target(at, TEXT, 0, 0, 0, text));
         pump();
         let mut result = [0u16; 128];
         let n = GetWindowTextW(box2, result.as_mut_ptr(), 128);
+        SetFocus(null_mut());
+        DestroyWindow(box2);
+        assert!(!src.target(at, TEXT, 0, 0, 0, "closed"));
         src.forget();
         DestroyWindow(top);
         SetThreadDpiAwarenessContext(prior);

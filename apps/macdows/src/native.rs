@@ -64,7 +64,6 @@ unsafe extern "C" {
     fn md_pointer() -> Point;
     fn md_buttons() -> i32;
     fn md_mouse(p: Point, kind: i32, a: i32, b: i32, held: i32);
-    fn md_keyboard(key: i32, modifiers: i32, utf8: *const c_char);
     fn md_physical(code: i32, down: i32);
     fn md_unlocked() -> i32;
     fn md_pick(p: Point) -> Source;
@@ -139,6 +138,7 @@ unsafe extern "C" {
     fn md_view_conceal();
     fn md_view_minimize();
     fn md_view_focus(p: Point);
+    fn md_view_focused() -> i32;
     fn md_view_at(p: Point) -> i32;
 }
 pub fn screen() -> Screen {
@@ -212,11 +212,6 @@ pub fn buttons() -> u8 {
 }
 pub fn mouse(p: Point, kind: i32, a: i32, b: i32, held: u8) {
     unsafe { md_mouse(p, kind, a, b, held.into()) }
-}
-pub fn keyboard(key: u16, modifiers: u8, text: &str) {
-    if let Ok(s) = CString::new(text) {
-        unsafe { md_keyboard(key as i32, modifiers as i32, s.as_ptr()) }
-    }
 }
 pub fn physical(scan: u16, down: bool) {
     #[cfg(target_os = "macos")]
@@ -465,6 +460,9 @@ pub fn conceal() {
 }
 pub fn focus_view(p: Point) {
     unsafe { md_view_focus(p) }
+}
+pub fn view_focused() -> bool {
+    unsafe { md_view_focused() != 0 }
 }
 pub fn minimize() {
     unsafe { md_view_minimize() }

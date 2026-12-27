@@ -16,6 +16,8 @@ use std::{
 };
 #[path = "direct.rs"]
 mod direct;
+#[path = "ime.rs"]
+mod ime;
 #[path = "share.rs"]
 mod windows;
 use windows::*;
@@ -254,6 +256,7 @@ struct Guest {
     // A single OS cursor correction over an imported window is not proof
     // that a person has taken the other mouse.
     pending_shift: Option<(Point, Instant)>,
+    keyboard: ime::Target,
     keys: macdows_core::keys::HeldKeys,
 }
 #[derive(Debug, Copy, Clone, Default)]
@@ -279,6 +282,7 @@ pub(crate) struct Session<D: Desktop> {
     last_buttons: u8,
     seam_release: Option<(Point, Instant)>,
     pending_return: Option<(u64, Instant)>,
+    pending_keys: Option<ime::Pending>,
     serial: u64,
     checked: Instant,
     checked_lock: Instant,
@@ -308,6 +312,7 @@ impl<D: Desktop> Session<D> {
             peer_ready: None,
             waiting: Instant::now(),
             pending_return: None,
+            pending_keys: None,
             serial: if mac { 2 } else { 1 },
             checked: Instant::now(),
             checked_lock: Instant::now() - Duration::from_secs(1),
@@ -476,7 +481,11 @@ impl<D: Desktop> Session<D> {
         match self.role {
             Role::Local => self.local(),
             Role::Drive(driver) => self.drive(driver),
-            Role::Guest(guest) => self.receiving(guest),
+            Role::Guest(mut guest) => {
+                self.flush_keys(&mut guest);
+                self.role = Role::Guest(guest);
+                self.receiving(guest);
+            }
         }
         true
     }
@@ -665,6 +674,15 @@ impl<D: Desktop> Session<D> {
                         return false;
                     }
                     self.move_guest(&mut guest, p);
+                    self.role = Role::Guest(guest);
+                }
+            }
+            Msg::FocusView(seq, id, point) => {
+                if let Role::Guest(mut guest) = self.role
+                    && seq == guest.seq
+                    && self.view.as_ref().is_some_and(|v| v.id == id)
+                {
+                    self.focus_direct(&mut guest, id, point);
                     self.role = Role::Guest(guest);
                 }
             }
@@ -987,6 +1005,7 @@ impl<D: Desktop> Session<D> {
             actual: point,
             synced: false,
             pending_shift: None,
+            keyboard: ime::Target::Desktop,
             keys: Default::default(),
         });
         if carry.is_some() {
@@ -1015,11 +1034,7 @@ impl<D: Desktop> Session<D> {
             // Physical events ALWAYS go through the receiving OS, including
             // when an imported window owns focus. Only committed text goes
             // back into that window's original process.
-            Input::Physical(scan, down) => {
-                if g.keys.update(scan, down) {
-                    self.d.input(p, g.injected, Some(&input));
-                }
-            }
+            Input::Physical(scan, down) => self.physical(g, scan, down),
             Input::Button(button, down) => {
                 let bit = 1 << button;
                 if (g.buttons & bit != 0) == down {
@@ -1029,11 +1044,16 @@ impl<D: Desktop> Session<D> {
                 g.last_motion = Instant::now();
                 g.pending_shift = None;
                 if down {
+                    self.change_input_target(g);
                     if self.on_view(p) || g.over_view != 0 {
+                        if let Some(v) = &self.view {
+                            g.keyboard = ime::Target::View(v.id);
+                        }
                         g.over_view |= bit;
                         self.view_press(p, button, false, true);
                         return;
                     }
+                    g.keyboard = ime::Target::Desktop;
                     if let Some(v) = &mut self.view {
                         v.focus = false;
                     }
@@ -1065,22 +1085,13 @@ impl<D: Desktop> Session<D> {
                 wheel_route("scroll-desktop");
                 self.d.input(p, g.injected, Some(&input));
             }
-            Input::Text(_) | Input::Key(_, _)
-                if self
-                    .view
-                    .as_ref()
-                    .is_some_and(|v| v.focus && v.interactive()) =>
-            {
-                self.view_send(p, Some(input));
-            }
-            _ => self.d.input(p, g.injected, Some(&input)),
+            // A driver cannot submit its own composition. These inputs
+            // are only accepted from a viewer via a transfer-scoped Point.
+            Input::Text(_) | Input::Key(_, _) => {}
         }
     }
     fn release_guest(&mut self, g: &mut Guest) {
-        for key in g.keys.release() {
-            self.d
-                .input(g.point, g.injected, Some(&Input::Physical(key, false)));
-        }
+        self.release_keys(g);
         for i in 0..3 {
             let bit = 1 << i;
             if g.injected & bit != 0 {
@@ -1361,8 +1372,8 @@ fn translate(e: NativeEvent) -> Option<Input> {
             };
             Input::Physical(scan, e.b == 1)
         }
-        native::KEY => Input::Key(e.a.try_into().ok()?, e.b.try_into().ok()?),
-        native::TEXT => Input::Text(e.text),
+        native::KEY if e.view => Input::Key(e.a.try_into().ok()?, e.b.try_into().ok()?),
+        native::TEXT if e.view => Input::Text(e.text),
         native::SCROLL => Input::Scroll(e.a.clamp(-3840, 3840), e.b.clamp(-3840, 3840)),
         _ => return None,
     };

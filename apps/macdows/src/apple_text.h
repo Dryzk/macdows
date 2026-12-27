@@ -6,6 +6,9 @@
 @property NSPoint insertion;
 @property(strong) NSTextField *preview;
 @property(strong) CALayer *imageLayer;
+@property BOOL suspended;
+- (BOOL)canCompose;
+- (void)cancelComposition;
 @end
 
 static NSString *plainText(id string){
@@ -33,14 +36,26 @@ static NSString *plainText(id string){
     [super viewDidChangeBackingProperties];
     self.imageLayer.contentsScale=self.window.backingScaleFactor;
 }
-- (void)keyDown:(NSEvent *)e{[self interpretKeyEvents:@[e]];}
+- (BOOL)canCompose{
+    return !self.suspended&&NSApp.active&&self.window.keyWindow&&self.window.visible&&
+        !self.window.miniaturized&&self.window.firstResponder==self;
+}
+- (void)cancelComposition{
+    // Some input methods call back synchronously while discarding a clause.
+    // Close the gate before asking the input context to discard it.
+    self.suspended=YES;
+    if(self.hasMarkedText)[self.inputContext discardMarkedText];
+    [self unmarkText];
+}
+- (void)keyDown:(NSEvent *)e{if(self.canCompose)[self interpretKeyEvents:@[e]];}
 - (void)insertText:(id)string replacementRange:(NSRange)replacementRange{
     NSString *s=plainText(string);
     [self unmarkText];
-    if(!self.window.isKeyWindow||!s.length||s.length>256)return;
+    if(!self.canCompose||!s.length||s.length>256)return;
     md_emit(MD_VIEW,MD_TEXT,0,0,0,0,s.UTF8String);
 }
 - (void)doCommandBySelector:(SEL)selector{
+    if(!self.canCompose)return;
     int code=0;
     if(selector==@selector(insertNewline:)||selector==@selector(insertLineBreak:))code=13;
     else if(selector==@selector(deleteBackward:))code=8;
@@ -54,7 +69,7 @@ static NSString *plainText(id string){
 }
 - (void)setMarkedText:(id)string selectedRange:(NSRange)selection replacementRange:(NSRange)replacement{
     NSString *s=plainText(string);
-    if(!s.length||s.length>256){[self unmarkText];return;}
+    if(!self.canCompose||!s.length||s.length>256){[self unmarkText];return;}
     self.marked=s;
     self.selection=selection;
     if(!self.preview){

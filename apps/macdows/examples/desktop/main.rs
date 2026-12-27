@@ -109,6 +109,7 @@ struct Isolated {
     first: Option<Instant>,
     pixels: Vec<u8>,
     hits: usize,
+    commit: bool,
 }
 impl Isolated {
     fn new() -> Self {
@@ -140,6 +141,7 @@ impl Isolated {
             first: None,
             pixels: vec![],
             hits: 0,
+            commit: false,
         };
         for _ in 0..15 {
             pump();
@@ -190,6 +192,11 @@ impl Desktop for Isolated {
         self.sample = p;
     }
     fn input(&mut self, p: Point, _held: u8, action: Option<&Input>) {
+        if let Some(Input::Physical(0x1e, down)) = action {
+            assert!(!self.sends && self.placed.is_some());
+            self.commit = !down;
+            return;
+        }
         assert!(
             action.is_none(),
             "input escaped the intended surface: {action:?} {p:?} in {:?}",
@@ -326,11 +333,40 @@ fn pump() {
     }
 }
 type Lab = Session<Isolated>;
+// Simulate the keyboard on the driver and the input method on the viewer.
+// Neither endpoint injects keyboard events into a desktop in this test.
+fn synthetic_key(s: &mut Lab) {
+    for b in [1, 0] {
+        s.event(NativeEvent {
+            view: false,
+            kind: native::PHYSICAL,
+            a: if MAC { 0 } else { 0x1e },
+            b,
+            p: Point::default(),
+            text: String::new(),
+            at: Instant::now(),
+        });
+    }
+}
+fn simulate_commit(s: &mut Lab) {
+    if std::mem::take(&mut s.d.commit) {
+        s.event(NativeEvent {
+            view: true,
+            kind: native::TEXT,
+            a: 0,
+            b: 0,
+            p: Point::default(),
+            text: if MAC { TEST_TEXT } else { REVERSE_TEXT }.into(),
+            at: Instant::now(),
+        });
+    }
+}
 fn run_until(s: &mut Lab, timeout: u64, exit: impl Fn(&Lab) -> bool) {
     let t = Instant::now();
     loop {
         pump();
         assert!(s.step(), "disconnected unexpectedly");
+        simulate_commit(s);
         if exit(s) {
             return;
         }
@@ -420,15 +456,7 @@ fn run(s: &mut Lab) {
     s.d.buttons = 0;
     run_ms(s, 40);
     let then = Instant::now();
-    s.event(NativeEvent {
-        view: false,
-        kind: native::TEXT,
-        a: 0,
-        b: 0,
-        p: Point::default(),
-        text: TEST_TEXT.into(),
-        at: then,
-    });
+    synthetic_key(s);
     run_until(s, 2400, |s| {
         s.d.editor.as_ref().unwrap().text().contains(TEST_TEXT)
     });
@@ -480,6 +508,7 @@ fn run(s: &mut Lab) {
         if !s.step() {
             break;
         }
+        simulate_commit(s);
         assert!(start.elapsed() < Duration::from_secs(14));
         let mut rect = Rect::default();
         let state = unsafe { md_lab_surface(&mut rect) };

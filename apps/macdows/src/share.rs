@@ -63,7 +63,7 @@ pub(super) struct Portal {
     zoomed: Option<Rect>,
     reflow_on_drop: bool,
     held: u8,
-    cursor: Point,
+    pub(super) cursor: Point,
     last_title: Option<(Instant, Point)>,
     hover: Option<(Point, Instant)>,
     hover_checked: Instant,
@@ -1005,6 +1005,7 @@ impl<D: Desktop> Session<D> {
             self.d.forget(o.src);
         }
         if self.view.as_ref().is_some_and(|v| v.id == id) {
+            self.cancel_view_keys();
             self.view = None;
             self.d.view_shape(0);
             self.gesture = None;
@@ -1128,6 +1129,7 @@ impl<D: Desktop> Session<D> {
         v.last_title = None;
         if minimized {
             v.focus = false;
+            self.cancel_view_keys();
             self.cancel_presses();
             self.gesture = None;
         }
@@ -1290,6 +1292,7 @@ impl<D: Desktop> Session<D> {
         }
         if e.kind == native::BLUR {
             v.focus = false;
+            self.cancel_view_keys();
             self.cancel_presses();
             self.gesture = None;
             return;
@@ -1299,7 +1302,13 @@ impl<D: Desktop> Session<D> {
         }
         let p = e.p;
         match e.kind {
-            native::ACTIVATE => v.focus = true,
+            native::ACTIVATE => {
+                route_event("viewer-activated");
+                v.focus = true;
+                if let Role::Guest(g) = &mut self.role {
+                    g.keyboard = ime::Target::View(v.id);
+                }
+            }
             native::DISMISS if e.a != 0 => self.command(Command::Return),
             native::DISMISS => self.stop_motion(true),
             native::BUTTON | native::RELAY_BUTTON if (0..=2).contains(&e.a) => {
@@ -1338,6 +1347,7 @@ impl<D: Desktop> Session<D> {
                     self.view_send(p, None);
                 }
             }
+            native::TEXT | native::KEY if !v.focus || matches!(self.role, Role::Drive(_)) => {}
             _ => {
                 let point = if e.kind == native::SCROLL {
                     wheel_route("scroll-from-view");

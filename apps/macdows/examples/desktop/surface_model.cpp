@@ -20,11 +20,29 @@ const HWND origin=reinterpret_cast<HWND>(uintptr_t(0x7070));
 const HWND menuPopup=reinterpret_cast<HWND>(uintptr_t(0x7071));
 const HWND sibling=reinterpret_cast<HWND>(uintptr_t(0x7072));
 HWND foreground=pad;
+HWND focus{};
+unsigned committed=0,discarded=0;
+HIMC context(HWND h){assert(h==viewer);return reinterpret_cast<HIMC>(h);}
+LONG composition(HIMC im,DWORD kind,void *out,DWORD capacity){
+    const wchar_t value[]=L"窗口🙂";
+    constexpr DWORD n=sizeof(value)-sizeof(wchar_t);
+    assert(im==context(viewer)&&kind==GCS_RESULTSTR);
+    if(out){assert(capacity==n);memcpy(out,value,n);}
+    return n;
+}
+BOOL discard(HIMC im,DWORD action,DWORD type,DWORD){
+    assert(im==context(viewer)&&action==NI_COMPOSITIONSTR&&type==CPS_CANCEL);
+    ++discarded;return TRUE;
+}
 HWND captured{};
 bool menu=false;
+bool busy=false,denied=false,locked=false;
+int buttons=0;
+unsigned remembered=0;
 BOOL guiInfo(DWORD thread,LPGUITHREADINFO info){
     assert(thread==1&&info);
     if(menu){info->flags=GUI_INMENUMODE;info->hwndMenuOwner=origin;}
+    if(busy)info->hwndCapture=origin;
     return TRUE;
 }
 LPARAM extra{};
@@ -83,21 +101,30 @@ BOOL show(HWND h,int how){
 BOOL bring(HWND h){assert(h==viewer);raised++;return TRUE;}
 unsigned restoredPad=0;
 BOOL activate(HWND h){
-    if(h==pad){restoredPad++;foreground=pad;return TRUE;}
+    if(h==pad){restoredPad++;if(denied)return FALSE;foreground=pad;return TRUE;}
     assert(h==viewer);front++;return TRUE;
 }
 LRESULT fallback(HWND,UINT,WPARAM,LPARAM){return 32;}
 BOOL toScreen(HWND,LPPOINT){return TRUE;}
 }
-void md_emit(int which,int kind,int value,int,int,int,const char*){
-    assert(which==MD_VIEW);model::events.push_back({kind,value});
+void md_emit(int which,int kind,int value,int,int,int,const char* valueText){
+    if(kind==MD_TEXT){
+        assert(which==MD_VIEW&&valueText&&std::string(valueText)=="窗口🙂");
+        ++model::committed;
+    }else if(kind==MD_PHYSICAL)assert(which==MD_PAD);
+    else assert(which==MD_VIEW);
+    model::events.push_back({kind,value});
 }
 static unsigned unexpectedCalls=0;
 void md_poll_pointer(){++unexpectedCalls;}
 void md_place_cursor(MdPoint){++unexpectedCalls;}
-int md_unlocked(){++unexpectedCalls;return 1;}
+int md_unlocked(){return !model::locked;}
 int md_over_source(MdSource,MdPoint){++unexpectedCalls;return 1;}
-int md_buttons(){return 0;}
+int md_buttons(){return model::buttons;}
+void md_remember_focus(MdSource s){
+    assert(s.window==0x7070&&s.pid==23&&model::foreground==model::origin);
+    ++model::remembered;
+}
 MdScreen md_display(){return {2560,1440,1250,{0,0,2560,1380}};}
 #define SetWindowTextW model::text
 #define SetWindowPos model::place
@@ -115,6 +142,13 @@ MdScreen md_display(){return {2560,1440,1250,{0,0,2560,1380}};}
 #define ReleaseCapture() (model::captured=nullptr)
 #define GetMessageExtraInfo() model::extra
 #define GetForegroundWindow() model::foreground
+#define GetFocus() model::focus
+#define ImmGetContext model::context
+#define ImmReleaseContext(...) TRUE
+#define ImmSetCompositionWindow(...) TRUE
+#define ImmSetCandidateWindow(...) TRUE
+#define ImmGetCompositionStringW model::composition
+#define ImmNotifyIME model::discard
 #define GetWindowThreadProcessId model::owner
 #define GetGUIThreadInfo model::guiInfo
 #define GetWindowLongPtrW model::styleOf
@@ -126,7 +160,8 @@ MdScreen md_display(){return {2560,1440,1250,{0,0,2560,1380}};}
 #define SetCursorPos(x,y) (model::rebases++,model::position=POINT{x,y},TRUE)
 #define ClipCursor model::clip
 #define GetClipCursor(p) FALSE
-#define SetFocus(h) ((void)(h))
+#define SetFocus(h) (model::focus=(h))
+#define InvalidateRect(...) TRUE
 #define GetAsyncKeyState model::keyState
 #include "../../src/surface.cpp"
 static void testButtonOrigin(){
@@ -203,6 +238,57 @@ static void testFocusReturn(){
     extra=0;
     puts("Win source: verified owner popups keep focus, unrelated siblings excluded, no duplicate button events");
 }
+static void testViewerIme(){
+    using namespace model;
+    foreground=focus=viewer;
+    assert(md_view_focused());
+    windowProc(viewer,WM_IME_STARTCOMPOSITION,0,0);
+    windowProc(viewer,WM_IME_COMPOSITION,0,GCS_COMPSTR);
+    assert(st.composing&&!committed&&events.empty());
+    assert(!windowProc(viewer,WM_IME_COMPOSITION,0,GCS_RESULTSTR));
+    windowProc(viewer,WM_IME_ENDCOMPOSITION,0,0);
+    assert(!st.composing&&committed==1&&events.size()==1);
+    windowProc(viewer,WM_IME_STARTCOMPOSITION,0,0);
+    focus=nullptr;
+    windowProc(viewer,WM_KILLFOCUS,0,0);
+    assert(!md_view_focused()&&!st.composing&&discarded==1);
+    windowProc(viewer,WM_IME_COMPOSITION,0,GCS_RESULTSTR);
+    windowProc(viewer,WM_CHAR,'x',0);
+    foreground=pad;focus=viewer;
+    windowProc(viewer,WM_IME_COMPOSITION,0,GCS_RESULTSTR);
+    assert(committed==1&&events.size()==2&&events.back().kind==MD_BLUR);
+    events.clear();
+    puts("Win IME: pending composition private, Unicode committed once, late text after blur rejected");
+}
+static void testDirectKeyboard(){
+    using namespace model;
+    st.direct=true;st.clipped=false;st.focused=false;
+    foreground=origin;
+    position={-1600,740};
+    unsigned prior=restoredPad,oldWarps=rebases;
+    remembered=0;
+    buttons=1;md_delta();buttons=0;
+    busy=true;md_delta();busy=false;
+    menu=true;md_delta();menu=false;
+    locked=true;md_delta();locked=false;
+    foreground=menuPopup;md_delta();
+    assert(!remembered&&restoredPad==prior);
+    foreground=origin;md_delta();md_delta();
+    assert(remembered==1&&restoredPad==prior+1&&foreground==pad&&st.focused);
+    assert(st.direct&&!st.clipped&&oldWarps==rebases&&position.x==-1600&&position.y==740);
+    foreground=origin;st.focused=false;denied=true;
+    for(int i=0;i<100;i++){tick+=10;md_delta();}
+    assert(st.direct&&!st.clipped&&oldWarps==rebases&&restoredPad==prior+4&&!st.focused);
+    denied=false;buttons=1;md_delta();buttons=0;md_delta();md_delta();
+    assert(st.focused&&foreground==pad&&remembered==5&&!st.clipped);
+    events.clear();
+    windowProc(pad,WM_KEYDOWN,'N',0x31<<16);
+    windowProc(pad,WM_CHAR,'n',0);
+    windowProc(pad,WM_KEYUP,'N',0x31<<16);
+    assert(events.size()==2&&events[0].kind==MD_PHYSICAL&&events[1].kind==MD_PHYSICAL);
+    assert(events[0].value==0x31&&events[1].value==0x31&&committed==1);
+    puts("Win direct keyboard: verified release only, no rebase or clip, bounded foreground retries");
+}
 int main(){
     using namespace model;
     st.view=viewer;
@@ -218,6 +304,7 @@ int main(){
     for(int i=1;i<=256;i++)md_view_position({i+180,55,700,460},MD_WINDOW,title);
     assert(fast==512&&raised==1&&front==1&&titles==1);
     testButtonOrigin();
+    testViewerIme();
     md_view_position({450,55,810,510},MD_WINDOW,title);
     assert(current.w==810&&current.h==510&&full==3&&front==1);
     md_view_minimize();
@@ -248,4 +335,5 @@ int main(){
     assert(visible&&topmost&&titles==2&&full==5&&!unexpectedCalls);
     printf("Win viewer: 512 position-only moves, one caption, drop, minimize, maximize, taskbar restore and new view passed\n");
     testFocusReturn();
+    testDirectKeyboard();
 }

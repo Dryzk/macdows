@@ -96,7 +96,7 @@ int md_direct_end(){
     return 1;
 }
 int md_target(MdSource,MdPoint,int,int,int,int,const char*){++fallbacks;return 1;}
-void md_keyboard(int,int,const char*){++typed;}
+void md_shortcut(int,int){++typed;}
 #undef PostMessageW
 #define PostMessageW(...) (++post)
 #define GetSystemMetrics metric
@@ -203,8 +203,9 @@ int main(){
     assert(mouseEvents.back().mi.dwFlags&MOUSEEVENTF_HWHEEL);
     assert(int(mouseEvents.back().mi.mouseData)==-90);
     tick+=23;md_poll_pointer();
-    assert(local(MD_TEXT,0,0)&&typed==1);
-    front=other;assert(local(MD_TEXT,0,0)&&typed==1&&fallbacks==1);front=fixtureRoot;
+    assert(local(MD_TEXT,0,0)&&typed==0&&fallbacks==1);
+    assert(local(MD_KEY,65,2)&&typed==1);
+    front=other;assert(local(MD_TEXT,0,0)&&typed==1&&fallbacks==2);front=fixtureRoot;
     top=other;assert(!local(MD_BUTTON,0,1));top=fixtureRoot;
     desktopVisible=false;assert(!local(MD_BUTTON,0,1));desktopVisible=true;
     pressed=1;assert(!local(MD_BUTTON,0,1));pressed=0;

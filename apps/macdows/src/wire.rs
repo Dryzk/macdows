@@ -17,8 +17,8 @@ use std::{
 const PORT: u16 = 45967;
 #[cfg(test)]
 const PORT: u16 = 45969;
-const PROBE: &[u8] = b"macdows/discover/5";
-const ANSWER: &[u8] = b"macdows/mac/5";
+const PROBE: &[u8] = b"macdows/discover/6";
+const ANSWER: &[u8] = b"macdows/mac/6";
 const FRAGMENT: usize = 16 * 1024;
 const CONTROL: u8 = 1;
 const START: u8 = 2;
@@ -140,6 +140,9 @@ pub enum Msg {
     Hover(u64, Option<(u16, u16)>),
     SourceMinimized(u64, bool),
     RestoreSource(u64),
+    // A hardware press reached the source directly. The viewer owns the
+    // keyboard and the input method, but must not replay that press.
+    FocusView(u64, u64, Point),
 }
 fn networks() -> Vec<if_addrs::Ifv4Addr> {
     let mut nets: Vec<_> = if_addrs::get_if_addrs()
@@ -527,7 +530,7 @@ impl Link {
         let _ = self.wake.set(thread::current());
     }
     fn open(socket: TcpStream, listener: Option<&TcpListener>) -> Result<Self> {
-        Self::open_with_context(socket, listener, b"macdows-pair-v5")
+        Self::open_with_context(socket, listener, b"macdows-pair-v6")
     }
     pub(crate) fn open_with_context(
         mut socket: TcpStream,

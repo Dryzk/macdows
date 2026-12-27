@@ -90,8 +90,9 @@ struct State{
     bool active=false,focused=false,closing=false,clipped=false;
     bool requested=false,direct=false,iconic=false;
     MdSource source{};
-    ULONGLONG started{},interacted{},lost{};
-    bool composing=false;
+    ULONGLONG started{},interacted{},lost{},retryKeys{};
+    unsigned keyAttempts=0;
+    bool composing=false,cancelling=false;
     POINT insertion{32,44};
     RECT limit{};
     int held=0;
@@ -101,6 +102,17 @@ struct State{
     Renderer renderer;
 };
 thread_local State st;
+void cancelComposition(){
+    st.high=0;
+    if(!st.composing)return;
+    st.composing=false;
+    st.cancelling=true;
+    if(auto im=ImmGetContext(st.view)){
+        ImmNotifyIME(im,NI_COMPOSITIONSTR,CPS_CANCEL,0);
+        ImmReleaseContext(st.view,im);
+    }
+    st.cancelling=false;
+}
 bool original(HWND h){
     if(!h || !st.source.window || !st.source.pid)return false;
     HWND expected=(HWND)(uintptr_t)st.source.window;
@@ -115,6 +127,22 @@ bool sourceMenu(){
     GUITHREADINFO g{sizeof(g)};
     return GetGUIThreadInfo(GetWindowThreadProcessId(h,nullptr),&g)&&
            (g.flags&GUI_INMENUMODE)&&g.hwndMenuOwner&&original(g.hwndMenuOwner);
+}
+// Don't end direct pointer delivery, rebase, or clip the physical mouse.
+// Only the exact activated source can yield the keyboard. Leave popups,
+// menus, native drags and unrelated foreground windows alone.
+void resumeKeys(HWND h,ULONGLONG now){
+    if(!h||h!=(HWND)(uintptr_t)st.source.window||!original(h)||
+       now<st.retryKeys||st.keyAttempts>=3||md_buttons())return;
+    GUITHREADINFO gui{sizeof(gui)};
+    if(!GetGUIThreadInfo(GetWindowThreadProcessId(h,nullptr),&gui)||
+       gui.hwndCapture||(gui.flags&(GUI_INMOVESIZE|GUI_INMENUMODE|GUI_POPUPMENUMODE|GUI_SYSTEMMENUMODE)))return;
+    if(!md_unlocked()||GetForegroundWindow()!=h)return;
+    md_remember_focus(st.source);
+    st.retryKeys=now+55;
+    ++st.keyAttempts;
+    SetForegroundWindow(st.pad);
+    if(GetForegroundWindow()==st.pad)SetFocus(st.pad);
 }
 void releaseClip(){
     RECT active{};
@@ -142,7 +170,7 @@ void drawPad(HWND hwnd,HDC dc){
 }
 bool key(HWND hwnd,UINT message,WPARAM w){
     const int target=hwnd==st.pad?MD_PAD:MD_VIEW;
-    if(GetForegroundWindow()!=hwnd)return false;
+    if(hwnd!=st.view||!md_view_focused())return true;
     if(message==WM_CHAR||message==WM_SYSCHAR){
         if(w<32||w==127||message==WM_SYSCHAR)return true;
         if(w>=0xd800&&w<=0xdbff){st.high=(wchar_t)w;return true;}
@@ -182,6 +210,8 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     }
     if(msg==WM_ERASEBKGND)return 1;
     if(!pad && msg==WM_IME_STARTCOMPOSITION){
+        if(!md_view_focused())return 0;
+        st.high=0;
         st.composing=true;
         if(auto im=ImmGetContext(hwnd)){
             COMPOSITIONFORM f{};f.dwStyle=CFS_POINT;f.ptCurrentPos=st.insertion;
@@ -193,6 +223,7 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     }
     if(!pad && msg==WM_IME_ENDCOMPOSITION)st.composing=false;
     if(!pad && msg==WM_IME_COMPOSITION && (l&GCS_RESULTSTR)){
+        if(!md_view_focused()){st.composing=false;st.high=0;return 0;}
         // Consume the committed string once. DefWindowProc would otherwise
         // turn the same result into a second WM_IME_CHAR / WM_CHAR sequence.
         if(auto im=ImmGetContext(hwnd)){
@@ -201,7 +232,7 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
                 wchar_t result[256]{};
                 if(ImmGetCompositionStringW(im,GCS_RESULTSTR,result,n)==n){
                     char text[1025]{};
-                    if(WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,result,n/2,text,1024,nullptr,nullptr)>0)
+                    if(WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,result,n/2,text,1024,nullptr,nullptr)>0&&md_view_focused())
                         md_emit(MD_VIEW,MD_TEXT,0,0,0,0,text);
                 }
             }
@@ -241,6 +272,7 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     if(msg==WM_SIZE && !pad && st.phase==MD_WINDOW){
         const bool wasMinimized=st.iconic;
         st.iconic=w==SIZE_MINIMIZED;
+        if(st.iconic)cancelComposition();
         if(wasMinimized!=st.iconic){
             md_emit(MD_VIEW,MD_MINIMIZED,st.iconic,0,0,0,nullptr);
             if(!st.iconic)st.renderer.restore(hwnd);
@@ -250,8 +282,7 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         if(!pad && st.phase!=MD_TRANSIT)md_emit(MD_VIEW,MD_ACTIVATE,0,0,0,0,nullptr);
     }
     if(msg==WM_KILLFOCUS && !st.closing){
-        st.high=0;st.composing=false;
-        if(!pad)md_emit(target,MD_BLUR,0,0,0,0,nullptr);
+        if(!pad){cancelComposition();md_emit(target,MD_BLUR,0,0,0,0,nullptr);}
         else if(st.active && st.focused){
             releaseClip();
             st.focused=false;
@@ -310,6 +341,7 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
                 st.held&=~(1<<button);
                 if(st.held==0 && GetCapture()==hwnd)ReleaseCapture();
             }else{
+                cancelComposition();
                 st.insertion={GET_X_LPARAM(l),GET_Y_LPARAM(l)};
                 st.held|=1<<button;SetCapture(hwnd);
             }
@@ -378,7 +410,7 @@ int md_direct_begin(MdSource src,MdPoint at){
     if(!st.active||st.direct||md_buttons()||!md_unlocked()||!md_over_source(src,at))return 0;
     releaseClip();
     if(!SetCursorPos(at.x,at.y))return 0;
-    st.direct=true;md_interacting(src);
+    st.direct=true;st.keyAttempts=0;st.retryKeys=0;md_interacting(src);
     POINT p{};
     if(!GetCursorPos(&p)||abs(p.x-at.x)>2||abs(p.y-at.y)>2||!md_over_source(src,at)){
         st.direct=false;SetCursorPos(st.anchor.x,st.anchor.y);return 0;
@@ -396,6 +428,7 @@ int md_direct_end(){
     if(!md_unlocked()||!SetCursorPos(st.anchor.x,st.anchor.y))return 0;
     auto foreground=GetForegroundWindow();
     if((original(foreground)||foreground==st.pad||!foreground)&&!sourceMenu()){
+        if(original(foreground))md_remember_focus(st.source);
         SetForegroundWindow(st.pad);
         if(GetForegroundWindow()==st.pad)SetFocus(st.pad);
     }
@@ -413,7 +446,7 @@ int md_start_pad(){
     int x=s.work.x+(s.work.w-w)/2,y=s.work.y+s.work.h-h-18;
     st.prev=GetForegroundWindow();st.focused=false;st.requested=false;
     st.started=GetTickCount64();st.interacted=st.lost=0;st.source={};
-    st.active=true;st.direct=false;
+    st.active=true;st.direct=false;st.keyAttempts=0;st.retryKeys=0;
     st.anchor={x+w/2,y+h/2};
     st.limit={x+2,y+2,x+w-2,y+h-2};
     if(!SetWindowPos(st.pad,HWND_TOPMOST,x,y,w,h,SWP_NOACTIVATE|SWP_SHOWWINDOW)
@@ -448,6 +481,16 @@ MdPoint md_delta(){
     if(st.direct){
         HWND h=GetForegroundWindow();
         if(GetAsyncKeyState(VK_ESCAPE)<0)md_emit(MD_PAD,MD_DISMISS,0,0,0,0,nullptr);
+        else if(h==st.pad){
+            st.keyAttempts=0;st.retryKeys=0;st.lost=0;
+            if(!st.focused){
+                st.focused=true;SetFocus(st.pad);
+                InvalidateRect(st.pad,nullptr,FALSE);
+            }
+        }else if(original(h)){
+            if(md_buttons()){st.keyAttempts=0;st.retryKeys=0;}
+            else resumeKeys(h,GetTickCount64());
+        }
         else if(h && h!=st.pad && !original(h) && h!=st.prev)
             md_emit(MD_PAD,MD_BLUR,1,0,0,0,nullptr);
         return {};
@@ -459,6 +502,7 @@ MdPoint md_delta(){
     auto now=GetTickCount64();
     bool returning=st.interacted && now-st.interacted<150;
     if(foreground==st.pad){
+        st.keyAttempts=0;st.retryKeys=0;
         // ClipCursor snaps a point from the virtual display to the nearest
         // corner of the pad. Rebase it before the clip, or that snap looks
         // like a deliberate fast move across the seam.
@@ -491,9 +535,9 @@ MdPoint md_delta(){
         returning|=self;
         bool starting=foreground==st.prev && now-st.started<180;
         if(self || starting) {
-            if(now-st.lost>=30 && !st.requested && !sourceMenu()){
-                st.requested=true;
-                SetForegroundWindow(st.pad);
+            if(now-st.lost>=30 && !sourceMenu()){
+                if(self)resumeKeys(foreground,now);
+                else if(!st.requested){st.requested=true;SetForegroundWindow(st.pad);}
             }
         }else if(foreground || now-st.lost>90) {
             md_emit(MD_PAD,MD_BLUR,foreground?2:3,0,0,0,nullptr);return {};
@@ -524,6 +568,7 @@ void md_view_position(MdRect r,int phase,const char *name){
     auto h=st.view;
     if(!h)return;
     auto prev=st.phase;st.phase=phase;
+    if(phase==MD_TRANSIT)cancelComposition();
     if(name && *name && st.caption!=name && SetWindowTextW(h,utf16(name).c_str()))st.caption=name;
     // Moving a slice must not change Z order, re-run sizing handlers or
     // resize the render target for every pointer sample.
@@ -563,6 +608,7 @@ void md_view_shape(int shape){
 }
 void md_view_hide(){
     if(st.view){
+        cancelComposition();
         st.held=0;
         if(GetCapture()==st.view)ReleaseCapture();
         ShowWindow(st.view,SW_HIDE);
@@ -572,9 +618,15 @@ void md_view_hide(){
 }
 void md_view_focus(MdPoint p){
     if(!st.view || st.phase!=MD_WINDOW || IsIconic(st.view))return;
+    cancelComposition();
     st.insertion={p.x,p.y};ScreenToClient(st.view,&st.insertion);
     if(GetForegroundWindow()!=st.view)SetForegroundWindow(st.view);
     if(GetForegroundWindow()==st.view)SetFocus(st.view);
+}
+int md_view_focused(){
+    return st.view&&st.phase==MD_WINDOW&&!st.iconic&&!st.closing&&!st.cancelling&&
+        IsWindowVisible(st.view)&&!IsIconic(st.view)&&
+        GetForegroundWindow()==st.view&&GetFocus()==st.view;
 }
 void md_view_minimize(){if(st.view)ShowWindow(st.view,SW_MINIMIZE);}
 #ifdef MD_DESKTOP_TEST
@@ -584,7 +636,7 @@ extern "C" MdSource md_lab_view(){
 }
 #endif
 void md_view_conceal(){
-    if(st.view){st.phase=MD_TRANSIT;st.held=0;
+    if(st.view){st.phase=MD_TRANSIT;st.held=0;cancelComposition();
         if(GetCapture()==st.view)ReleaseCapture();
         ShowWindow(st.view,SW_HIDE);}
 }

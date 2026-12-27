@@ -105,6 +105,7 @@ static void toPid(pid_t destination,CGEventRef event){
 #import "../../src/apple_check.m"
 int md_unlocked(void){return 1;}
 int md_pointer_stream(void){return 0;}
+void md_resume_source_keys(MdSource s){abort();}
 int md_cursor_returning(void){return 0;}
 int md_on_auxiliary(MdPoint p){return p.x>=1470 && p.x<3870 && p.y>=0 && p.y<1540;}
 int md_auxiliary(MdRect *r){abort();}

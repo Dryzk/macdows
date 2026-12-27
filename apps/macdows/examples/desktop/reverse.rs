@@ -77,15 +77,7 @@ pub(super) fn run(s: &mut Lab) {
     s.d.buttons = 0;
     run_ms(s, 61);
     let now = Instant::now();
-    s.event(NativeEvent {
-        view: false,
-        kind: native::TEXT,
-        a: 0,
-        b: 0,
-        p: Point::default(),
-        text: REVERSE_TEXT.into(),
-        at: now,
-    });
+    synthetic_key(s);
     run_until(s, 1000, |x| x.d.hits >= 3);
     eprintln!("Text reached own NSTextView in {:?}", now.elapsed());
     run_ms(s, 750);

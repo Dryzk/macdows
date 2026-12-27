@@ -351,6 +351,7 @@ static int appleKey(int key){
     }
 }
 static int sendKey(pid_t pid,int kind,int a,int b,const char *utf8){
+    if(pid<=0)return 0;
     int key=kind==MD_TEXT?0:appleKey(a); if(key<0)return 0;
     NSString *string=kind==MD_TEXT?[NSString stringWithUTF8String:utf8]:nil;
     CGEventFlags flags=((b&MD_PRIMARY)?kCGEventFlagMaskCommand:0)|((b&MD_SHIFT)?kCGEventFlagMaskShift:0)|
@@ -369,16 +370,13 @@ static int sendKey(pid_t pid,int kind,int a,int b,const char *utf8){
             if(!ev)return 0;
             CGEventSetFlags(ev,flags);
             if(count)CGEventKeyboardSetUnicodeString(ev,count,buf);
-            if(pid)CGEventPostToPid(pid,ev);else CGEventPost(kCGHIDEventTap,ev);
+            CGEventPostToPid(pid,ev);
             CFRelease(ev);
         }
     }while(n<string.length);
     return 1;
 }
 
-void md_keyboard(int key,int mods,const char *utf8){
-    @autoreleasepool{sendKey(0,key?MD_KEY:MD_TEXT,key,mods,utf8);}
-}
 static BOOL hasFocus(MdSource s){
     AXUIElementRef window=findWindow(s);
     if(!window)return NO;
@@ -710,7 +708,11 @@ static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,B
         if(b){contact.buttons|=1<<a;actualDowns++;}
         else contact.buttons&=~(1<<a);
     }
-    if(stream&&!contact.buttons){contact=(MDContact){0};return 1;}
+    if(stream&&!contact.buttons){
+        contact=(MDContact){0};
+        if(kind==MD_BUTTON&&!b&&hasFocus(s))md_resume_source_keys(s);
+        return 1;
+    }
     contact.last=CFAbsoluteTimeGetCurrent();
     contact.restoreAt=contact.last+.018;
     if(hoverMove){
@@ -740,8 +742,11 @@ int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *u
         NSDictionary *w=info(s);
         if(!w||!AXIsProcessTrusted())return 0;
         if(kind==MD_KEY || kind==MD_TEXT){
-            if(!focusSource(s))return 0;
+            // Only a pointer press may select a window. A late composition
+            // must never raise a background sibling or choose a new target.
+            if(!hasFocus(s))return 0;
             if(kind==MD_TEXT&&commitText(s,utf8))return 1;
+            if(kind==MD_TEXT&&!hasFocus(s))return 0;
             return sendKey(s.pid,kind,a,b,utf8);
         }
         MdRect r=windowRect(w);

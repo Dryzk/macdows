@@ -175,6 +175,9 @@ static void sourceTest(void){
     atomic_store(&driving,true);atomic_store(&anchored,true);atomic_store(&usingMotionTap,true);
     activeBeat();
     MdPoint content={230,160},title={230,20};
+    assert(!md_target(fixture,content,MD_TEXT,0,0,0,"stale"));
+    assert(!md_target(fixture,content,MD_KEY,264,0,0,NULL));
+    assert(!front&&!focused&&!activations);
     for(int i=0;i<16;i++){
         CGPoint home=cursor=(i%2==0?CGPointMake(540,420):CGPointMake(1476,205));
         focused=front=NO;
@@ -195,6 +198,8 @@ static void sourceTest(void){
         md_check_pointer();
         assert(md_borrowing_pointer());
         assert(md_local_target(fixture,title,MD_BUTTON,0,0,0,NULL));
+        assert(jobs.count==1);
+        drain();
         modelTime+=.020;
         md_check_pointer();
         assert(!md_borrowing_pointer() && CGPointEqualToPoint(home,cursor) && !warped);
@@ -211,6 +216,8 @@ static void sourceTest(void){
         assert(md_pointer_stream() && CGPointEqualToPoint(stationary,cursor));
         assert(md_local_target(fixture,content,MD_BUTTON,0,1,MD_LEFT,NULL));
         assert(md_local_target(fixture,content,MD_BUTTON,0,0,0,NULL));
+        assert(jobs.count==1);
+        drain();
         modelTime+=.035;
         md_check_pointer();
         assert(!md_borrowing_pointer() && CGPointEqualToPoint(stationary,cursor) && !warped);

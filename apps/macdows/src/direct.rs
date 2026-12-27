@@ -1,7 +1,7 @@
 //! Native round trips. A person can move a Windows window to the Mac,
 //! cross with the Windows mouse, and point at the same application again.
 //! In that case the real physical mouse belongs on the original window.
-//! The viewer only needs its position. Never send the click back a second time.
+//! The viewer needs the position and keyboard focus, never a second click.
 use super::*;
 
 #[derive(Clone, Copy, Debug)]
@@ -13,6 +13,7 @@ pub(super) struct Contact {
     checked: Instant,
     settled: bool,
     last: Point,
+    buttons: u8,
 }
 
 const REFRESH: Duration = Duration::from_millis(92);
@@ -109,6 +110,7 @@ impl<D: Desktop> Session<D> {
             checked: Instant::now(),
             settled: false,
             last: at,
+            buttons: 0,
         });
         if let Some(o) = &mut self.out {
             o.inspect = Some((Instant::now(), Point::new(at.x - actual.x, at.y - actual.y)));
@@ -195,7 +197,22 @@ impl<D: Desktop> Session<D> {
                 ));
             }
         }
-        if !inside_content(c.actual, p, self.here.screen, self.mac, false) && buttons == 0 {
+        // A click can take focus without moving the pointer even one pixel.
+        // Direct hardware input has no corresponding Action(Button) packet.
+        if buttons & !c.buttons & 3 != 0
+            && c.actual.contains(p)
+            && c.portal.contains(a.path.point())
+            && self.d.over_source(c.source, p)
+        {
+            self.send(Msg::FocusView(a.seq, c.id, a.path.point()));
+        }
+        let released = c.buttons != 0 && buttons == 0;
+        c.buttons = buttons;
+        // A click can deactivate the macOS fallback keyboard panel.
+        // Restore it on release. The continuous trackpad path never enters here.
+        if (self.mac && released)
+            || (!inside_content(c.actual, p, self.here.screen, self.mac, false) && buttons == 0)
+        {
             self.finish_source(a, 0);
             return;
         }
