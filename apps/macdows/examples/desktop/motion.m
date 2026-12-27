@@ -3,8 +3,22 @@
 //   -framework Carbon -framework ApplicationServices motion.m -o /tmp/md-motion
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
+#include <assert.h>
 static CGPoint lastPos;
-static int warps,associated;
+static int warps,associated,returns,activations;
+// Hold the main queue so we can change ownership before a queued click runs.
+static NSMutableArray<dispatch_block_t> *jobs;
+static void enqueue(dispatch_queue_t queue,dispatch_block_t job){
+    assert(queue==dispatch_get_main_queue());
+    [jobs addObject:[job copy]];
+}
+static void drain(void){
+    while(jobs.count){
+        dispatch_block_t job=jobs.firstObject;
+        [jobs removeObjectAtIndex:0];
+        job();
+    }
+}
 static CGEventRef mdPosition(CGEventSourceRef s){
     return CGEventCreateMouseEvent(NULL,kCGEventMouseMoved,lastPos,kCGMouseButtonLeft);
 }
@@ -15,7 +29,11 @@ static CGError mdAssociate(boolean_t v){if(v)associated++;return kCGErrorSuccess
 #define CGAssociateMouseAndMouseCursorPosition mdAssociate
 #define CGEventSourceKeyState(...) false
 #define CGEventTapCreate(...) NULL
+#define CGDisplayHideCursor(...) kCGErrorSuccess
+#define CGDisplayShowCursor(...) ((void)0)
+#define dispatch_async enqueue
 #import "../../src/apple_surface.m"
+#undef dispatch_async
 static unsigned presses,releases,pauses,blur,timeout,scrolls;
 static int vertical,horizontal,held;
 void md_emit(int target,int kind,int a,int b,int c,int d,const char *utf8){
@@ -32,26 +50,72 @@ void md_emit(int target,int kind,int a,int b,int c,int d,const char *utf8){
 void md_place_cursor(MdPoint p){}
 void md_check_pointer(void){}
 void md_end_pointer_stream(void){}
-int md_over_source(MdSource s,MdPoint p){return 0;}
+int md_over_source(MdSource s,MdPoint p){return s.pid==14 && s.window==91 && p.x==1800 && p.y==320;}
 int md_unlocked(void){return 1;}
 int md_buttons(void){return held;}
-void md_return_cursor(MdPoint p){}
+void md_return_cursor(MdPoint p){returns++;lastPos=CGPointMake(p.x,p.y);}
 @interface PadTest : MDControl
 @property BOOL fakeKey;
 @end
 @implementation PadTest
 - (BOOL)isKeyWindow {return self.fakeKey;}
+- (void)makeKeyWindow {activations++;self.fakeKey=YES;self.hadFocus=YES;}
+- (void)orderFrontRegardless {}
+- (void)orderOut:(id)sender {self.fakeKey=NO;}
 @end
 @interface TestMotion:NSEvent
 @property CGFloat x,y;
+@property NSEventType kind;
 @end
 @implementation TestMotion
 -(CGFloat)deltaX{return self.x;}
 -(CGFloat)deltaY{return self.y;}
--(NSEventType)type{return NSEventTypeMouseMoved;}
+-(NSEventType)type{return self.kind;}
 @end
+
+static void directSwitch(PadTest *test,CGEventRef event){
+    // Simulate a tap installed after the polling fallback. The actual OS tap
+    // factory is disabled in this executable.
+    atomic_store(&usingMotionTap,true);
+    activeBeat();
+    void *old=(void *)atomic_load(&tapEpoch);
+    int before=activations;
+    MdSource src={91,14};
+    MdPoint at={1800,320};
+    assert(!moveCursor(NULL,kCGEventLeftMouseDown,event,old));
+    held=1;
+    assert(!md_direct_begin(src,at));
+    assert(!moveCursor(NULL,kCGEventLeftMouseUp,event,old));
+    held=0;
+    assert(md_direct_begin(src,at) && !md_pointer_stream());
+    assert(moveCursor(NULL,kCGEventMouseMoved,event,old)==event);
+    drain();
+    assert(activations==before && returns==1 && lastPos.x==at.x && lastPos.y==at.y);
+    assert(md_direct_end() && !md_pointer_stream());
+    drain();
+    assert(activations==before+1 && returns==2 && lastPos.x==640 && lastPos.y==800);
+    assert(atomic_load(&anchored) && (void *)atomic_load(&tapEpoch)!=old);
+    test.fakeKey=NO;
+    atomic_store(&relative,false);
+    atomic_store(&usingMotionTap,true);
+    // A delayed click or disable notice from the old epoch cannot activate
+    // the panel, add motion or disable a new stream.
+    requestKeys((uintptr_t)old);
+    drain();
+    assert(!test.isKeyWindow && activations==before+1);
+    assert(moveCursor(NULL,kCGEventMouseMoved,event,old)==event);
+    assert(!moveCursor(NULL,kCGEventTapDisabledByTimeout,NULL,old));
+    MdPoint d=md_delta();
+    assert(!d.x && !d.y && md_pointer_stream() && timeout==1);
+    assert(!moveCursor(NULL,kCGEventMouseMoved,event,(void *)atomic_load(&tapEpoch)));
+    d=md_delta();
+    assert(d.x==2 && d.y==-3 && !blur);
+    stopRelative();
+    printf("Direct handoff and return passed, stale motion, activation and timeout ignored\n");
+}
 int main(){
   @autoreleasepool{
+    jobs=[NSMutableArray new];
     [NSApplication sharedApplication];[NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];[NSApp finishLaunching];
     PadTest *test=[[PadTest alloc]initWithContentRect:NSMakeRect(100,100,240,50)
         styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel
@@ -61,6 +125,7 @@ int main(){
     atomic_store(&driving,true);atomic_store(&relative,true);atomic_store(&anchored,true);
     MdPoint sum={0};int emitted=0;
     TestMotion *e=[TestMotion new];
+    e.kind=NSEventTypeMouseMoved;
     for(int i=0;i<512;i++){
         e.x=.25;e.y=i<256?3.5:-2.125;
         [test sendEvent:e];
@@ -69,6 +134,10 @@ int main(){
     printf("Foreground 512 reports -> %d samples, total=(%d,%d), warps=%d\n",emitted,sum.x,sum.y,warps);
     if(sum.x!=128||sum.y!=352||warps!=0||emitted!=512)return 2;
     atomic_store(&relative,false);atomic_store(&usingMotionTap,true);
+    test.fakeKey=NO;
+    test.hadFocus=YES;
+    [test resignKeyWindow];
+    if(!md_pointer_stream()||pauses!=1||blur)return 12;
     sum=(MdPoint){0};emitted=0;
     CGEventRef event=CGEventCreateMouseEvent(NULL,kCGEventMouseMoved,lastPos,kCGMouseButtonLeft);
     for(int i=0;i<512;i++){
@@ -81,18 +150,30 @@ int main(){
     if(sum.x!=1024||sum.y!=256||warps!=0||emitted!=512)return 7;
     if((pointerMask()&(CGEventMaskBit(kCGEventKeyDown)|CGEventMaskBit(kCGEventKeyUp)|
        CGEventMaskBit(kCGEventFlagsChanged)))!=0)return 11;
-    test.fakeKey=NO;
-    test.hadFocus=YES;
-    [test resignKeyWindow];
-    if(!atomic_load(&driving)||!atomic_load(&usingMotionTap)||pauses!=1||blur)return 12;
+    assert(!jobs.count && !activations && !test.isKeyWindow);
     CGEventType downs[]={kCGEventLeftMouseDown,kCGEventRightMouseDown,kCGEventOtherMouseDown};
     CGEventType ups[]={kCGEventLeftMouseUp,kCGEventRightMouseUp,kCGEventOtherMouseUp};
+    CGEventType drags[]={kCGEventLeftMouseDragged,kCGEventRightMouseDragged,kCGEventOtherMouseDragged};
     for(int button=0;button<3;button++){
         CGEventSetIntegerValueField(event,kCGMouseEventButtonNumber,button);
         held=0;
         if(moveCursor(NULL,downs[button],event,NULL)||md_drive_buttons()!=(1<<button))return 13;
+        e.kind=(NSEventType)downs[button];
+        [test sendEvent:e]; // AppKit duplicate must not request activation or emit another press.
+        assert(!test.isKeyWindow && jobs.count==1);
+        drain();
+        assert(test.isKeyWindow && activations==button+1);
+        test.fakeKey=NO;
+        [test resignKeyWindow];
+        for(int i=0;i<64;i++){
+            assert(!moveCursor(NULL,drags[button],event,NULL));
+            MdPoint d=md_delta();
+            assert(d.x==2 && d.y==-3 && md_drive_buttons()==(1<<button));
+        }
         held=1<<button;
         if(moveCursor(NULL,ups[button],event,NULL)||md_drive_buttons()!=0)return 14;
+        e.kind=(NSEventType)ups[button];
+        [test sendEvent:e];
         held=0;
     }
     CGEventRef wheel=CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitPixel,2,35,-9);
@@ -110,16 +191,26 @@ int main(){
     atomic_store(&onOriginal,false);
     CGEventSetIntegerValueField(event,kCGEventSourceUserData,MD_OWN_POINTER);
     if(moveCursor(NULL,kCGEventLeftMouseDown,event,NULL)!=event)return 18;
-    CGEventSetIntegerValueField(event,kCGEventSourceUserData,0);
+    assert(moveCursor(NULL,kCGEventMouseMoved,event,NULL)==event);
+    MdPoint echo=md_delta();
+    assert(!echo.x && !echo.y && !jobs.count && !test.isKeyWindow);
+    // Writing zero does not reliably clear Quartz source metadata. The stale
+    // epoch check must use an untagged event or the echo filter can mask it.
+    CFRelease(event);
+    event=CGEventCreateMouseEvent(NULL,kCGEventMouseMoved,lastPos,kCGMouseButtonLeft);
+    assert(event && CGEventGetIntegerValueField(event,kCGEventSourceUserData)!=MD_OWN_POINTER);
+    CGEventSetIntegerValueField(event,kCGMouseEventDeltaX,2);
+    CGEventSetIntegerValueField(event,kCGMouseEventDeltaY,-3);
     if(moveCursor(NULL,kCGEventLeftMouseDown,event,(void*)9)!=event)return 19;
     if(presses!=3||releases!=3||timeout)return 20;
+    assert(pauses==4 && !blur && !warps && md_pointer_stream());
+    printf("Focus loss: 192 held drag samples, %d simulated click activations, no duplicate clicks\n",activations);
     printf("Focus loss: pointer active, modifiers released, %u downs, %u ups, %u scrolls, no keyboard subscription\n",
         presses,releases,scrolls);
     if(moveCursor(NULL,kCGEventKeyDown,event,NULL)!=event)return 8;
     if(moveCursor(NULL,kCGEventTapDisabledByTimeout,NULL,NULL)!=NULL||timeout!=1||atomic_load(&usingMotionTap))return 21;
     stopMotionTap();
     if(moveCursor(NULL,kCGEventMouseMoved,event,NULL)!=event)return 9;
-    CFRelease(event);
     atomic_store(&relative,false);atomic_store(&anchorX,640);atomic_store(&anchorY,800);
     lastPos=CGPointMake(640,800);sum=(MdPoint){0};emitted=0;
     for(int i=0;i<512;i++){
@@ -129,6 +220,8 @@ int main(){
     }
     printf("Background 512 reports -> %d samples, total=(%d,%d), warps=%d restored=%d\n",emitted,sum.x,sum.y,warps,associated);
     if(sum.x!=128||sum.y!=352||warps>110||associated!=warps||emitted!=512)return 3;
+    directSwitch(test,event);
+    CFRelease(event);
     atomic_store(&driving,false);
     MdPoint idle=md_delta();if(idle.x||idle.y)return 5;
   }

@@ -6,13 +6,20 @@
 #import <CoreVideo/CoreVideo.h>
 #import "native.h"
 
+static const uint64_t sizeInterval=32*NSEC_PER_MSEC;
+static const uint64_t retryInterval=96*NSEC_PER_MSEC;
+
 @interface MDCamera : NSObject<SCStreamOutput,SCStreamDelegate>{
 @public
     CVPixelBufferRef latest;
     CVPixelBufferRef reading;
-    BOOL failed;
+    BOOL failed,started,updating;
+    CGSize applied;
+    uint64_t retryAt;
+    // Only the capture worker samples geometry and replaces the pending size.
     MdSource source;
-    int lastW,lastH,checks;
+    uint64_t checkAt;
+    CGSize wanted;
     double backing;
 }
 @property(strong) SCStream *stream;
@@ -51,14 +58,17 @@
 }
 @end
 
-static SCStreamConfiguration *settings(int w,int h,double backing){
-    SCStreamConfiguration *conf=[SCStreamConfiguration new];
+static CGSize pixelSize(int w,int h,double backing){
     // Keep native Retina pixels, including a full 1470 × 956 desktop.
     // The cap matches the decoder and avoids oversized IOSurface allocations.
     double scale=MIN(MAX(1.,backing),MIN(4096./MAX(1,w),4096./MAX(1,h)));
     scale=MIN(scale,sqrt(8847360./((double)MAX(1,w)*MAX(1,h))));
+    return CGSizeMake(MAX(2,floor(w*scale)),MAX(2,floor(h*scale)));
+}
+static SCStreamConfiguration *settings(CGSize pixels){
+    SCStreamConfiguration *conf=[SCStreamConfiguration new];
     conf.captureResolution=SCCaptureResolutionBest;
-    conf.width=MAX(2,floor(w*scale));conf.height=MAX(2,floor(h*scale));
+    conf.width=pixels.width;conf.height=pixels.height;
     conf.pixelFormat=kCVPixelFormatType_32BGRA;
     conf.queueDepth=3;
     conf.minimumFrameInterval=CMTimeMake(1,60);
@@ -67,6 +77,40 @@ static SCStreamConfiguration *settings(int w,int h,double backing){
     conf.ignoreShadowsSingleWindow=YES;
     conf.scalesToFit=YES;
     return conf;
+}
+// Reads range from short idle polls to slow encode cycles. Sample by elapsed
+// time, even with a change in flight. Only the worker starts another update.
+static void checkSize(MDCamera *camera){
+    uint64_t now=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    if(now>=camera->checkAt){
+        camera->checkAt=now+sizeInterval;
+        MdRect r;
+        camera->wanted=md_bounds_of(camera->source,&r)==1 && r.w>0 && r.h>0
+            ? pixelSize(r.w,r.h,camera->backing) : CGSizeZero;
+    }
+    CGSize target=camera->wanted;
+    if(CGSizeEqualToSize(target,CGSizeZero))return;
+    @synchronized(camera){
+        if(!camera->started || camera->failed || camera->updating || now<camera->retryAt ||
+           CGSizeEqualToSize(target,camera->applied))return;
+        camera->updating=YES;
+    }
+    // No lock across ScreenCaptureKit calls. A late completion must neither
+    // retain a closed stream nor overwrite a newer request from the worker.
+    __weak MDCamera *weak=camera;
+    [camera.stream updateConfiguration:settings(target) completionHandler:^(NSError *error){
+        MDCamera *cam=weak;
+        if(!cam)return;
+        @synchronized(cam){
+            cam->updating=NO;
+            if(error){
+                cam->retryAt=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)+retryInterval;
+            }else{
+                cam->applied=target;
+                cam->retryAt=0;
+            }
+        }
+    }];
 }
 void *md_camera(MdSource s){
     @autoreleasepool{
@@ -85,16 +129,21 @@ void *md_camera(MdSource s){
         if(dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC)) || !chosen)return NULL;
         SCContentFilter *filter=[[SCContentFilter alloc] initWithDesktopIndependentWindow:chosen];
         camera->backing=filter.pointPixelScale;
-        camera->lastW=(int)chosen.frame.size.width; camera->lastH=(int)chosen.frame.size.height;
+        camera->applied=pixelSize((int)chosen.frame.size.width,(int)chosen.frame.size.height,camera->backing);
         camera.stream=[[SCStream alloc] initWithFilter:filter
-              configuration:settings(camera->lastW,camera->lastH,camera->backing) delegate:camera];
+              configuration:settings(camera->applied) delegate:camera];
         dispatch_queue_t queue=dispatch_queue_create("dev.macdows.capture",DISPATCH_QUEUE_SERIAL);
         NSError *error=nil;
         if(![camera.stream addStreamOutput:camera type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:&error])return NULL;
+        // We just read the initial window. Keep the first poll off the window server.
+        camera->checkAt=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)+sizeInterval;
         __weak MDCamera *weak=camera;
         [camera.stream startCaptureWithCompletionHandler:^(NSError *e){
             MDCamera *cam=weak;
-            if(cam && e)@synchronized(cam){cam->failed=YES;}
+            if(cam)@synchronized(cam){
+                if(e)cam->failed=YES;
+                else cam->started=YES;
+            }
         }];
         return (__bridge_retained void *)camera;
     }
@@ -103,13 +152,7 @@ int md_next_frame(void *ref,MdPixels *p){
     @autoreleasepool{
         MDCamera *camera=(__bridge MDCamera *)ref;
         [camera unmap];
-        if(++camera->checks%32==0){
-            MdRect r;
-            if(md_bounds_of(camera->source,&r)==1 && r.w>0&&r.h>0&&(r.w!=camera->lastW||r.h!=camera->lastH)){
-                camera->lastW=r.w;camera->lastH=r.h;
-                [camera.stream updateConfiguration:settings(r.w,r.h,camera->backing) completionHandler:nil];
-            }
-        }
+        checkSize(camera);
         @synchronized(camera){
             if(camera->failed)return -1;
             if(!camera->latest)return 0;
