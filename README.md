@@ -66,6 +66,17 @@ cargo test --release --workspace --locked
 cargo clippy --release --workspace --all-targets --all-features --locked -- -D warnings
 ```
 
-Windows 的 `apps/macdows/examples/desktop/pointer_model.cpp` 用模拟接口检查输入，不操作桌面。`display_probe.cpp` 默认只读，以 `--temporary-left` 启动才会请求管理员许可，短暂接入左侧扩展屏，检查自建测试窗口后移除。Mac 安装版以 `--diagnostics` 启动可读取权限状态，以 `--self-test` 启动仅测试自己创建的临时编辑器。做真机扩展屏测试前，请先取回窗口、断开连接并退出日常客户端。
+### 无需接入显示器的检查
+
+在 Visual Studio 的 x64 开发者 PowerShell 中运行 `./apps/macdows/examples/desktop/windows-tests.ps1`。`display_model.cpp` 和 `pointer_model.cpp` 分别用模拟接口检查显示器与输入，不操作桌面。显示器测试覆盖四个方向、驱动拒绝设置、主屏变化、出现其他虚拟屏以及清理失败时的保护。加上 `-BuildManualWindow` 还会编译 Windows 空白测试窗口，脚本不会打开它。
+
+### 在两台电脑上检查窗口
+
+1. 在 Windows 打开 `target/Macdows-WindowTest.exe`。在 Mac 工作目录执行 `clang -fobjc-arc apps/macdows/examples/desktop/interactive.m -framework AppKit -o target/md-window-test`，再打开 `target/md-window-test`。这两个可选的空白窗口只统计各自收到的操作，不保存输入内容，均不随客户端安装。
+2. 打开两端客户端，核对配对码、确认连接和排列。检查两端是否显示「临时扩展屏」。如果 Windows 显示「兼容模式」，请单独记录，不能据此判断扩展屏上的原生输入。
+3. 先让普通应用位于 Macdows 前面。用触控板和鼠标分别过界、停留、返回。然后用同一台电脑的鼠标或触控板从标题栏一次拖过接缝，在另一端松手。先用刚才拖动的设备点击蓝色区域，再换用接收端本机设备点按钮、右键、拖选、滚动和输入测试文字。检查每次点击只计一次，输入框有插入光标。
+4. 在接收端最小化，用 Dock、任务栏或「恢复窗口」还原。用标题栏拖回，换方向重复。最后将空白窗口留在另一端，断开连接，确认窗口回到原主屏、临时屏消失。
+
+独立的扩展屏检查请与配对测试分开进行。先取回窗口并断开两端连接。`display_probe.cpp` 默认只读，以 `--temporary-left` 启动才会请求管理员许可，短暂接入 Windows 左侧扩展屏，检查自建测试窗口后移除。Mac 安装版以 `--diagnostics` 启动可读取权限状态，以 `--self-test` 启动仅测试自己创建的临时编辑器。
 
 局域网合成画面测试使用独立的 45969 端口。先在 Mac 执行 `cargo test --release lan_roundtrip -- --ignored --nocapture`，Windows 把环境变量 `MACDOWS_TEST_IP` 设为 Mac 的局域网地址，再执行相同命令。两端都设置 `MACDOWS_TEST_RETINA=1` 可测 2940 × 1912，设置 `MACDOWS_TEST_COMPLEX=1` 可测复杂动态图。这项测试报告的是网络指令往返时间和解码帧数，不包括实际输入设备和最终显示延迟。原生窗口集成测试代码在 `apps/macdows/examples`，需要显式启用 `desktop-test` 功能，发行包不包含双机测试入口。
