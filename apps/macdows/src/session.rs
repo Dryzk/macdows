@@ -284,6 +284,9 @@ pub(crate) struct Session<D: Desktop> {
     last_buttons: u8,
     seam_release: Option<(Point, Instant)>,
     pending_return: Option<(u64, Instant)>,
+    // The final posted Quartz move may reach the edge after the session
+    // has already switched back to local control.
+    exit_move: Option<(Point, Instant)>,
     pending_keys: Option<ime::Pending>,
     serial: u64,
     checked: Instant,
@@ -314,6 +317,7 @@ impl<D: Desktop> Session<D> {
             peer_ready: None,
             waiting: Instant::now(),
             pending_return: None,
+            exit_move: None,
             pending_keys: None,
             serial: if mac { 2 } else { 1 },
             checked: Instant::now(),
@@ -750,6 +754,16 @@ impl<D: Desktop> Session<D> {
             return;
         }
         let (raw, buttons) = self.d.sample();
+        if let Some((edge_point, sent)) = self.exit_move {
+            if buttons != 0 || sent.elapsed() > Duration::from_millis(60) {
+                self.exit_move = None;
+            } else if raw == edge_point {
+                self.exit_move = None;
+                self.gate.reset();
+                self.last_buttons = buttons;
+                return;
+            }
+        }
         let virtual_point = self.slot.filter(|r| r.contains(raw));
         let p = if virtual_point.is_some() {
             self.here.screen.bounds().bound(raw)
@@ -993,6 +1007,7 @@ impl<D: Desktop> Session<D> {
         self.gate.reset();
         self.release_hover();
         route_event("accepted");
+        self.exit_move = None;
         self.send(Msg::Granted(seq));
         self.d.input(point, 0, None);
         self.role = Role::Guest(Guest {
@@ -1118,6 +1133,9 @@ impl<D: Desktop> Session<D> {
             None
         };
         self.release_guest(&mut g);
+        if self.mac && !held && self.edge().depth(p, self.here.screen) == 0 {
+            self.exit_move = Some((p, Instant::now()));
+        }
         self.probe = None;
         self.gesture = None;
         self.send(Msg::Returned(g.seq, carry));
@@ -1161,6 +1179,18 @@ impl<D: Desktop> Session<D> {
         // OS window movement can lag a posted drag by one compositor frame.
         if g.buttons & 1 != 0 && self.probe.is_some() {
             self.drag(g.point);
+        }
+        // Always establish the actual cursor baseline first. Once synced
+        // there is no need to query WindowServer again until the physical
+        // takeover window opens or another event changes the target.
+        if self.mac
+            && g.synced
+            && g.buttons == 0
+            && g.last_motion.elapsed() < Duration::from_millis(32)
+        {
+            self.advertise_surface(&mut g);
+            self.role = Role::Guest(g);
+            return;
         }
         let (actual, buttons) = self.d.sample();
         if !self.here.screen.bounds().contains(actual) {
@@ -1314,6 +1344,7 @@ impl<D: Desktop> Session<D> {
         }
     }
     fn stop_motion(&mut self, notify: bool) {
+        self.exit_move = None;
         self.pending_return = None;
         self.seam_release = None;
         self.gate.reset();

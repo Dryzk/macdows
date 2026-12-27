@@ -179,6 +179,7 @@ fn capture(camera: Option<Camera>, id: u64, video: Video, status: &Monitor) {
             Ok(None) => 5,
             Ok(Some(frame)) => {
                 failed = 0;
+                encoder.set_pressure(video.pressure());
                 match encoder.encode(&frame) {
                     Ok(Some(packet)) => {
                         if status.stopped.load(Ordering::Acquire) || !video.push(id, packet) {
@@ -195,7 +196,7 @@ fn capture(camera: Option<Camera>, id: u64, video: Video, status: &Monitor) {
         };
         if !first
             && changed.elapsed() >= Duration::from_millis(195)
-            && video.ready()
+            && video.idle()
             && let Some(patch) = encoder.refine()
             && !video.push(id, patch)
         {
@@ -562,7 +563,7 @@ impl Desktop for System {
         native::display(r, phase, title)
     }
     fn image(&mut self, f: &Frame) {
-        native::image(&f.pixels, f.w as i32, f.h as i32)
+        native::image(&f.pixels, f.w as i32, f.h as i32, f.dirty)
     }
     fn hide(&mut self, clear: bool) {
         if clear {

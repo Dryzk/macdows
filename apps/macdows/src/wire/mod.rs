@@ -6,7 +6,7 @@ use std::{
     net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     thread,
@@ -17,9 +17,12 @@ use std::{
 const PORT: u16 = 45967;
 #[cfg(test)]
 const PORT: u16 = 45969;
-const PROBE: &[u8] = b"macdows/discover/9";
-const ANSWER: &[u8] = b"macdows/mac/9";
-const FRAGMENT: usize = 16 * 1024;
+const PROBE: &[u8] = b"macdows/discover/10";
+const ANSWER: &[u8] = b"macdows/mac/10";
+const FRAGMENT: usize = 32 * 1024;
+mod feedback;
+mod motion;
+use feedback::Feedback;
 const CONTROL: u8 = 1;
 const START: u8 = 2;
 const MORE: u8 = 3;
@@ -306,37 +309,24 @@ enum Out {
 type Incoming = Arc<Mutex<Option<(u64, Frame)>>>;
 #[derive(Clone)]
 pub struct Video {
-    pending: Arc<AtomicUsize>,
+    pending: Feedback,
     queue: SyncSender<Out>,
-}
-fn change_credits(pending: &AtomicUsize, delta: isize) -> bool {
-    let mut n = pending.load(Ordering::Acquire);
-    loop {
-        let Some(next) = n.checked_add_signed(delta).filter(|x| *x <= 2) else {
-            return false;
-        };
-        match pending.compare_exchange_weak(n, next, Ordering::AcqRel, Ordering::Acquire) {
-            Ok(_) => return true,
-            Err(v) => n = v,
-        }
-    }
 }
 impl Video {
     pub fn ready(&self) -> bool {
-        self.pending.load(Ordering::Acquire) < 2
+        self.pending.ready()
+    }
+    pub fn idle(&self) -> bool {
+        self.pending.idle()
+    }
+    pub fn pressure(&self) -> usize {
+        self.pending.level()
     }
     pub fn push(&self, id: u64, packet: Vec<u8>) -> bool {
         if packet.is_empty() || packet.len() > MAX_BODY || id == 0 {
             return false;
         }
-        if !change_credits(&self.pending, 1) {
-            return false;
-        }
-        if self.queue.try_send(Out::Frame(id, packet)).is_err() {
-            self.pending.fetch_sub(1, Ordering::AcqRel);
-            return false;
-        }
-        true
+        self.pending.enqueue(&self.queue, Out::Frame(id, packet))
     }
 }
 
@@ -358,8 +348,10 @@ fn write_loop(s: &mut TcpStream, cipher: &Cipher, commands: Receiver<Out>) -> Re
         plain.clear();
         match m {
             Out::Command(m) => {
-                plain.push(CONTROL);
-                serde_json::to_writer(&mut plain, &m)?;
+                if !motion::write(&m, &mut plain) {
+                    plain.push(CONTROL);
+                    serde_json::to_writer(&mut plain, &m)?;
+                }
                 if plain.len() > 8192 {
                     return Err("oversized event".into());
                 }
@@ -405,7 +397,7 @@ struct ReceiverState {
     events: SyncSender<Msg>,
     video: SyncSender<(u64, Vec<u8>)>,
     approved: Arc<AtomicBool>,
-    pending: Arc<AtomicUsize>,
+    pending: Feedback,
 }
 impl ReceiverState {
     fn read_loop(self, s: &mut TcpStream, c: &Cipher) -> Result<()> {
@@ -433,6 +425,11 @@ impl ReceiverState {
             let peer = self.peer.load(Ordering::Acquire);
             let ready = peer && self.approved.load(Ordering::Acquire);
             match kind {
+                motion::POINTER if !self.media_only && ready => {
+                    self.events
+                        .try_send(motion::read(data).ok_or("bad pointer data")?)?;
+                    notify(&self.wake);
+                }
                 CONTROL if count <= 8192 => {
                     let m = serde_json::from_slice::<Msg>(data)?;
                     match m {
@@ -447,7 +444,7 @@ impl ReceiverState {
                     notify(&self.wake);
                 }
                 ACK if !self.media_only && ready && data.is_empty() => {
-                    if !change_credits(&self.pending, -1) {
+                    if !self.pending.acknowledge() {
                         return Err("unexpected acknowledgement".into());
                     }
                 }
@@ -539,7 +536,7 @@ impl Link {
         let _ = self.wake.set(thread::current());
     }
     fn open(socket: TcpStream, listener: Option<&TcpListener>) -> Result<Self> {
-        Self::open_with_context(socket, listener, b"macdows-pair-v9")
+        Self::open_with_context(socket, listener, b"macdows-pair-v10")
     }
     pub(crate) fn open_with_context(
         mut socket: TcpStream,
@@ -570,7 +567,7 @@ impl Link {
         let peer = Arc::new(AtomicBool::new(false));
         let incoming = Incoming::default();
         let wake = Wake::default();
-        let pending = Arc::new(AtomicUsize::new(0));
+        let pending = Feedback::default();
         let link = Self {
             ip: socket.peer_addr()?.ip().to_string(),
             sockets: sockets.clone(),
@@ -621,10 +618,18 @@ impl Link {
                     decoder = Decoder::default();
                     stream = id;
                 }
-                let Some(frame) = decoder.decode(&packet) else {
+                let Some(mut frame) = decoder.decode(&packet) else {
                     break;
                 };
-                *incoming.lock().unwrap() = Some((id, frame));
+                {
+                    let mut slot = incoming.lock().unwrap();
+                    // A skipped patch is already present in the CPU canvas.
+                    // Upload the complete canvas to recover the GPU copy.
+                    if slot.is_some() {
+                        frame.dirty = None;
+                    }
+                    *slot = Some((id, frame));
+                }
                 notify(&wake);
                 if commands.try_send(Out::Credit).is_err() {
                     break;
@@ -748,7 +753,8 @@ pub mod tests {
     #[test]
     fn interleaves_small_commands_and_full_images() {
         let (a, b) = paired();
-        let (w, h) = (1440, 840);
+        // Keep the synthetic keyframe larger than a full media fragment.
+        let (w, h) = (2560, 1440);
         let source = image(w, h, 2);
         let mut enc = Encoder::default();
         let frame = enc
@@ -841,6 +847,7 @@ pub mod tests {
                     continue;
                 }
                 let t = Instant::now();
+                enc.set_pressure(send.pressure());
                 let v = enc
                     .encode(&Shot {
                         bytes: &frames[n % 6],

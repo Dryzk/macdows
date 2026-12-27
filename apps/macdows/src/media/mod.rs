@@ -14,6 +14,8 @@ const MAX_HEIGHT: usize = 4096;
 const MAX_AREA: usize = 4096 * 2160;
 const LZ: u8 = 1;
 const JPEG: u8 = 2;
+const ROWS: u8 = 3;
+mod rows;
 const HEADER: usize = 13;
 pub const MAX_BODY: usize = 4_500_000;
 
@@ -21,6 +23,8 @@ pub const MAX_BODY: usize = 4_500_000;
 pub struct Frame {
     pub w: usize,
     pub h: usize,
+    /// Valid only when the renderer also received the preceding frame.
+    pub dirty: Option<macdows_core::Rect>,
     pub pixels: Arc<Vec<u8>>,
 }
 impl Frame {
@@ -142,7 +146,7 @@ fn detailed(frame: &Frame) -> bool {
     }
     n > 0 && flat * 100 < n * 48
 }
-fn preview(frame: &Frame, buf: &mut Vec<u8>) -> Result<Vec<u8>, &'static str> {
+fn preview(frame: &Frame, buf: &mut Vec<u8>, pressure: usize) -> Result<Vec<u8>, &'static str> {
     // A 2x2 box filter retains the four contributing pixels and has a fixed
     // CPU budget. Only large, rapidly changing photograph-like frames use it.
     let w = frame.w / 2;
@@ -171,7 +175,7 @@ fn preview(frame: &Frame, buf: &mut Vec<u8>) -> Result<Vec<u8>, &'static str> {
     for n in [w, h, 0, 0, w, h] {
         packet.extend_from_slice(&(n as u16).to_le_bytes());
     }
-    JpegEncoder::new(&mut packet, 82)
+    JpegEncoder::new(&mut packet, [82, 75, 65, 55][pressure])
         .encode(buf, w as u16, h as u16, ColorType::Bgra)
         .map_err(|_| "动态图编码失败")?;
     if packet.len() > MAX_BODY {
@@ -189,9 +193,13 @@ pub struct Encoder {
     // bit-exact again without ever queuing a single giant lossless frame.
     pending: Option<(usize, usize)>,
     previewing: bool,
+    pressure: usize,
     updated: Option<std::time::Instant>,
 }
 impl Encoder {
+    pub fn set_pressure(&mut self, level: usize) {
+        self.pressure = level.min(3);
+    }
     /// Called only with a transport credit in hand so the encoded base frame
     /// is always delivered before any update that depends on it.
     pub fn encode(&mut self, shot: &Shot<'_>) -> Result<Option<Vec<u8>>, &'static str> {
@@ -203,6 +211,13 @@ impl Encoder {
             .updated
             .replace(std::time::Instant::now())
             .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(160));
+        if self.pending.is_none()
+            && !self.previewing
+            && let Some(bytes) = rows::encode(&self.last, &self.next, rect, &mut self.crop)
+        {
+            std::mem::swap(&mut self.last, &mut self.next);
+            return Ok(Some(bytes));
+        }
         // A rolling resize of a photographic window is also motion. Keep
         // the first image and all text frames at the native pixel size.
         // refine() intentionally clears last before rebuilding a full base.
@@ -212,7 +227,7 @@ impl Encoder {
             && rect.w * rect.h * 2 >= self.next.w * self.next.h
             && detailed(&self.next)
         {
-            let bytes = preview(&self.next, &mut self.crop)?;
+            let bytes = preview(&self.next, &mut self.crop, self.pressure)?;
             std::mem::swap(&mut self.last, &mut self.next);
             self.pending = None;
             self.previewing = true;
@@ -260,12 +275,16 @@ impl Encoder {
             bytes[0] = JPEG;
             let quality = if uniform * 2 >= samples {
                 92
-            } else if recent && rect.w * rect.h > 1_650_000 {
-                74
+            } else if recent && rect.w * rect.h > 480_000 {
+                // Only moving photographic content adapts to transport
+                // pressure. Text, stills and lossless refinement keep
+                // their original size and quality.
+                let base = if rect.w * rect.h > 1_650_000 { 74 } else { 84 };
+                base - [0, 8, 16, 23][self.pressure]
             } else {
                 84
             };
-            for q in [quality, 64, 44, 25] {
+            for q in [quality, quality.min(64), 44, 25] {
                 bytes.truncate(HEADER);
                 JpegEncoder::new(&mut bytes, q)
                     .encode(raw, rect.w as u16, rect.h as u16, ColorType::Bgra)
@@ -308,7 +327,8 @@ impl Encoder {
         }
         let (y, end) = self.pending?;
         let (w, h) = (self.last.w, self.last.h);
-        let lines = (384 * 1024 / (w * 4)).max(1).min(end - y);
+        let budget = [384, 256, 160, 96][self.pressure] * 1024;
+        let lines = (budget / (w * 4)).max(1).min(end - y);
         let data = &self.last.pixels[y * w * 4..(y + lines) * w * 4];
         let mut packet = Vec::with_capacity(HEADER + data.len());
         packet.push(LZ);
@@ -344,11 +364,27 @@ impl Decoder {
             return None;
         }
         let full = w == dw && h == dh;
-        if !full && (self.canvas.w != w || self.canvas.h != h) {
+        if (!full || packet[0] == ROWS) && (self.canvas.w != w || self.canvas.h != h) {
             return None;
+        }
+        self.canvas.dirty = (!full).then_some(macdows_core::Rect::new(
+            x as i32, y as i32, dw as i32, dh as i32,
+        ));
+        if packet[0] == ROWS {
+            return rows::apply(
+                &mut self.canvas,
+                Change { x, y, w: dw, h: dh },
+                packet,
+                &mut self.patch,
+            );
         }
         let compressed = &packet[HEADER..];
         let dst = if full {
+            // A full replacement never reads old pixels. Avoid copying
+            // the previous Retina frame while the renderer still owns it.
+            if Arc::get_mut(&mut self.canvas.pixels).is_none() {
+                self.canvas.pixels = Arc::default();
+            }
             Arc::make_mut(&mut self.canvas.pixels)
         } else {
             &mut self.patch
@@ -391,6 +427,74 @@ impl Decoder {
 mod tests {
     use super::*;
     #[test]
+    fn bidirectional_scroll_and_distant_edits_reuse_only_verified_rows() {
+        let (w, h) = (640, 420);
+        let mut source = vec![245; w * h * 4];
+        for (y, row) in source.chunks_exact_mut(w * 4).enumerate() {
+            for (x, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                p.copy_from_slice(&[(x / 64) as u8, (y / 2) as u8, y as u8, 255]);
+            }
+        }
+        let mut enc = Encoder::default();
+        let mut dec = Decoder::default();
+        let update = |e: &mut Encoder, pixels: &[u8]| {
+            e.encode(&Shot {
+                w,
+                h,
+                stride: w * 4,
+                bytes: pixels,
+            })
+            .unwrap()
+            .unwrap()
+        };
+        let first = update(&mut enc, &source);
+        assert_eq!(first[0], LZ);
+        let original = dec.decode(&first).unwrap();
+        let original_pixels = original.pixels.as_ref().clone();
+        let stride = w * 4;
+        for motion in [20, -33, 0, 1, -1] {
+            if motion > 0 {
+                let n = motion as usize * stride;
+                source.copy_within(n.., 0);
+                source[stride * h - n..].fill(170);
+            } else if motion < 0 {
+                let n = (-motion) as usize * stride;
+                source.copy_within(..stride * h - n, n);
+                source[..n].fill(211);
+            }
+            source[stride + 16] ^= 4;
+            source[stride * (h - 2) + stride - 17] ^= 1;
+            let packet = update(&mut enc, &source);
+            assert_eq!(packet[0], ROWS);
+            assert!(Decoder::default().decode(&packet).is_none());
+            let mut bad = packet.clone();
+            bad[HEADER..HEADER + 2].copy_from_slice(&i16::MAX.to_le_bytes());
+            assert!(dec.decode(&bad).is_none());
+            assert!(dec.decode(&packet[..HEADER + 3]).is_none());
+            let pixels = dec.decode(&packet).unwrap();
+            assert_eq!(*pixels.pixels, source);
+        }
+        assert_eq!(*original.pixels, original_pixels);
+    }
+    #[test]
+    fn incomplete_rows_cannot_modify_the_existing_canvas() {
+        let mut decoder = Decoder {
+            canvas: Frame {
+                dirty: None,
+                w: 2,
+                h: 2,
+                pixels: Arc::new(vec![8; 16]),
+            },
+            ..Decoder::default()
+        };
+        for kinds in [vec![0, 1], vec![1, 2], vec![0, 3], vec![0, 0, 0]] {
+            let mut pkt = vec![ROWS, 2, 0, 2, 0, 0, 0, 0, 0, 2, 0, 2, 0, 1, 0];
+            pkt.extend_from_slice(&lz4_flex::block::compress(&kinds));
+            assert!(decoder.decode(&pkt).is_none());
+            assert_eq!(*decoder.canvas.pixels, vec![8; 16]);
+        }
+    }
+    #[test]
     fn cropped_delta_changes_only_the_dirty_pixels() {
         let mut e = Encoder::default();
         let mut d = Decoder::default();
@@ -414,6 +518,12 @@ mod tests {
             assert!(delta.len() < 140);
             assert!(Decoder::default().decode(&delta).is_none());
             let updated = d.decode(&delta).unwrap();
+            assert!(
+                updated
+                    .dirty
+                    .unwrap()
+                    .contains(macdows_core::Point::new(x as i32, y as i32))
+            );
             assert_eq!(&*updated.pixels, &pixels);
         }
         assert_eq!(canvas.pixels[0], 250);

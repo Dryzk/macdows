@@ -259,6 +259,15 @@ impl eframe::App for App {
             self.command(Command::Local);
         }
         self.draw(ctx);
-        ctx.request_repaint_after(Duration::from_millis(85));
+        // Session input and capture have their own event loops. The
+        // dashboard only needs frequent refreshes while pairing.
+        let ms = if self.link.is_some() || self.pending.is_some() {
+            85
+        } else if self.paired() {
+            160
+        } else {
+            320
+        };
+        ctx.request_repaint_after(Duration::from_millis(ms));
     }
 }

@@ -4,7 +4,7 @@
 #![allow(dead_code)]
 #[cfg(windows)]
 mod editor;
-#[path = "../../src/media.rs"]
+#[path = "../../src/media/mod.rs"]
 mod media;
 #[path = "../../src/native.rs"]
 mod native;
@@ -12,7 +12,7 @@ mod native;
 mod platform;
 #[path = "../../src/session.rs"]
 mod session;
-#[path = "../../src/wire.rs"]
+#[path = "../../src/wire/mod.rs"]
 mod wire;
 
 use macdows_core::{Edge, Point, Rect, Screen};

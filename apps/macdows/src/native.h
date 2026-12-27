@@ -113,6 +113,9 @@ void md_stop_pad(MdPoint p);
 MdPoint md_delta(void);
 void md_view_position(MdRect r,int phase,const char *title);
 void md_view_pixels(const uint8_t *bgra,int w,int h);
+#ifdef _WIN32
+void md_view_patch(const uint8_t *bgra,int w,int h,MdRect dirty);
+#endif
 void md_view_hide(void);
 void md_view_conceal(void);
 void md_view_minimize(void);

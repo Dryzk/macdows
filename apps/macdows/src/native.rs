@@ -140,6 +140,8 @@ unsafe extern "C" {
     fn md_pointer_stream() -> i32;
     fn md_view_position(r: Rect, phase: ViewState, name: *const c_char);
     fn md_view_pixels(bgra: *const u8, w: i32, h: i32);
+    #[cfg(windows)]
+    fn md_view_patch(bgra: *const u8, w: i32, h: i32, dirty: Rect);
     fn md_view_hide();
     fn md_view_conceal();
     fn md_view_minimize();
@@ -470,8 +472,15 @@ pub fn display(r: Rect, phase: ViewState, title: &str) {
         unsafe { md_view_position(r, phase, t.as_ptr()) }
     }
 }
-pub fn image(pixels: &[u8], w: i32, h: i32) {
+pub fn image(pixels: &[u8], w: i32, h: i32, dirty: Option<Rect>) {
     if (1..=4096).contains(&w) && (1..=4096).contains(&h) && pixels.len() == (w * h * 4) as usize {
+        #[cfg(windows)]
+        if let Some(patch) = dirty {
+            unsafe { md_view_patch(pixels.as_ptr(), w, h, patch) }
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        let _ = dirty;
         unsafe { md_view_pixels(pixels.as_ptr(), w, h) }
     }
 }

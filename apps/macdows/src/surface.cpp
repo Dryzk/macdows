@@ -55,7 +55,7 @@ struct Renderer{
         if(FAILED(target->EndDraw())){clear();return false;}
         return true;
     }
-    void put(HWND hwnd,const uint8_t *pixels,int width,int height){
+    void put(HWND hwnd,const uint8_t *pixels,int width,int height,MdRect dirty={}){
         if(IsIconic(hwnd)){
             // Keep only the latest complete frame while the client area is
             // zero-sized. A static app may not redraw after taskbar restore.
@@ -69,7 +69,18 @@ struct Renderer{
             w=width;h=height;
             auto props=D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,D2D1_ALPHA_MODE_IGNORE));
             if(FAILED(target->CreateBitmap(D2D1::SizeU(w,h),pixels,w*4,props,&bitmap))){clear();return;}
-        }else if(FAILED(bitmap->CopyFromMemory(nullptr,pixels,w*4))){clear();return;}
+        }else{
+            // Direct2D accepts a cropped destination and the original
+            // pitch. A blinking caret only needs its own pixels uploaded.
+            D2D1_RECT_U region{};
+            const D2D1_RECT_U *area=nullptr;
+            if(dirty.w>0&&dirty.h>0&&dirty.x>=0&&dirty.y>=0&&dirty.x<=w-dirty.w&&dirty.y<=h-dirty.h){
+                region=D2D1::RectU(dirty.x,dirty.y,dirty.x+dirty.w,dirty.y+dirty.h);
+                area=&region;
+                pixels+=4*(dirty.y*w+dirty.x);
+            }
+            if(FAILED(bitmap->CopyFromMemory(area,pixels,w*4))){clear();return;}
+        }
         paint(hwnd);
     }
     void restore(HWND hwnd){
@@ -646,6 +657,9 @@ void md_view_position(MdRect r,int phase,const char *name){
 }
 void md_view_pixels(const uint8_t *pixels,int width,int height){
     if(st.view)st.renderer.put(st.view,pixels,width,height);
+}
+void md_view_patch(const uint8_t *pixels,int width,int height,MdRect dirty){
+    if(st.view)st.renderer.put(st.view,pixels,width,height,dirty);
 }
 int md_view_at(MdPoint p){
     return st.view && st.phase!=MD_TRANSIT && WindowFromPoint(POINT{p.x,p.y})==st.view;
