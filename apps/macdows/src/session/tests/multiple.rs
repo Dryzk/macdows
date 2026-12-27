@@ -18,6 +18,35 @@ fn two(mac: bool) -> (Pair, u64, u64) {
 }
 
 #[test]
+fn an_early_frame_survives_a_sibling_visit_before_the_first_placement() {
+    for mac in [false, true] {
+        let mut p = Pair::new(mac, Edge::Right);
+        let first = p.a.id();
+        let second = p.a.id();
+        let offer = |id| Msg::Offer {
+            id,
+            title: "fixture".into(),
+            source: EDITOR,
+        };
+        assert!(p.b.receive(offer(first)));
+        frame(first, &p.a.link.video);
+        p.until(|p| p.b.d.frames == 1);
+        assert!(p.b.d.visible.is_none());
+        assert!(p.b.receive(offer(second)));
+        assert_eq!(p.b.d.frames, 0);
+        assert!(p.b.receive(Msg::Place(first, EDITOR, Aspect::Slice)));
+        assert_eq!(p.b.d.selected, second);
+        assert!(p.b.d.visible.is_none());
+        assert_eq!(p.b.d.frames, 0);
+        assert!(p.b.select_portal(first));
+        assert_eq!(p.b.d.frames, 1);
+        assert_eq!(p.b.d.visible, Some((EDITOR, ViewState::Transit)));
+        p.b.reset();
+        assert!(p.b.d.surfaces.is_empty());
+    }
+}
+
+#[test]
 fn changing_limits_preserves_windows_and_id_routed_input() {
     for mac in [false, true] {
         let (mut p, first, second) = two(mac);

@@ -48,6 +48,13 @@ impl Feed for Live {
     }
 }
 
+// A decoded frame may arrive before the first Place message. Native
+// surfaces retain their backing image even when temporarily concealed.
+struct SavedSurface {
+    visible: Option<(Rect, ViewState)>,
+    frames: usize,
+}
+
 struct Mock {
     s: Screen,
     hardware: Point,
@@ -64,7 +71,7 @@ struct Mock {
     target_windows: Vec<Source>,
     refuse_down: Option<Source>,
     selected: u64,
-    surfaces: std::collections::HashMap<u64, (Rect, ViewState, usize)>,
+    surfaces: std::collections::HashMap<u64, SavedSurface>,
     motion: Option<Grab>,
     visible: Option<(Rect, ViewState)>,
     frames: usize,
@@ -504,14 +511,19 @@ impl Desktop for Mock {
         if self.selected == id {
             return;
         }
-        if let Some((r, phase)) = self.visible.take() {
-            self.surfaces.insert(self.selected, (r, phase, self.frames));
+        if self.frames != 0 {
+            self.surfaces.insert(
+                self.selected,
+                SavedSurface {
+                    visible: self.visible.take(),
+                    frames: std::mem::take(&mut self.frames),
+                },
+            );
         }
-        self.frames = 0;
         self.selected = id;
-        if let Some((r, phase, count)) = self.surfaces.remove(&id) {
-            self.visible = Some((r, phase));
-            self.frames = count;
+        if let Some(saved) = self.surfaces.remove(&id) {
+            self.visible = saved.visible;
+            self.frames = saved.frames;
         }
     }
 
