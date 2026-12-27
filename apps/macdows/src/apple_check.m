@@ -22,6 +22,7 @@
 @end
 @interface MDCheckCanvas : NSView
 @property unsigned received;
+@property BOOL wrongButton;
 @property BOOL wheel;
 @property BOOL wrongWheel;
 @property double net,distance;
@@ -34,7 +35,9 @@
 - (void)record:(NSEvent *)e bit:(unsigned)bit {
     NSPoint q=[self convertPoint:e.locationInWindow fromView:nil];
     int expectedX=(bit==2||bit==4)?143:51;
-    if(fabs(q.x-expectedX)<=2 && fabs(q.y-74)<=2)self.received|=bit;
+    BOOL exact=fabs(q.x-expectedX)<=2 && fabs(q.y-74)<=2;
+    if(bit<32 && (!exact || (self.received&bit)))self.wrongButton=YES;
+    if(exact)self.received|=bit;
 }
 - (void)mouseDown:(NSEvent *)e { [self record:e bit:1]; }
 - (void)mouseDragged:(NSEvent *)e { [self record:e bit:2]; }
@@ -112,9 +115,10 @@ void md_editor_check(void){
                 char cmd;
                 if(read(fd.fd,&cmd,1)==1){
                     if(cmd=='m')[test miniaturize:nil];
-                    if(cmd=='w'){
+                    if(cmd=='w'||cmd=='p'){
                         round++;
-                        canvas.received&=31;
+                        if(cmd=='p'){canvas.received=0;canvas.wrongButton=NO;}
+                        else canvas.received&=31;
                         canvas.wheel=test.wheel=test.addressed=NO;
                         canvas.wrongWheel=NO;
                         canvas.net=canvas.distance=0;
@@ -128,7 +132,8 @@ void md_editor_check(void){
             uint64_t distance=lround(fmin(65535.,canvas.distance));
             uint64_t status=canvas.received | (test.wheel?64:0) | (canvas.wheel?128:0) |
                 (test.queuedWheels?256:0) | (test.addressed?512:0) |
-                (canvas.wrongWheel?1024:0) | (round<<16) | (net<<24) | (distance<<40) |
+                (canvas.wrongWheel?1024:0) | (canvas.wrongButton?2048:0) |
+                (round<<16) | (net<<24) | (distance<<40) |
                 ((uint64_t)MIN(255u,test.queuedWheels)<<56);
             if(last!=status && !ok){
                 last=status;

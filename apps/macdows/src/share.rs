@@ -712,15 +712,13 @@ impl<D: Desktop> Session<D> {
                 {
                     return;
                 }
-                // A real mouse already moves over the original during
-                // passthrough. Do not echo the viewer's hover back at it.
-                if matches!(self.role,Role::Drive(a) if a.direct.is_some_and(|c|c.id==id)) {
-                    if input.is_none() {
-                        return;
-                    }
-                    if matches!(input, Some(Input::Button(_, true))) {
-                        self.stop_motion(true);
-                    }
+                // The viewer may be finishing our own title click when the
+                // physical mouse has already re-entered the content area.
+                // Only an explicit Reclaim from the viewer changes ownership.
+                let direct =
+                    matches!(self.role,Role::Drive(a) if a.direct.is_some_and(|c|c.id==id));
+                if direct && input.is_none() {
+                    return;
                 }
                 let Some(o) = &mut self.out else {
                     return;
@@ -747,6 +745,25 @@ impl<D: Desktop> Session<D> {
                     if (o.held & (1 << n) != 0) == *pressed {
                         return;
                     }
+                    // The viewer already focused the title. Do not inject a
+                    // second press on a real Windows caption or resize edge.
+                    // Its matching up will also be ignored by the held mask.
+                    if *n == 0 && *pressed && o.held == 0 && self.d.frame_hit(o.src, pt) {
+                        route_event("viewer-frame");
+                        return;
+                    }
+                    if direct && *pressed {
+                        if self.d.sample().1 != 0 {
+                            return;
+                        }
+                        self.leave_source(id);
+                        route_event("viewer-client-resumed");
+                    }
+                }
+                let Some(o) = &mut self.out else {
+                    return;
+                };
+                if let Some(Input::Button(n, _)) = &input {
                     o.held ^= 1 << n;
                 }
                 o.cursor = pt;
@@ -1285,8 +1302,21 @@ impl<D: Desktop> Session<D> {
             native::ACTIVATE => v.focus = true,
             native::DISMISS if e.a != 0 => self.command(Command::Return),
             native::DISMISS => self.stop_motion(true),
-            native::BUTTON if (0..=2).contains(&e.a) => {
+            native::BUTTON | native::RELAY_BUTTON if (0..=2).contains(&e.a) => {
                 if e.b > 0 {
+                    // A guest press normally goes through apply(). A late
+                    // desktop press can also land on a newly exposed viewer.
+                    // Only a local press can reclaim before sending Point.
+                    if e.kind == native::BUTTON
+                        && let Role::Guest(mut g) = self.role
+                        && g.buttons == 0
+                        && g.injected == 0
+                        && g.over_view == 0
+                    {
+                        route_event("takeover-view-press");
+                        self.send(Msg::Reclaim(g.seq, self.here.screen.bounds().bound(p)));
+                        self.release_guest(&mut g);
+                    }
                     self.view_press(p, e.a as u8, e.b > 1, false);
                 } else {
                     self.view_release(p, e.a as u8);

@@ -303,7 +303,8 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
                 st.insertion={GET_X_LPARAM(l),GET_Y_LPARAM(l)};
                 st.held|=1<<button;SetCapture(hwnd);
             }
-            md_emit(MD_VIEW,MD_BUTTON,button,i==1?0:i==2?2:1,p.x,p.y,nullptr);return 0;
+            bool relay=GetMessageExtraInfo()==static_cast<LPARAM>(MD_OWN_POINTER);
+            md_emit(MD_VIEW,relay?MD_RELAY_BUTTON:MD_BUTTON,button,i==1?0:i==2?2:1,p.x,p.y,nullptr);return 0;
         }
         if(msg==WM_CAPTURECHANGED&&st.held){
             st.held=0;
@@ -379,6 +380,9 @@ int md_direct_end(){
     if(!st.active)return 0;
     if(!st.direct)return 1;
     st.direct=false;st.requested=false;st.lost=0;st.started=GetTickCount64();
+    // Focus can follow the last click after the mouse has left the source,
+    // even when the user spent several minutes in that window.
+    if(st.source.window)st.interacted=st.started;
     if(!md_unlocked()||!SetCursorPos(st.anchor.x,st.anchor.y))return 0;
     auto foreground=GetForegroundWindow();
     if(original(foreground)||foreground==st.pad||!foreground){
@@ -434,7 +438,7 @@ MdPoint md_delta(){
         HWND h=GetForegroundWindow();
         if(GetAsyncKeyState(VK_ESCAPE)<0)md_emit(MD_PAD,MD_DISMISS,0,0,0,0,nullptr);
         else if(h && h!=st.pad && !original(h) && h!=st.prev)
-            md_emit(MD_PAD,MD_BLUR,0,0,0,0,nullptr);
+            md_emit(MD_PAD,MD_BLUR,1,0,0,0,nullptr);
         return {};
     }
     // Foreground activation may finish asynchronously. Never confuse a
@@ -442,7 +446,18 @@ MdPoint md_delta(){
     // even if activation is deferred until the first natural click.
     auto foreground=GetForegroundWindow();
     auto now=GetTickCount64();
+    bool returning=st.interacted && now-st.interacted<150;
     if(foreground==st.pad){
+        // ClipCursor snaps a point from the virtual display to the nearest
+        // corner of the pad. Rebase it before the clip, or that snap looks
+        // like a deliberate fast move across the seam.
+        if(!st.clipped && (returning || st.lost)){
+            POINT position{};
+            if(GetCursorPos(&position) && !PtInRect(&st.limit,position) &&
+               !SetCursorPos(st.anchor.x,st.anchor.y)){
+                md_emit(MD_PAD,MD_WATCHDOG,0,0,0,0,nullptr);return {};
+            }
+        }
         st.lost=0;
         if(!st.focused){
             st.focused=true;SetFocus(st.pad);
@@ -462,6 +477,7 @@ MdPoint md_delta(){
         // foreground ownership. This isn't a keyboard shortcut or a local
         // takeover. A switch to any unrelated app still ends the handoff.
         bool self=original(foreground) && st.interacted && st.lost<=st.interacted+850;
+        returning|=self;
         bool starting=foreground==st.prev && now-st.started<180;
         if(self || starting) {
             if(now-st.lost>=30 && !st.requested){
@@ -469,7 +485,7 @@ MdPoint md_delta(){
                 SetForegroundWindow(st.pad);
             }
         }else if(foreground || now-st.lost>90) {
-            md_emit(MD_PAD,MD_BLUR,0,0,0,0,nullptr);return {};
+            md_emit(MD_PAD,MD_BLUR,foreground?2:3,0,0,0,nullptr);return {};
         }
     }else if(st.focused){
         st.requested=false;
@@ -486,7 +502,7 @@ MdPoint md_delta(){
     }
     // Snap may restore the pre-drag pointer after WM_CANCELMODE. Never
     // interpret a warp across a whole screen as an immediate reversal.
-    if(now-st.started<150 && !PtInRect(&st.limit,p) && (abs(dx)>300||abs(dy)>160)){
+    if((returning||now-st.started<150) && !PtInRect(&st.limit,p) && (abs(dx)>300||abs(dy)>160)){
         if(!SetCursorPos(st.anchor.x,st.anchor.y))md_emit(MD_PAD,MD_WATCHDOG,0,0,0,0,nullptr);
         return {};
     }

@@ -455,7 +455,9 @@ static int specialKey(int vk){
             if(e.type==NSEventTypeMouseMoved)updateCursor();
             md_emit(MD_VIEW,MD_MOVE,0,0,x,y,NULL);
         }else if(e.buttonNumber<=2){
-            md_emit(MD_VIEW,MD_BUTTON,(int)e.buttonNumber,down?MAX(1,MIN(2,(int)e.clickCount)):0,x,y,NULL);
+            CGEventRef cg=e.CGEvent;
+            BOOL relay=cg && CGEventGetIntegerValueField(cg,kCGEventSourceUserData)==MD_OWN_POINTER;
+            md_emit(MD_VIEW,relay?MD_RELAY_BUTTON:MD_BUTTON,(int)e.buttonNumber,down?MAX(1,MIN(2,(int)e.clickCount)):0,x,y,NULL);
         }
         return;
     }

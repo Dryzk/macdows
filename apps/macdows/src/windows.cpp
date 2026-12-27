@@ -90,6 +90,7 @@ void md_mouse(MdPoint p,int kind,int a,int b,int) {
         m.dy=LONG(((int64_t)y*65536+32768)/std::max(1,GetSystemMetrics(SM_CYVIRTUALSCREEN)));
         m.dwFlags=MOUSEEVENTF_MOVE|MOUSEEVENTF_ABSOLUTE|MOUSEEVENTF_VIRTUALDESK;
     }else if(kind==MD_BUTTON){
+        m.dwExtraInfo=static_cast<ULONG_PTR>(MD_OWN_POINTER);
         if(a==0)m.dwFlags=b?MOUSEEVENTF_LEFTDOWN:MOUSEEVENTF_LEFTUP;
         else if(a==1)m.dwFlags=b?MOUSEEVENTF_RIGHTDOWN:MOUSEEVENTF_RIGHTUP;
         else if(a==2)m.dwFlags=b?MOUSEEVENTF_MIDDLEDOWN:MOUSEEVENTF_MIDDLEUP;

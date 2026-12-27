@@ -201,6 +201,28 @@ int md_over_source(MdSource s,MdPoint p){
     MdRect slot{};
     return md_windows_slot(&slot) && extension::atRoot(checked(s),{p.x,p.y},slot);
 }
+// The viewer already owns title drags, double clicks, sizing and caption
+// buttons. A second physical press on the source frame starts a native
+// move/size loop on the hidden desktop. Keep real client tabs clickable.
+int md_frame_hit(MdSource s,MdPoint local){
+    HWND root=checked(s);
+    if(!root)return 0;
+    RECT r=bounds(root);
+    POINT p{r.left+local.x,r.top+local.y};
+    if(!PtInRect(&r,p))return 0;
+    int dpi=GetDpiForWindow(root);
+    int unit=dpi>0?dpi:96;
+    int edge=MulDiv(10,unit,96);
+    if(local.y>MulDiv(48,unit,96) && local.x>edge && r.right-p.x>edge && r.bottom-p.y>edge)return 0;
+    DWORD_PTR part=0;
+    if(!SendMessageTimeoutW(root,WM_NCHITTEST,0,MAKELPARAM(p.x,p.y),
+                            SMTO_BLOCK|SMTO_ABORTIFHUNG,15,&part)){
+        WINDOWINFO wi{};wi.cbSize=sizeof(wi);
+        return GetWindowInfo(root,&wi)&&!PtInRect(&wi.rcClient,p);
+    }
+    return part==HTCAPTION || (part>=HTLEFT && part<=HTBORDER) ||
+           part==HTCLOSE || part==HTMINBUTTON || part==HTMAXBUTTON || part==HTSYSMENU;
+}
 void md_poll_pointer(){
     extension::mouse.poll();
     auto &pen=extension::pen;

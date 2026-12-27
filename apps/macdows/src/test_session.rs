@@ -61,6 +61,7 @@ struct Mock {
     actions: Vec<(Point, u8, Option<Input>)>,
     direct: bool,
     continuous: bool,
+    native_caption: bool,
     mouse_move: Option<bool>,
     covered: bool,
     attached: bool,
@@ -105,6 +106,7 @@ impl Mock {
             actions: vec![],
             direct: false,
             continuous: false,
+            native_caption: false,
             mouse_move: None,
             covered: false,
             attached: true,
@@ -196,6 +198,10 @@ impl Desktop for Mock {
             && !self.covered
             && src == WINDOW
             && self.foreground.is_some_and(|r| r.contains(p))
+    }
+    fn frame_hit(&self, src: Source, p: Point) -> bool {
+        // Half of the top strip is a real caption. The rest is a client tab.
+        self.native_caption && src == WINDOW && p.y < self.s.px(34) && p.x < EDITOR.w / 2
     }
     fn grab(&mut self) -> bool {
         assert!(!self.captured);
@@ -1113,6 +1119,95 @@ fn physical_hardware_goes_to_the_original_without_duplicate_clicks() {
     }
 }
 #[test]
+fn windows_mouse_can_click_title_and_tab_on_mac_then_move_back_into_content() {
+    for edge in Edge::ALL {
+        let mut p = Pair::new(false, edge);
+        p.a.d.native_caption = true;
+        let (source, view) = point_at_original(&mut p);
+        p.until(|p| p.a.d.direct);
+        let caption = Point::new(source.x + 174, source.y + 22);
+        let target = source.map(caption, view);
+        p.a.d.hardware = caption;
+        p.until(|p| !p.a.d.direct && p.b.d.hardware.distance(target) <= 2);
+        p.hold(true);
+        assert!(p.b.gesture.is_some());
+        p.hold(false);
+        // A click on a custom client tab immediately after the caption
+        // must still get one complete click. It also fences the earlier up.
+        let tab = source.map(Point::new(source.x + 358, source.y + 23), view);
+        p.steer(tab);
+        p.hold(true);
+        p.hold(false);
+        p.until(|p| p.a.d.targets.len() >= 2);
+        assert_eq!(p.a.d.targets.len(), 2);
+        for (i, (at, held, event)) in p.a.d.targets.iter().enumerate() {
+            assert!(at.distance(Point::new(358, 23)) <= 3);
+            assert_eq!(*event, Some(Input::Button(0, i == 0)));
+            assert_eq!(*held, u8::from(i == 0));
+        }
+        assert!(p.a.d.captured && matches!(p.b.role, Role::Guest(g) if g.buttons==0));
+        p.steer(Point::new(view.x + 177, view.y + 134));
+        p.until(|p| p.a.d.direct);
+        assert!(p.a.d.captured && p.a.out.as_ref().unwrap().held == 0);
+    }
+}
+#[test]
+fn a_late_title_click_cannot_revoke_an_active_original() {
+    let mut p = Pair::new(false, Edge::Left);
+    p.a.d.native_caption = true;
+    let (_, view) = point_at_original(&mut p);
+    p.until(|p| p.a.d.direct);
+    for x in [115, 285] {
+        // Both packets can arrive after the pointer has re-entered the
+        // native content area. Neither is a second physical mouse.
+        let point = Point::new(view.x + x, view.y + 16);
+        for down in [true, false] {
+            p.b.view_send(point, Some(Input::Button(0, down)));
+        }
+    }
+    p.until(|p| p.a.d.targets.len() >= 2);
+    assert!(p.a.d.captured && p.a.d.resumed == 1);
+    assert_eq!(p.a.d.targets.len(), 2);
+    assert!(p.a.d.targets[0].0.x > EDITOR.w / 2);
+    assert_eq!(p.a.d.targets[1].2, Some(Input::Button(0, false)));
+    assert!(matches!(p.b.role, Role::Guest(_)));
+    p.back();
+}
+#[test]
+fn a_late_desktop_click_on_the_view_is_not_a_second_mouse() {
+    for mac in [true, false] {
+        let mut p = Pair::new(mac, Edge::Left);
+        p.a.d.continuous = mac;
+        let (_, view) = point_at_original(&mut p);
+        if !mac {
+            p.until(|p| p.a.d.direct);
+        }
+        let q = Point::new(view.x + 170, view.y + 120);
+        for down in [1, 0] {
+            p.b.event(event(true, native::RELAY_BUTTON, 0, down, q, ""));
+        }
+        p.until(|p| p.a.d.targets.len() == 2);
+        assert!(p.a.d.captured && matches!(p.b.role, Role::Guest(_)));
+        assert_eq!(p.a.d.targets[0].2, Some(Input::Button(0, true)));
+        assert_eq!(p.a.d.targets[1].2, Some(Input::Button(0, false)));
+        p.back();
+    }
+}
+#[test]
+fn a_real_second_mouse_press_immediately_reclaims_the_viewer() {
+    let mut p = Pair::new(false, Edge::Left);
+    let (_, view) = point_at_original(&mut p);
+    p.until(|p| p.a.d.direct);
+    let q = Point::new(view.x + 180, view.y + 140);
+    for down in [1, 0] {
+        p.b.event(event(true, native::BUTTON, 0, down, q, ""));
+    }
+    p.until(|p| p.a.d.targets.len() == 2);
+    assert!(!p.a.d.captured && !p.a.d.direct && matches!(p.b.role, Role::Local));
+    assert_eq!(p.a.d.targets[0].2, Some(Input::Button(0, true)));
+    assert_eq!(p.a.d.targets[1].2, Some(Input::Button(0, false)));
+}
+#[test]
 fn obscuring_either_end_switches_out_of_direct_mode() {
     for viewer in [true, false] {
         let mut p = Pair::new(false, Edge::Left);
@@ -1262,6 +1357,62 @@ fn another_mouse_can_take_over_an_active_original_without_echo() {
     p.until(|p| p.a.d.targets.len() == 2);
     assert_eq!(p.a.d.targets[0].2, Some(Input::Button(0, true)));
     assert_eq!(p.a.d.targets[1].2, Some(Input::Button(0, false)));
+}
+
+#[test]
+fn mac_trackpad_can_alternate_between_native_windows_and_its_own_transferred_window() {
+    let mut p = Pair::new(true, Edge::Right);
+    p.a.d.continuous = true;
+    let (source, view) = point_at_original(&mut p);
+    let a = Point::new(view.x + 150, view.y + 120);
+    let b = Point::new(WIN.w - 100, WIN.h - 200);
+    assert!(view.contains(a) && !view.contains(b));
+    p.b.d.actions.clear();
+    for point in [b, a, b, a, b] {
+        p.steer(point);
+        if point == a {
+            p.a.d.hardware = view.map(point, source);
+            p.a.event(event(false, native::PAUSE_KEYS, 0, 0, ZERO, ""));
+            p.a.event(event(false, native::SCROLL, -36, 0, ZERO, ""));
+        }
+        p.hold(true);
+        p.hold(false);
+        assert!(p.a.d.captured && !p.a.d.direct);
+        assert!(matches!(p.b.role, Role::Guest(g) if g.buttons == 0));
+    }
+    p.until(|p| p.a.d.targets.len() >= 6);
+    let local: Vec<_> =
+        p.b.d
+            .actions
+            .iter()
+            .filter_map(|(at, _, input)| input.as_ref().inspect(|_| assert!(at.distance(b) <= 2)))
+            .cloned()
+            .collect();
+    let remote: Vec<_> =
+        p.a.d
+            .targets
+            .iter()
+            .filter_map(|(_, _, i)| i.clone())
+            .collect();
+    let click = [Input::Button(0, true), Input::Button(0, false)];
+    assert_eq!(
+        local,
+        click.iter().cycle().take(6).cloned().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        remote,
+        [
+            Input::Scroll(-36, 0),
+            Input::Button(0, true),
+            Input::Button(0, false)
+        ]
+        .iter()
+        .cycle()
+        .take(6)
+        .cloned()
+        .collect::<Vec<_>>()
+    );
+    p.back();
 }
 
 #[test]

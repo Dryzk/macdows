@@ -239,6 +239,9 @@ pub trait Desktop {
     fn over_source(&self, _src: Source, _point: Point) -> bool {
         false
     }
+    fn frame_hit(&self, _src: Source, _local: Point) -> bool {
+        false
+    }
     fn delta(&mut self) -> (Point, u8);
     fn release(&mut self, p: Point);
     fn input(&mut self, p: Point, held: u8, action: Option<&Input>);
@@ -371,6 +374,10 @@ impl Desktop for System {
     }
     fn over_source(&self, src: Source, point: Point) -> bool {
         native::over_source(src, point)
+    }
+    #[cfg(windows)]
+    fn frame_hit(&self, src: Source, local: Point) -> bool {
+        native::frame_hit(src, local)
     }
     fn delta(&mut self) -> (Point, u8) {
         (native::delta(), native::driven_buttons())

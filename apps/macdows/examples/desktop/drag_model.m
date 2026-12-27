@@ -6,6 +6,7 @@
 #import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
 #include <assert.h>
+#include <unistd.h>
 #import "../../src/native.h"
 
 static const MdSource fixture={91,14};
@@ -73,7 +74,7 @@ static AXError setAttribute(AXUIElementRef el,CFStringRef key,CFTypeRef value){
 static CGEventRef position(CGEventSourceRef src){
     return CGEventCreateMouseEvent(NULL,kCGEventMouseMoved,cursor,kCGMouseButtonLeft);
 }
-static unsigned warped,homeMoves,localHovers;
+static unsigned warped,localHovers;
 static CGError warp(CGPoint p){warped++;cursor=p;return kCGErrorSuccess;}
 static void post(CGEventTapLocation where,CGEventRef event);
 static void postWindow(pid_t pid,CGEventRef event);
@@ -100,7 +101,9 @@ static void postWindow(pid_t pid,CGEventRef event);
 #define dispatch_async enqueue
 #define dispatch_after later
 #define NSApp ((NSApplication *)nil)
+#define getpid() ((pid_t)-1)
 #import "../../src/apple_surface.m"
+#undef getpid
 #import "../../src/apple_desktop.m"
 #undef dispatch_async
 #undef dispatch_after
@@ -111,34 +114,32 @@ int md_on_auxiliary(MdPoint p){return p.x>=1470 && p.x<3870 && p.y>=0 && p.y<154
 int md_auxiliary(MdRect *r){*r=(MdRect){1470,0,2400,1540};return 1;}
 void md_remove_auxiliary(void){abort();}
 static void post(CGEventTapLocation where,CGEventRef event){
-    CGEventType type=CGEventGetType(event);
-    assert(CGEventGetIntegerValueField(event,kCGEventSourceUserData)==MD_OWN_POINTER);
-    assert(moveCursor(NULL,type,event,NULL)==event);
-    cursor=CGEventGetLocation(event);
-    if(type==kCGEventMouseMoved&&!CGRectContainsPoint(frame,cursor)){
-        assert((cursor.x==540 && cursor.y==420)||(cursor.x==1476 && cursor.y==205));
-        homeMoves++;return;
-    }
-    assert(CGRectContainsPoint(frame,cursor));
-    switch(type){
-        case kCGEventMouseMoved:case kCGEventLeftMouseDragged:moves++;break;
-        case kCGEventLeftMouseDown:assert(front && focused);presses++;break;
-        case kCGEventLeftMouseUp:releases++;break;
-        default:abort();
-    }
+    // An exported window must never reposition the physical pointer.
+    abort();
 }
 static void postWindow(pid_t pid,CGEventRef event){
     assert(pid==fixture.pid);
     assert(CGEventGetIntegerValueField(event,(CGEventField)51)==fixture.window);
-    if(CGEventGetType(event)==kCGEventMouseMoved){
+    CGEventType type=CGEventGetType(event);
+    if(type!=kCGEventScrollWheel){
         assert(CGEventGetIntegerValueField(event,kCGEventSourceUserData)==MD_OWN_POINTER);
-        assert(!CGEventGetIntegerValueField(event,kCGMouseEventDeltaX));
-        assert(!CGEventGetIntegerValueField(event,kCGMouseEventDeltaY));
+        assert(moveCursor(NULL,type,event,NULL)==event);
         assert(CGRectContainsPoint(frame,CGEventGetLocation(event)));
-        localHovers++;
+        assert([NSEvent eventWithCGEvent:event].windowNumber==fixture.window);
+        switch(type){
+            case kCGEventMouseMoved:
+                assert(!CGEventGetIntegerValueField(event,kCGMouseEventDeltaX));
+                assert(!CGEventGetIntegerValueField(event,kCGMouseEventDeltaY));
+                localHovers++;break;
+            case kCGEventLeftMouseDown:assert(front && focused);presses++;break;
+            case kCGEventLeftMouseDragged:
+                assert(CGEventGetIntegerValueField(event,kCGMouseEventDeltaY)==-140);
+                moves++;break;
+            case kCGEventLeftMouseUp:releases++;break;
+            default:abort();
+        }
         return;
     }
-    assert(CGEventGetType(event)==kCGEventScrollWheel);
     assert(CGEventGetIntegerValueField(event,kCGEventSourceUserData)!=MD_OWN_POINTER);
     assert(CGEventGetIntegerValueField(event,(CGEventField)51)==fixture.window);
     NSEvent *wheel=[NSEvent eventWithCGEvent:event];
@@ -149,6 +150,15 @@ static void postWindow(pid_t pid,CGEventRef event){
     CGPoint pt=CGEventGetLocation(event);
     assert(pt.x==frame.origin.x+230 && pt.y==frame.origin.y+160);
     scrolls++;
+}
+static void tinyMotion(void){
+    CGEventRef move=position(NULL);
+    CGEventSetIntegerValueField(move,kCGMouseEventDeltaX,2);
+    CGEventSetIntegerValueField(move,kCGMouseEventDeltaY,-3);
+    assert(!moveCursor(NULL,kCGEventMouseMoved,move,NULL));
+    CFRelease(move);
+    MdPoint delta=md_delta();
+    assert(delta.x==2 && delta.y==-3);
 }
 static void sourceTest(void){
     // Use the cached exact window to count synchronous work.
@@ -187,28 +197,31 @@ static void sourceTest(void){
         assert(md_local_target(fixture,title,MD_BUTTON,0,0,0,NULL));
         modelTime+=.020;
         md_check_pointer();
-        assert(!md_borrowing_pointer() && CGRectContainsPoint(frame,cursor));
-        assert(!homeMoves && !warped);
+        assert(!md_borrowing_pointer() && CGPointEqualToPoint(home,cursor) && !warped);
+        tinyMotion();
         MdPoint delta=md_delta();
         assert(!delta.x && !delta.y && md_pointer_stream() && !jobs.count);
     }
-    assert(activations==16 && presses==16 && releases==16 && scrolls==16 && moves==32);
-    assert(!warped && !homeMoves && localHovers==32);
+    assert(activations==16 && presses==16 && releases==16 && scrolls==16 && moves==16);
+    assert(!warped && localHovers==32);
     // Reproduce a tap followed by a second tap without resetting the
     // physical position between them. Only md_stop_pad may return home.
+    CGPoint stationary=cursor;
     for(int i=0;i<32;i++){
-        assert(md_pointer_stream() && CGRectContainsPoint(frame,cursor));
+        assert(md_pointer_stream() && CGPointEqualToPoint(stationary,cursor));
         assert(md_local_target(fixture,content,MD_BUTTON,0,1,MD_LEFT,NULL));
         assert(md_local_target(fixture,content,MD_BUTTON,0,0,0,NULL));
         modelTime+=.035;
         md_check_pointer();
-        assert(!md_borrowing_pointer() && CGRectContainsPoint(frame,cursor));
-        assert(!homeMoves && !warped);
+        assert(!md_borrowing_pointer() && CGPointEqualToPoint(stationary,cursor) && !warped);
+        tinyMotion();
     }
     assert(md_local_target(fixture,content,MD_BUTTON,0,1,MD_LEFT,NULL));
     md_end_pointer_stream();
-    assert(presses==49 && releases==49 && !md_borrowing_pointer() && !homeMoves);
-    printf("Source: 32 targeted hovers, 16 scrolls, 16 drags, 32 taps, one cancellation and no return echo\n");
+    assert(presses==49 && releases==49 && !md_borrowing_pointer() && !warped);
+    assert(CGPointEqualToPoint(stationary,cursor));
+    tinyMotion();
+    printf("Source: 32 targeted hovers, 16 scrolls, 16 drags, 32 taps, one cancellation, 49 exact first motions, no cursor warp\n");
     stopMotionTap();
     atomic_store(&driving,false);
     assert(md_source_state(fixture)==0);

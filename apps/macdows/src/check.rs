@@ -16,6 +16,8 @@ unsafe extern "C" {
     fn md_check_pump();
     fn md_editor_check();
     fn md_click_count() -> u32;
+    fn md_check_stream_target(src: Source, pos: Point, kind: i32, a: i32, b: i32, held: i32)
+    -> i32;
 }
 fn pump() {
     unsafe { md_check_pump() }
@@ -35,14 +37,19 @@ fn mouse_flags(src: Source, round: u32) -> Option<u64> {
         .ok()?;
     ((value >> 16) & 255 == u64::from(round)).then_some(value)
 }
-fn clear_wheel(src: Source, child: &mut impl Write, round: u32) -> Result<(), &'static str> {
+fn reset_probe(
+    src: Source,
+    child: &mut impl Write,
+    round: u32,
+    buttons: bool,
+) -> Result<(), &'static str> {
     child
-        .write_all(b"w")
+        .write_all(if buttons { b"p" } else { b"w" })
         .map_err(|_| "self-test child unavailable")?;
     let start = Instant::now();
     while mouse_flags(src, round).is_none() {
         if start.elapsed() > Duration::from_millis(500) {
-            return Err("wheel probe could not reset the test child");
+            return Err("pointer probe could not reset the test child");
         }
         advance(8);
     }
@@ -139,20 +146,21 @@ fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
     let left_hover = !native::borrowed() && unsafe { md_click_count() } == initial;
     println!("hover={hovered} hover_released={left_hover}");
     let mut accepted = true;
-    for (p, kind, a, b, held) in [
+    let gesture = [
         (left, native::BUTTON, 0, 1, 1),
         (right, native::MOVE, 0, 0, 1),
         (right, native::BUTTON, 0, 0, 0),
         (left, native::BUTTON, 1, 1, 2),
         (left, native::BUTTON, 1, 0, 0),
-    ] {
+    ];
+    for (p, kind, a, b, held) in gesture {
         accepted &= src.local_target(p, kind, a, b, held, "");
         advance(25);
     }
     let wheel = src.local_target(left, native::SCROLL, 120, 0, 0, "");
     accepted &= wheel;
     let (mask, clicked_ok) = wheel_result(src, 0, "after-click", wheel, 40);
-    clear_wheel(src, child, 1)?;
+    reset_probe(src, child, 1, false)?;
     accepted &= src.local_target(left, native::MOVE, 0, 0, 0, "");
     advance(95);
     let still = native::borrowed() && native::pointer() == Point::new(at.x + left.x, at.y + left.y);
@@ -160,7 +168,7 @@ fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
     accepted &= wheel;
     let (live, hovered_ok) = wheel_result(src, 1, "hover", wheel, -40);
     src.hover_state(true);
-    clear_wheel(src, child, 2)?;
+    reset_probe(src, child, 2, false)?;
     // Exercise desktop delivery only while the disposable child is still
     // the verified, unobscured owner of this point on our temporary screen.
     let at_left = Point::new(at.x + left.x, at.y + left.y);
@@ -175,10 +183,12 @@ fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
     let (_, desktop_ok) = wheel_result(src, 2, "desktop", desktop, 40);
     src.hover_state(false);
     advance(45);
+    let mut next = 3;
     if !clicked_ok || !hovered_ok || !desktop_ok {
         // Distinguish routing from timing. This independent sample
         // is diagnostic only and can never turn a failed test into a pass.
-        clear_wheel(src, child, 3)?;
+        reset_probe(src, child, 3, false)?;
+        next += 1;
         advance(325);
         let idle = src.target(left, native::SCROLL, 120, 0, 0, "");
         wheel_result(src, 3, "idle-window", idle, 40);
@@ -192,6 +202,25 @@ fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
         mask & 24 == 24,
         mask & 32 != 0,
         live & 32 != 0
+    );
+    // Reuse the same child and target coordinates. A successful global
+    // press from the previous round cannot satisfy this independent check.
+    reset_probe(src, child, next, true)?;
+    let home = native::pointer();
+    let mut stationary = !native::borrowed();
+    let mut routed = true;
+    for (p, kind, a, b, held) in gesture {
+        routed &= unsafe { md_check_stream_target(src, p, kind, a, b, held.into()) } == 1;
+        advance(25);
+        stationary &= native::pointer() == home;
+    }
+    advance(45);
+    let received = mouse_flags(src, next).unwrap_or_default();
+    stationary &= native::pointer() == home && !native::borrowed();
+    let exact = received & (2048 | 31) == 31;
+    println!(
+        "roundtrip_mask={} exact={exact} routed={routed} pointer_stationary={stationary}",
+        received & 31
     );
     let p = Point::new(120, 70);
     accepted &= src.local_target(p, native::BUTTON, 0, 1, 1, "");
@@ -272,6 +301,9 @@ fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
     }
     if mask & 31 != 31 || downs != 2 {
         return Err("custom view did not receive exact pointer positions");
+    }
+    if !exact || !stationary || !routed {
+        return Err("window-relative gesture failed or displaced the desktop pointer");
     }
     if !accepted || !clicked_ok || !hovered_ok || !desktop_ok {
         return Err("wrong wheel delivery, destination, direction or total travel");

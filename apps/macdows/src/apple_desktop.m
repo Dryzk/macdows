@@ -618,7 +618,7 @@ static void endContact(BOOL restore){
         CGEventRef up=mouseEvent(last,MD_BUTTON,i,0,0,&auxiliaryClicks);
         if(up){
             CGEventSetFlags(up,0);
-            if(md_unlocked() && topOnAuxiliary(contact.source,last)){
+            if(!contact.fromStream && md_unlocked() && topOnAuxiliary(contact.source,last)){
                 CGEventPost(kCGHIDEventTap,up);
             }else{
                 NSDictionary *w=info(contact.source);
@@ -638,15 +638,17 @@ void md_end_pointer_stream(void){
     // delayed HID move back to an earlier contact on the auxiliary display.
     @autoreleasepool{endContact(NO);retired.until=0;}
 }
-// Use the physical pointer only for a verified point on our auxiliary
-// surface. The continuous trackpad path filters our own marked events.
-static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,BOOL begin){
+// A Mac pointer driving Windows can land on its own exported window. Keep
+// that entire gesture window-relative. Even a tagged global move changes
+// the baseline of the next physical trackpad delta in WindowServer.
+static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,BOOL begin,BOOL stream){
     if(kind!=MD_BUTTON&&kind!=MD_MOVE&&kind!=MD_SCROLL)return -1;
     BOOL ongoing=matchContact(s)&&contact.buttons;
+    if(ongoing)stream=contact.fromStream;
     BOOL hoverMove=!ongoing&&kind==MD_MOVE;
     if(!ongoing&&(!begin||(kind==MD_BUTTON&&!b)))return -1;
     if(kind==MD_BUTTON&&(a<0||a>2))return 0;
-    if(!ongoing&&((!md_pointer_stream()&&md_buttons()!=0)||!md_unlocked()||!AXIsProcessTrusted()))return -1;
+    if(!ongoing&&((!stream&&md_buttons()!=0)||!md_unlocked()||!AXIsProcessTrusted()))return -1;
     if(ongoing && (!md_unlocked()||!AXIsProcessTrusted())){endContact(YES);return 0;}
     NSDictionary *w=info(s);
     MdRect r=windowRect(w);
@@ -657,33 +659,19 @@ static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,B
         return -1;
     }
     if(kind==MD_SCROLL)return windowWheel(s,r,pos,a,b);
-    if(hoverMove && md_pointer_stream()){
-        // The trackpad already drives the other desktop. Its own returning
-        // hover belongs to just this app, never to the global mouse stream.
-        CGEventRef move=mouseEvent(p,MD_MOVE,0,0,0,&replica);
-        if(!move)return 0;
-        CGEventSetFlags(move,0);
-        BOOL bound=bindWindow(move,s,r,pos);
-        if(bound)CGEventPostToPid(s.pid,move);
-        CFRelease(move);
-        return bound;
-    }
     if(!ongoing&&kind==MD_BUTTON){
         frontSource(s);
         if(!topOnAuxiliary(s,p))return -1;
     }
-    if(!ongoing){
+    if(!ongoing&&!stream){
         retired.until=0;
         MdPoint here=md_pointer();
         if(!matchContact(s)||!md_on_auxiliary(here)){
-            // A trackpad can already be a few points into our display when
-            // the driver starts. Only the active stream owns that position.
-            if(!CGRectContainsPoint(CGDisplayBounds(CGMainDisplayID()),CGPointMake(here.x,here.y)) &&
-               !(md_pointer_stream()&&md_on_auxiliary(here)))return -1;
-            contact=(MDContact){.source=s,.home=here,.at=p,.fromStream=md_pointer_stream()};
+            if(!CGRectContainsPoint(CGDisplayBounds(CGMainDisplayID()),CGPointMake(here.x,here.y)))return -1;
+            contact=(MDContact){.source=s,.home=here,.at=p};
         }
     }
-    CGEventRef event=mouseEvent(p,kind,a,b,held,&auxiliaryClicks);
+    CGEventRef event=mouseEvent(p,kind,a,b,hoverMove?0:held,&auxiliaryClicks);
     if(!event){endContact(YES);return 0;}
     CGEventSetFlags(event,0);
     if(kind==MD_BUTTON&&b){
@@ -691,16 +679,20 @@ static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,B
         CGEventSetIntegerValueField(event,kCGMouseEventDeltaX,0);
         CGEventSetIntegerValueField(event,kCGMouseEventDeltaY,0);
     }
-    // Some third-party frameworks query the actual cursor when dispatching
-    // a press. A one-time move puts it on the correct virtual surface.
-    if(!ongoing&&!hoverMove){
-        MdPoint cursor=md_pointer();
-        if(cursor.x!=p.x||cursor.y!=p.y){
-            if(md_pointer_stream()){
-                // A tagged move and the press travel through the same HID
-                // queue in order. Neither contributes to the trackpad delta.
-                md_mouse(p,MD_MOVE,0,0,0);
-            }else{
+    if(stream){
+        if(!bindWindow(event,s,r,pos)){CFRelease(event);endContact(YES);return 0;}
+        CGEventPostToPid(s.pid,event);
+        if(hoverMove){CFRelease(event);return 1;}
+        if(!ongoing){
+            retired.until=0;
+            contact=(MDContact){.source=s,.at=p,.fromStream=YES};
+        }
+    }else{
+        // With a separate Windows mouse, retain physical dispatch for
+        // frameworks that query the global cursor during their mouse-down.
+        if(!ongoing&&!hoverMove){
+            MdPoint cursor=md_pointer();
+            if(cursor.x!=p.x||cursor.y!=p.y){
                 md_place_cursor(p);
                 cursor=md_pointer();
                 if(abs(cursor.x-p.x)>2||abs(cursor.y-p.y)>2||!topOnAuxiliary(s,cursor)){
@@ -708,14 +700,15 @@ static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,B
                 }
             }
         }
+        CGEventPost(kCGHIDEventTap,event);
     }
-    CGEventPost(kCGHIDEventTap,event);
     CFRelease(event);
     contact.at=p;
     if(kind==MD_BUTTON){
         if(b){contact.buttons|=1<<a;actualDowns++;}
         else contact.buttons&=~(1<<a);
     }
+    if(stream&&!contact.buttons){contact=(MDContact){0};return 1;}
     contact.last=CFAbsoluteTimeGetCurrent();
     contact.restoreAt=contact.last+.018;
     if(hoverMove){
@@ -724,9 +717,14 @@ static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,B
     }
     return 1;
 }
+// The diagnostic child exercises the exact return path without opening a
+// second pointer tap or moving the desktop cursor.
+int md_check_stream_target(MdSource s,MdPoint pos,int kind,int a,int b,int held){
+    @autoreleasepool{return auxiliaryEvent(s,pos,kind,a,b,held,YES,YES)==1;}
+}
 int md_local_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *utf8){
     @autoreleasepool{
-        int handled=auxiliaryEvent(s,pos,kind,a,b,held,YES);
+        int handled=auxiliaryEvent(s,pos,kind,a,b,held,YES,md_pointer_stream());
         if(handled>=0)return handled;
         return md_target(s,pos,kind,a,b,held,utf8);
     }
@@ -734,7 +732,7 @@ int md_local_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const c
 int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *utf8){
     @autoreleasepool{
         if(matchContact(s)&&contact.buttons){
-            int handled=auxiliaryEvent(s,pos,kind,a,b,held,NO);
+            int handled=auxiliaryEvent(s,pos,kind,a,b,held,NO,md_pointer_stream());
             if(handled>=0)return handled;
         }
         NSDictionary *w=info(s);

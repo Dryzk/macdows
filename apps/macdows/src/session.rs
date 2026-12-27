@@ -1258,7 +1258,12 @@ impl<D: Desktop> Session<D> {
                     self.role = Role::Drive(a);
                 }
                 native::DISMISS | native::BLUR => {
-                    route_event("control-dismissed");
+                    route_event(match (e.kind, e.a) {
+                        (native::BLUR, 1) => "direct-focus-left",
+                        (native::BLUR, 2) => "control-focus-left",
+                        (native::BLUR, 3) => "control-focus-lost",
+                        _ => "control-dismissed",
+                    });
                     self.stop_motion(true);
                 }
                 _ => {

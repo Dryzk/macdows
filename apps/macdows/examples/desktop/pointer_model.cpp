@@ -19,6 +19,23 @@ bool desktopVisible=true,live=true,driving=false;
 RECT clip{-2560,0,2560,1440};
 int clicks=0,typed=0,post=0,fallbacks=0,pressed=0,penCount=0,seenUps=0;
 DWORD tick=100;
+DWORD_PTR zone=HTCAPTION;
+unsigned titleChecks=0;
+LRESULT hitTest(HWND h,UINT msg,WPARAM,LPARAM xy,UINT,UINT timeout,PDWORD_PTR out){
+    assert(h==fixtureRoot&&msg==WM_NCHITTEST&&timeout<=15);
+    POINT p{SHORT(LOWORD(xy)),SHORT(HIWORD(xy))};
+    assert(PtInRect(&rectangle,p));
+    assert(p.x==rectangle.left+120 && p.y==rectangle.top+21);
+    titleChecks++;
+    *out=zone;
+    return zone!=HTERROR;
+}
+BOOL windowDetails(HWND h,PWINDOWINFO info){
+    assert(h==fixtureRoot && info->cbSize==sizeof(WINDOWINFO));
+    info->rcClient=rectangle;
+    info->rcClient.top+=38;
+    return TRUE;
+}
 POINT cursor{200,320};
 std::vector<INPUT> mouseEvents;
 std::vector<POINTER_TYPE_INFO> penEvents;
@@ -82,6 +99,9 @@ void md_keyboard(int,int,const char*){++typed;}
 #define GetClipCursor(p) (*(p)=clip,TRUE)
 #define SetCursorPos(x,y) (cursor=POINT{x,y},TRUE)
 #define GetTickCount64() (tick)
+#define GetDpiForWindow(h) (120u)
+#define SendMessageTimeoutW hitTest
+#define GetWindowInfo windowDetails
 #define SendInput fakeBatch
 #define CreateSyntheticPointerDevice(...) ((HSYNTHETICPOINTERDEVICE)(uintptr_t)(++penCount))
 #define DestroySyntheticPointerDevice(...) ((void)0)
@@ -89,6 +109,16 @@ void md_keyboard(int,int,const char*){++typed;}
 #include "../../src/windows_pointer.hpp"
 
 int main(){
+    for(int hit:{HTCAPTION,HTTOPLEFT,HTTOP,HTTOPRIGHT,HTCLOSE,HTMAXBUTTON,HTMINBUTTON,HTERROR}){
+        zone=static_cast<DWORD_PTR>(hit);
+        assert(md_frame_hit(fixture,{120,21}));
+    }
+    zone=HTCLIENT;
+    assert(!md_frame_hit(fixture,{120,21})); // Browser tab on a custom frame.
+    assert(!md_frame_hit(fixture,{120,180})&&!md_frame_hit(fixture,{-1,21}));
+    assert(!md_frame_hit({10,102},{120,21})&&titleChecks==9);
+    assert(mouseEvents.empty()&&penEvents.empty()&&!post);
+    puts("Caption and resize borders recognized at negative X, custom tabs remain interactive");
     MdPoint location{120,150};
     auto local=[&](int kind,int a,int b){return md_local_target(fixture,location,kind,a,b,0,"test");};
     assert(local(MD_BUTTON,0,1)&&md_borrowing_pointer());

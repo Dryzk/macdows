@@ -14,6 +14,26 @@
 #include "../../src/native.h"
 namespace model {
 const HWND viewer=reinterpret_cast<HWND>(uintptr_t(0x5050));
+const HWND pad=reinterpret_cast<HWND>(uintptr_t(0x6060));
+const HWND origin=reinterpret_cast<HWND>(uintptr_t(0x7070));
+HWND foreground=pad;
+POINT position{};
+ULONGLONG tick=4000;
+unsigned rebases=0;
+SHORT keyState(int key){assert(key==VK_ESCAPE);return 0;}
+BOOL clip(const RECT *r){
+    // Reproduce the Windows rule that confinement moves a cursor that
+    // was outside the requested rectangle to the closest point inside.
+    if(r){
+        position.x=std::clamp(position.x,r->left,r->right-1);
+        position.y=std::clamp(position.y,r->top,r->bottom-1);
+    }
+    return TRUE;
+}
+DWORD owner(HWND w,LPDWORD pid){
+    if(pid)*pid=w==origin?23:54;
+    return 1;
+}
 bool visible=false,minimized=false,topmost=false;
 unsigned titles=0,full=0,fast=0,front=0,raised=0,wakes=0;
 MdRect current{};
@@ -74,7 +94,47 @@ MdScreen md_display(){return {2560,1440,1250,{0,0,2560,1380}};}
 #define D2D1CreateFactory(...) E_FAIL
 #define GetCapture() ((HWND)nullptr)
 #define ReleaseCapture() abort()
+#define GetForegroundWindow() model::foreground
+#define GetWindowThreadProcessId model::owner
+#define GetAncestor(w,kind) (w)
+#define GetTickCount64() model::tick
+#define GetCursorPos(p) (*(p)=model::position,TRUE)
+#define SetCursorPos(x,y) (model::rebases++,model::position=POINT{x,y},TRUE)
+#define ClipCursor model::clip
+#define GetClipCursor(p) FALSE
+#define SetFocus(h) ((void)(h))
+#define GetAsyncKeyState model::keyState
 #include "../../src/surface.cpp"
+static void testFocusReturn(){
+    using namespace model;
+    st.pad=pad;st.active=true;st.focused=true;st.started=1;
+    st.anchor={1280,1300};st.limit={1135,1270,1425,1330};
+    st.source={0x7070,23};
+    for(auto p:{POINT{-1900,500},POINT{3077,311},POINT{1130,-615},POINT{210,2140}}){
+        st.interacted=tick;
+        st.lost=tick;
+        st.focused=false;st.clipped=false;
+        foreground=origin;
+        position=p;
+        auto delta=md_delta();
+        assert(!delta.x&&!delta.y);
+        foreground=pad;
+        position=p;
+        tick+=12;
+        delta=md_delta();
+        assert(!delta.x&&!delta.y&&st.clipped);
+        assert(position.x==st.anchor.x&&position.y==st.anchor.y);
+        for(int sign:{-1,1}){
+            position.x+=3*sign;position.y-=5*sign;
+            tick+=4;
+            delta=md_delta();
+            assert(delta.x==3*sign&&delta.y==-5*sign);
+        }
+        tick+=2500;
+    }
+    assert(rebases==16);
+    puts("Win control focus: four virtual display directions, zero false travel, eight exact following moves");
+}
 int main(){
     using namespace model;
     st.view=viewer;
@@ -118,4 +178,5 @@ int main(){
     md_view_position({100,90,2560,1380},MD_TRANSIT,"Next");
     assert(visible&&topmost&&titles==2&&full==5&&!unexpectedCalls);
     printf("Win viewer: 512 position-only moves, one caption, drop, minimize, maximize, taskbar restore and new view passed\n");
+    testFocusReturn();
 }

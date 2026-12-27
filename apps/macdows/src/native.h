@@ -13,7 +13,9 @@ typedef struct { const uint8_t *pixels; int w,h,stride; } MdPixels;
 // driving Windows the Mac can route pointer events without keyboard focus.
 enum { MD_PAD=0, MD_VIEW=1 };
 enum { MD_MOVE=1, MD_BUTTON, MD_SCROLL, MD_TEXT, MD_KEY, MD_BLUR,
-       MD_DISMISS, MD_SIZE, MD_WATCHDOG, MD_ACTIVATE, MD_ZOOM, MD_MINIMIZED, MD_PHYSICAL, MD_PAUSE_KEYS };
+       MD_DISMISS, MD_SIZE, MD_WATCHDOG, MD_ACTIVATE, MD_ZOOM, MD_MINIMIZED, MD_PHYSICAL, MD_PAUSE_KEYS,
+       MD_RELAY_BUTTON };
+#define MD_OWN_POINTER INT64_C(0x4d446f7773507472)
 enum { MD_SHIFT=1, MD_PRIMARY=2, MD_ALT=4, MD_CTRL=8 };
 enum { MD_LEFT=1, MD_RIGHT=2, MD_MIDDLE=4 };
 enum { MD_FOLLOW=0, MD_PARK=1, MD_RESTORE=2, MD_RESIZE=3 };
@@ -50,6 +52,9 @@ int md_borrowing_pointer(void);
 void md_return_cursor(MdPoint point);
 void md_close_slot(void);
 int md_over_source(MdSource s, MdPoint point);
+#ifdef _WIN32
+int md_frame_hit(MdSource s, MdPoint local);
+#endif
 int md_direct_begin(MdSource s, MdPoint point);
 int md_direct_end(void);
 enum { MD_ARROW=0, MD_IBEAM=1, MD_HAND=2, MD_CROSS=3 };
@@ -67,7 +72,6 @@ int md_display_source(MdSource s);
 int md_local_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *text);
 void md_hover_state(MdSource s,int keep);
 #ifdef __APPLE__
-#define MD_OWN_POINTER INT64_C(0x4d446f7773507472)
 int md_drive_buttons(void);
 int md_pointer_stream(void);
 void md_end_pointer_stream(void);

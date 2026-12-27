@@ -37,6 +37,7 @@ pub const ZOOM: i32 = 11;
 pub const MINIMIZED: i32 = 12;
 pub const PHYSICAL: i32 = 13;
 pub const PAUSE_KEYS: i32 = 14;
+pub const RELAY_BUTTON: i32 = 15;
 
 #[repr(i32)]
 #[derive(PartialEq, Debug, Clone, Copy)]
@@ -90,6 +91,8 @@ unsafe extern "C" {
     fn md_return_cursor(point: Point);
     fn md_close_slot();
     fn md_over_source(src: Source, p: Point) -> i32;
+    #[cfg(windows)]
+    fn md_frame_hit(src: Source, local: Point) -> i32;
     fn md_direct_begin(src: Source, p: Point) -> i32;
     fn md_direct_end() -> i32;
     fn md_shape(s: Source, p: Point) -> i32;
@@ -129,6 +132,10 @@ pub fn screen() -> Screen {
 }
 pub fn over_source(src: Source, p: Point) -> bool {
     unsafe { md_over_source(src, p) != 0 }
+}
+#[cfg(windows)]
+pub fn frame_hit(src: Source, local: Point) -> bool {
+    unsafe { md_frame_hit(src, local) != 0 }
 }
 pub fn direct_begin(src: Source, p: Point) -> bool {
     unsafe { md_direct_begin(src, p) != 0 }
