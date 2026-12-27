@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod desktop;
+pub mod keys;
 pub use desktop::*;
 
 /// Map a zero-based position between two full screen edges, preserving endpoints.

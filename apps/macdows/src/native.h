@@ -13,7 +13,7 @@ typedef struct { const uint8_t *pixels; int w,h,stride; } MdPixels;
 // forward their UI events. No keys are recorded outside those windows.
 enum { MD_PAD=0, MD_VIEW=1 };
 enum { MD_MOVE=1, MD_BUTTON, MD_SCROLL, MD_TEXT, MD_KEY, MD_BLUR,
-       MD_DISMISS, MD_SIZE, MD_WATCHDOG, MD_ACTIVATE, MD_ZOOM };
+       MD_DISMISS, MD_SIZE, MD_WATCHDOG, MD_ACTIVATE, MD_ZOOM, MD_MINIMIZED, MD_PHYSICAL };
 enum { MD_SHIFT=1, MD_PRIMARY=2, MD_ALT=4, MD_CTRL=8 };
 enum { MD_LEFT=1, MD_RIGHT=2, MD_MIDDLE=4 };
 enum { MD_FOLLOW=0, MD_PARK=1, MD_RESTORE=2, MD_RESIZE=3 };
@@ -28,6 +28,7 @@ void md_place_cursor(MdPoint p);
 // Normal desktop input, used only by the paired machine's active cursor.
 void md_mouse(MdPoint p,int kind,int a,int b,int held);
 void md_keyboard(int key,int modifiers,const char *utf8);
+void md_physical(int code,int down);
 int md_unlocked(void);
 // Native source window. All changes revalidate both the window ID and owner.
 MdSource md_pick(MdPoint p);
@@ -58,6 +59,7 @@ void md_view_pixels(const uint8_t *bgra,int w,int h);
 void md_view_hide(void);
 void md_view_conceal(void);
 void md_view_minimize(void);
+void md_view_focus(MdPoint p);
 int md_view_at(MdPoint p);
 #ifdef __cplusplus
 }

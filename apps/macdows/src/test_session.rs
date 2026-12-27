@@ -141,7 +141,9 @@ impl Desktop for Mock {
                 }
             }
             Some(Input::Button(0, false)) => self.motion = None,
-            Some(Input::Text(_) | Input::Key(_, _)) => self.keyboard.push(action.unwrap().clone()),
+            Some(Input::Text(_) | Input::Key(_, _) | Input::Physical(..)) => {
+                self.keyboard.push(action.unwrap().clone())
+            }
             _ => {}
         }
         self.injected = held;
@@ -665,4 +667,124 @@ fn drop_while_projected_editor_has_a_pressed_button_releases_it() {
     assert_eq!(p.a.d.targets.last().unwrap().1, 0);
     assert!(!p.a.d.captured);
     assert_eq!(p.a.d.moves.last().unwrap().1, Placement::Restore);
+}
+
+#[test]
+fn minimizing_is_local_and_reveal_keeps_the_same_session_and_image() {
+    for mac in [false, true] {
+        let mut p = Pair::new(mac, Edge::Left);
+        p.transfer();
+        let r = p.b.d.visible.unwrap().0;
+        let focus = if mac {
+            Point::new(r.x + p.b.d.s.px(35), r.y + p.b.d.s.px(15))
+        } else {
+            Point::new(r.right() - p.b.d.s.px(112), r.y + p.b.d.s.px(16))
+        };
+        let id = p.b.view.as_ref().unwrap().id;
+        p.steer(focus);
+        p.hold(true);
+        p.hold(false);
+        assert!(p.b.status().minimized);
+        assert!(p.b.d.visible.is_none());
+        assert!(!p.b.view.as_ref().unwrap().interactive());
+        let sent = p.a.d.targets.len();
+        p.b.event(event(true, native::TEXT, 0, 0, ZERO, "ignored"));
+        p.b.command(Command::Reveal);
+        assert!(!p.b.status().minimized);
+        assert_eq!(p.b.d.visible, Some((r, ViewState::Drop)));
+        assert_eq!(p.b.view.as_ref().unwrap().id, id);
+        p.steer(Point::new(r.x + 108, r.y + 120));
+        p.hold(true);
+        p.hold(false);
+        p.until(|p| p.a.d.targets.len() >= sent + 2);
+        assert_eq!(p.a.d.targets[sent].2, Some(Input::Button(0, true)));
+        p.b.event(event(true, native::MINIMIZED, 1, 0, ZERO, ""));
+        p.b.event(event(true, native::MINIMIZED, 0, 0, ZERO, ""));
+        assert!(p.b.view.as_ref().unwrap().interactive());
+        p.b.event(event(true, native::MINIMIZED, 1, 0, ZERO, ""));
+        p.b.command(Command::Return);
+        p.until(|p| p.a.out.is_none() && p.b.view.is_none());
+        let back = p.a.d.foreground.unwrap();
+        assert_eq!(back.fit(p.a.d.s.work), back);
+        assert_eq!(p.a.d.moves.last().unwrap().1, Placement::Restore);
+    }
+}
+
+#[test]
+fn a_stationary_os_offset_is_not_physical_takeover() {
+    for mac in [false, true] {
+        let mut p = Pair::new(mac, Edge::Right);
+        p.enter();
+        let Role::Guest(mut g) = p.b.role else {
+            panic!()
+        };
+        g.synced = false;
+        let offset = Point::new(g.point.x + 7, g.point.y + 4);
+        p.b.d.hardware = offset;
+        for ms in [4, 18, 36, 65, 120, 750] {
+            g.last_motion = Instant::now() - Duration::from_millis(ms);
+            p.b.receiving(g);
+            let Role::Guest(new) = p.b.role else {
+                panic!("bounced at {ms}")
+            };
+            g = new;
+        }
+        p.b.d.hardware.x += 21;
+        p.settled();
+    }
+}
+
+#[test]
+fn guest_ime_owns_physical_keys_until_release_and_disconnect() {
+    for mac in [false, true] {
+        let mut p = Pair::new(mac, Edge::Right);
+        p.transfer();
+        let Role::Drive(a) = p.a.role else { panic!() };
+        for i in [
+            Input::Physical(0x31, true),
+            Input::Physical(0x31, false),
+            Input::Physical(0x17, true),
+            Input::Physical(0x17, false),
+            Input::Physical(0x2a, true),
+        ] {
+            p.a.send(Msg::Action(a.seq, i));
+        }
+        p.until(|p| p.b.d.keyboard.len() == 5);
+        assert!(
+            p.a.d.targets.is_empty(),
+            "the driver must never pre-compose text"
+        );
+        p.b.event(event(true, native::TEXT, 0, 0, ZERO, "你"));
+        p.until(|p| p.a.d.targets.len() == 1);
+        assert_eq!(p.a.d.targets[0].2, Some(Input::Text("你".into())));
+        p.back();
+        assert_eq!(p.b.d.keyboard.last(), Some(&Input::Physical(0x2a, false)));
+        p.enter();
+        let Role::Drive(driver) = p.a.role else {
+            panic!()
+        };
+        p.a.send(Msg::Action(driver.seq, Input::Physical(0x1d, true)));
+        p.until(|p| p.b.d.keyboard.len() == 7);
+        p.b.reset();
+        assert_eq!(p.b.d.keyboard.last(), Some(&Input::Physical(0x1d, false)));
+    }
+}
+
+#[test]
+fn a_trackpad_tap_shorter_than_a_poll_hits_the_remote_window_exactly_once() {
+    for mac in [false, true] {
+        let mut p = Pair::new(mac, Edge::Left);
+        p.transfer();
+        let r = p.b.d.visible.unwrap().0;
+        p.steer(Point::new(r.x + r.w / 2, r.y + r.h / 2));
+        for down in [1, 1, 0, 0] {
+            p.a.event(event(false, native::BUTTON, 0, down, ZERO, ""));
+        }
+        p.until(|p| p.a.d.targets.len() == 2);
+        assert_eq!(p.a.d.targets[0].2, Some(Input::Button(0, true)));
+        assert_eq!(p.a.d.targets[1].2, Some(Input::Button(0, false)));
+        assert!(p.a.d.targets[0].0.distance(Point::new(305, 180)) <= 2);
+        p.back();
+        assert_eq!(p.a.d.targets.len(), 2);
+    }
 }

@@ -110,11 +110,13 @@ int md_caption(MdSource s,char *out,int size){
 
 // Retain the AX window for the current transfer. Select the unique object by
 // bounds and title; never move an arbitrary front window if the lookup fails.
-static _Thread_local AXUIElementRef tracked;
+static _Thread_local AXUIElementRef tracked,pendingPress;
 static _Thread_local MdSource owner;
 static void forgetTracked(MdSource s){
     if(tracked&&s.window==owner.window&&s.pid==owner.pid){
+        if(pendingPress){CFRelease(pendingPress);pendingPress=NULL;}
         CFRelease(tracked);tracked=NULL;owner=(MdSource){0};
+        replica=(Click){0};
     }
 }
 void md_forget(MdSource s){
@@ -191,6 +193,7 @@ int md_place(MdSource s,MdRect r,int mode){
         AXError err=AXUIElementSetAttributeValue(window,kAXPositionAttribute,position);
         CFRelease(position);
         if(mode==MD_RESTORE){
+            AXUIElementSetAttributeValue(window,kAXMinimizedAttribute,kCFBooleanFalse);
             AXUIElementPerformAction(window,kAXRaiseAction);
             dispatch_async(dispatch_get_main_queue(),^{
                 [[NSRunningApplication runningApplicationWithProcessIdentifier:s.pid] activateWithOptions:0];
@@ -254,20 +257,158 @@ static BOOL hasFocus(MdSource s){
     if(focused)CFRelease(focused);
     return matches;
 }
+// Only work with controls whose AXWindow is the exact window the user
+// dragged. Browser tabs, sheets and sibling windows must never be guessed.
+static BOOL belongsTo(AXUIElementRef element,AXUIElementRef window){
+    if(!element||!window)return NO;
+    if(CFEqual(element,window))return YES;
+    CFTypeRef owner=NULL;
+    AXUIElementCopyAttributeValue(element,kAXWindowAttribute,&owner);
+    BOOL ok=owner && CFEqual(owner,window);
+    if(owner)CFRelease(owner);
+    return ok;
+}
+static BOOL axRole(AXUIElementRef el,CFStringRef role){
+    CFTypeRef actual=NULL;
+    if(el)AXUIElementCopyAttributeValue(el,kAXRoleAttribute,&actual);
+    BOOL same=actual&&CFEqual(actual,role);
+    if(actual)CFRelease(actual);
+    return same;
+}
+static BOOL textElement(AXUIElementRef el){
+    return axRole(el,kAXTextFieldRole)||axRole(el,kAXTextAreaRole)||axRole(el,kAXComboBoxRole);
+}
+static AXUIElementRef controlAt(MdSource s,CGPoint p){
+    AXUIElementRef w=findWindow(s);
+    if(!w)return NULL;
+    AXUIElementRef app=AXUIElementCreateApplication(s.pid),control=NULL;
+    AXUIElementSetMessagingTimeout(app,.04f);
+    AXUIElementCopyElementAtPosition(app,p.x,p.y,&control);
+    CFRelease(app);
+    if(!control)return NULL;
+    AXUIElementSetMessagingTimeout(control,.04f);
+    if(!belongsTo(control,w)){
+        CFRelease(control);return NULL;
+    }
+    return control;
+}
+// Bring this window to the top of its own app, including on the temporary
+// display. Do not redirect text to whichever other window happens to be key.
+static BOOL focusSource(MdSource s){
+    AXUIElementRef w=findWindow(s);
+    if(!w)return NO;
+    if(!hasFocus(s)){
+        AXUIElementPerformAction(w,kAXRaiseAction);
+        AXUIElementSetAttributeValue(w,kAXMainAttribute,kCFBooleanTrue);
+        AXUIElementRef app=AXUIElementCreateApplication(s.pid);
+        AXUIElementSetMessagingTimeout(app,.05f);
+        AXUIElementSetAttributeValue(app,kAXFocusedWindowAttribute,w);
+        CFRelease(app);
+    }
+    return hasFocus(s);
+}
+static BOOL commitText(MdSource s,const char *utf8){
+    AXUIElementRef w=findWindow(s);
+    if(!w||!utf8||!*utf8)return NO;
+    AXUIElementRef app=AXUIElementCreateApplication(s.pid);
+    AXUIElementSetMessagingTimeout(app,.04f);
+    CFTypeRef el=NULL;
+    AXUIElementCopyAttributeValue(app,kAXFocusedUIElementAttribute,&el);
+    CFRelease(app);
+    if(!el)return NO;
+    AXUIElementRef focus=(AXUIElementRef)el;
+    AXUIElementSetMessagingTimeout(focus,.04f);
+    Boolean writable=false;
+    BOOL ok=NO;
+    if(belongsTo(focus,w)&&textElement(focus) &&
+       AXUIElementIsAttributeSettable(focus,kAXSelectedTextAttribute,&writable)==kAXErrorSuccess && writable){
+        NSString *value=[NSString stringWithUTF8String:utf8];
+        if(value.length>0)ok=AXUIElementSetAttributeValue(focus,kAXSelectedTextAttribute,(__bridge CFStringRef)value)==kAXErrorSuccess;
+    }
+    CFRelease(el);
+    return ok;
+}
+static BOOL invokeReady(AXUIElementRef control){
+    if(!control||(!axRole(control,kAXButtonRole)&&!axRole(control,kAXCheckBoxRole)&&!axRole(control,kAXRadioButtonRole)))return NO;
+    CFArrayRef actions=NULL;
+    AXUIElementCopyActionNames(control,&actions);
+    if(!actions)return NO;
+    BOOL found=CFArrayContainsValue(actions,CFRangeMake(0,CFArrayGetCount(actions)),kAXPressAction);
+    CFRelease(actions);return found;
+}
 int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *utf8){
     @autoreleasepool{
         NSDictionary *w=info(s);
         if(!w||!AXIsProcessTrusted())return 0;
         if(kind==MD_KEY || kind==MD_TEXT){
-            if(!hasFocus(s))return 0;
+            if(!focusSource(s))return 0;
+            if(kind==MD_TEXT&&commitText(s,utf8))return 1;
             return sendKey(s.pid,kind,a,b,utf8);
         }
         MdRect r=windowRect(w);
-        CGEventRef ev=mouseEvent((MdPoint){r.x+pos.x,r.y+pos.y},kind,a,b,held,&replica);
+        if(pos.x<0||pos.x>=r.w||pos.y<0||pos.y>=r.h)return 0;
+        CGPoint p=CGPointMake(r.x+pos.x,r.y+pos.y);
+        if(kind==MD_BUTTON && b){
+            focusSource(s);
+            AXUIElementRef control=controlAt(s,p);
+            if(control){
+                if(textElement(control))AXUIElementSetAttributeValue(control,kAXFocusedAttribute,kCFBooleanTrue);
+                if(a==0&&invokeReady(control)){
+                    if(pendingPress)CFRelease(pendingPress);
+                    pendingPress=control;
+                    return 1;
+                }
+                CFRelease(control);
+            }
+        }
+        if(pendingPress && kind==MD_BUTTON && !b && a==0){
+            AXUIElementRef control=controlAt(s,p);
+            BOOL ok=YES;
+            if(control&&CFEqual(control,pendingPress)){
+                ok=AXUIElementPerformAction(control,kAXPressAction)==kAXErrorSuccess;
+            }
+            if(control)CFRelease(control);
+            CFRelease(pendingPress);pendingPress=NULL;
+            return ok;
+        }
+        if(kind==MD_MOVE && pendingPress)return 1;
+        CGEventRef ev=mouseEvent((MdPoint){(int)p.x,(int)p.y},kind,a,b,held,&replica);
         if(!ev)return 0;
+        CGEventSetFlags(ev,0);
         CGEventSetIntegerValueField(ev,kCGMouseEventWindowUnderMousePointer,s.window);
         CGEventSetIntegerValueField(ev,kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent,s.window);
-        CGEventPostToPid(s.pid,ev);CFRelease(ev);
+        CGEventPostToPid(s.pid,ev);
+        CFRelease(ev);
         return 1;
     }
+}
+
+// Key codes go to the current macOS input source, with no Unicode override.
+// Keep modifier state for this session thread only. A synthetic letter does
+// not necessarily see the modifier we just queued on the HID event stream.
+void md_physical(int code,int down){
+    if(code<0||code>=128)return;
+    static _Thread_local BOOL held[128];
+    BOOL repeated=down&&held[code];
+    held[code]=down!=0;
+    CGEventFlags f=0;
+    if(held[kVK_Shift]||held[kVK_RightShift])f|=kCGEventFlagMaskShift;
+    if(held[kVK_Option]||held[kVK_RightOption])f|=kCGEventFlagMaskAlternate;
+    if(held[kVK_Command]||held[kVK_RightCommand])f|=kCGEventFlagMaskCommand;
+    if(held[kVK_Control]||held[kVK_RightControl]){
+        // Keep Control+Space for macOS input-source switching. Translate
+        // common editing shortcuts without changing the system key map.
+        switch(code){
+            case kVK_ANSI_A:case kVK_ANSI_C:case kVK_ANSI_V:case kVK_ANSI_X:
+            case kVK_ANSI_Z:case kVK_ANSI_F:case kVK_ANSI_S:
+                f|=kCGEventFlagMaskCommand;break;
+            default:f|=kCGEventFlagMaskControl;
+        }
+    }
+    CGEventRef e=CGEventCreateKeyboardEvent(NULL,(CGKeyCode)code,down!=0);
+    if(!e)return;
+    CGEventSetFlags(e,f|(CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState)&kCGEventFlagMaskAlphaShift));
+    if(repeated)CGEventSetIntegerValueField(e,kCGKeyboardEventAutorepeat,1);
+    CGEventPost(kCGHIDEventTap,e);
+    CFRelease(e);
 }

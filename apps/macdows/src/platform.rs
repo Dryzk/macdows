@@ -16,6 +16,9 @@ use std::{
 };
 
 #[cfg(windows)]
+#[path = "recovery.rs"]
+pub mod recovery;
+#[cfg(windows)]
 mod imp {
     pub fn access() -> bool {
         true
@@ -38,6 +41,17 @@ mod imp {
     }
     pub fn screen() -> bool {
         unsafe { md_screen() != 0 }
+    }
+    pub fn reveal_bundle() {
+        if let Ok(path) = std::env::current_exe()
+            && let Some(bundle) = path.ancestors().nth(3)
+            && bundle.extension().is_some_and(|e| e == "app")
+        {
+            let _ = std::process::Command::new("/usr/bin/open")
+                .arg("-R")
+                .arg(bundle)
+                .status();
+        }
     }
     pub fn settings(video: bool) {
         unsafe {
@@ -112,6 +126,7 @@ fn capture(src: Source, id: u64, video: Video, status: &Monitor) {
     let mut encoder = Encoder::default();
     let mut failed = 0;
     let mut first = true;
+    let mut changed = Instant::now();
     while !status.stopped.load(Ordering::Acquire) {
         let cycle = Instant::now();
         status.alive.store(status.now(), Ordering::Release);
@@ -139,6 +154,7 @@ fn capture(src: Source, id: u64, video: Video, status: &Monitor) {
                             break;
                         }
                         first = false;
+                        changed = Instant::now();
                     }
                     Err(_) => break,
                     Ok(None) => {}
@@ -146,6 +162,14 @@ fn capture(src: Source, id: u64, video: Video, status: &Monitor) {
                 16
             }
         };
+        if !first
+            && changed.elapsed() >= Duration::from_millis(195)
+            && video.ready()
+            && let Some(patch) = encoder.refine()
+            && !video.push(id, patch)
+        {
+            break;
+        }
         if let Some(time) = Duration::from_millis(delay).checked_sub(cycle.elapsed()) {
             thread::sleep(time);
         }
@@ -167,6 +191,12 @@ pub trait Desktop {
     fn geometry(&self, src: Source) -> Option<Rect>;
     fn title(&self, src: Source) -> String;
     fn stream(&mut self, src: Source, id: u64, video: Video) -> Self::Feed;
+    fn protect(&mut self, _src: Source, _home: Rect) -> bool {
+        true
+    }
+    fn protected(&mut self) -> bool {
+        true
+    }
     fn end_drag(&mut self, src: Source);
     fn moving(&self, _src: Source) -> bool {
         false
@@ -179,14 +209,21 @@ pub trait Desktop {
     fn show(&mut self, r: Rect, phase: ViewState, title: &str);
     fn image(&mut self, f: &Frame);
     fn hide(&mut self, clear: bool);
+    fn focus_view(&mut self, _p: Point) {}
     fn minimize(&mut self);
 }
 
-pub struct System;
+pub struct System {
+    #[cfg(windows)]
+    guard: Option<recovery::Guard>,
+}
 impl System {
     pub fn init() -> Self {
         native::init();
-        Self
+        Self {
+            #[cfg(windows)]
+            guard: None,
+        }
     }
 }
 impl Drop for System {
@@ -198,6 +235,7 @@ impl Drop for System {
 fn command(input: Option<&Input>) -> (i32, i32, i32, &str) {
     match input {
         None => (native::MOVE, 0, 0, ""),
+        Some(Input::Physical(scan, down)) => (native::PHYSICAL, *scan as i32, *down as i32, ""),
         Some(Input::Text(s)) => (native::TEXT, 0, 0, s),
         Some(Input::Key(k, m)) => (native::KEY, *k as i32, *m as i32, ""),
         Some(Input::Button(n, b)) => (native::BUTTON, *n as i32, *b as i32, ""),
@@ -229,6 +267,7 @@ impl Desktop for System {
     }
     fn input(&mut self, p: Point, held: u8, action: Option<&Input>) {
         match action {
+            Some(Input::Physical(scan, down)) => native::physical(*scan, *down),
             Some(Input::Text(t)) => native::keyboard(0, 0, t),
             Some(Input::Key(k, m)) => native::keyboard(*k, *m, ""),
             _ => {
@@ -253,6 +292,15 @@ impl Desktop for System {
     fn stream(&mut self, src: Source, id: u64, video: Video) -> Stream {
         Stream::start(src, id, video)
     }
+    #[cfg(windows)]
+    fn protect(&mut self, src: Source, home: Rect) -> bool {
+        self.guard = recovery::Guard::start(src, home);
+        self.guard.is_some()
+    }
+    #[cfg(windows)]
+    fn protected(&mut self) -> bool {
+        self.guard.as_mut().is_some_and(|g| g.running())
+    }
     fn end_drag(&mut self, src: Source) {
         src.end_drag()
     }
@@ -267,7 +315,11 @@ impl Desktop for System {
         src.target(p, k, a, b, held, text)
     }
     fn forget(&mut self, src: Source) {
-        src.forget()
+        src.forget();
+        #[cfg(windows)]
+        {
+            self.guard.take();
+        }
     }
     fn hit(&self, p: Point) -> bool {
         native::view_at(p)
@@ -284,6 +336,9 @@ impl Desktop for System {
         } else {
             native::conceal()
         }
+    }
+    fn focus_view(&mut self, p: Point) {
+        native::focus_view(p)
     }
     fn minimize(&mut self) {
         native::minimize()

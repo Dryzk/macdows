@@ -36,6 +36,7 @@ pub struct Status {
     pub peer_video: bool,
     pub sending: Option<String>,
     pub receiving: Option<String>,
+    pub minimized: bool,
     pub notice: Option<(Instant, &'static str)>,
 }
 impl Status {
@@ -47,6 +48,7 @@ impl Status {
             peer_video: false,
             sending: None,
             receiving: None,
+            minimized: false,
             notice: None,
         }
     }
@@ -55,6 +57,7 @@ impl Status {
 pub enum Command {
     Layout(Layout),
     Recall,
+    Reveal,
     Return,
     Local,
     Stop,
@@ -71,6 +74,7 @@ impl Service {
         let (tx, rx) = mpsc::channel();
         let state = status.clone();
         let worker = thread::spawn(move || {
+            link.wake_worker();
             let mut session = Session::new(System::init(), link, layout, crate::MAC);
             let mut reported = Instant::now() - Duration::from_secs(1);
             loop {
@@ -93,12 +97,20 @@ impl Service {
                     reported = Instant::now();
                 }
                 let period = if session.ready() {
-                    Duration::from_micros(3600)
+                    if !matches!(session.role, Role::Local)
+                        || session.hand.is_some()
+                        || session.gesture.is_some()
+                        || session.view.is_some()
+                    {
+                        Duration::from_micros(2000)
+                    } else {
+                        Duration::from_micros(3400)
+                    }
                 } else {
                     Duration::from_millis(15)
                 };
                 if let Some(d) = period.checked_sub(start.elapsed()) {
-                    thread::sleep(d);
+                    thread::park_timeout(d);
                 }
             }
         });
@@ -151,6 +163,7 @@ struct Driver {
     started: Instant,
     accepted: bool,
     carried: Option<u64>,
+    last_button_event: Option<Instant>,
 }
 #[derive(Debug, Copy, Clone)]
 struct Guest {
@@ -162,6 +175,8 @@ struct Guest {
     over_view: u8,
     last_motion: Instant,
     actual: Point,
+    synced: bool,
+    keys: macdows_core::keys::HeldKeys,
 }
 #[derive(Debug, Copy, Clone, Default)]
 enum Role {
@@ -249,6 +264,7 @@ impl<D: Desktop> Session<D> {
             layout: self.layout,
             sending: self.out.as_ref().map(|o| o.title.clone()),
             receiving: self.view.as_ref().map(|v| v.title.clone()),
+            minimized: self.view.as_ref().is_some_and(|v| v.minimized),
             notice: self
                 .notice
                 .filter(|(t, _)| t.elapsed() < Duration::from_secs(7)),
@@ -280,6 +296,7 @@ impl<D: Desktop> Session<D> {
                     self.end(id, None, true);
                 }
             }
+            Command::Reveal => self.reveal(),
             Command::Return => {
                 if let Some(id) = self.view.as_ref().map(|v| v.id) {
                     self.end(id, None, true);
@@ -495,6 +512,9 @@ impl<D: Desktop> Session<D> {
         let peer = self.peer.unwrap().screen;
         let path = Travel::start(self.here.screen, peer, self.edge(), p);
         let carry = self.depart();
+        if buttons != 0 && carry.is_none() {
+            return;
+        }
         if !self.d.grab() {
             if let Some(c) = carry {
                 self.end(c.id, None, true);
@@ -510,6 +530,7 @@ impl<D: Desktop> Session<D> {
             started: Instant::now(),
             accepted: false,
             carried: carry.map(|c| c.id),
+            last_button_event: None,
         });
         self.send(Msg::Enter {
             seq,
@@ -545,6 +566,14 @@ impl<D: Desktop> Session<D> {
                 _ => {}
             }
         }
+        let buttons = if driver
+            .last_button_event
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(6))
+        {
+            driver.buttons
+        } else {
+            buttons
+        };
         for i in 0..3 {
             if (buttons ^ driver.buttons) & (1 << i) != 0 {
                 let down = buttons & (1 << i) != 0;
@@ -591,6 +620,8 @@ impl<D: Desktop> Session<D> {
             over_view: 0,
             last_motion: Instant::now(),
             actual: point,
+            synced: false,
+            keys: Default::default(),
         });
         if carry.is_some() {
             self.follow(point);
@@ -599,6 +630,7 @@ impl<D: Desktop> Session<D> {
     fn move_guest(&mut self, g: &mut Guest, p: Point) {
         g.point = p;
         g.actual = p;
+        g.synced = false;
         g.last_motion = Instant::now();
         self.d.input(p, g.injected, None);
         if g.buttons & 1 != 0 {
@@ -611,6 +643,14 @@ impl<D: Desktop> Session<D> {
     fn apply(&mut self, g: &mut Guest, input: Input) {
         let p = g.point;
         match input {
+            // Physical events ALWAYS go through the receiving OS, including
+            // when an imported window owns focus. Only committed text goes
+            // back into that window's original process.
+            Input::Physical(scan, down) => {
+                if g.keys.update(scan, down) {
+                    self.d.input(p, g.injected, Some(&input));
+                }
+            }
             Input::Button(button, down) => {
                 let bit = 1 << button;
                 if (g.buttons & bit != 0) == down {
@@ -658,6 +698,10 @@ impl<D: Desktop> Session<D> {
         }
     }
     fn release_guest(&mut self, g: &mut Guest) {
+        for key in g.keys.release() {
+            self.d
+                .input(g.point, g.injected, Some(&Input::Physical(key, false)));
+        }
         for i in 0..3 {
             let bit = 1 << i;
             if g.injected & bit != 0 {
@@ -697,11 +741,18 @@ impl<D: Desktop> Session<D> {
         if !self.here.screen.bounds().contains(actual) {
             return;
         }
-        // A physical touchpad or mouse here may take over. Ignore the echo from
-        // our own posted events, including the short delay of a cursor warp.
-        if g.last_motion.elapsed() >= Duration::from_millis(32)
+        // WindowServer, DWM and cursor confinement can settle on a point
+        // slightly different from the requested warp. An unmoving offset
+        // isn't physical takeover. Remember the first settled position and
+        // require an actual change from that baseline.
+        let age = g.last_motion.elapsed();
+        if !g.synced {
+            g.actual = actual;
+            g.synced = actual.distance(g.point) <= 2 || age >= Duration::from_millis(16);
+        }
+        if age >= Duration::from_millis(32)
             && g.buttons == 0
-            && (buttons != 0 || (actual != g.actual && actual.distance(g.point) > 2))
+            && (buttons != 0 || (actual.distance(g.actual) > 2 && actual.distance(g.point) > 2))
         {
             self.send(Msg::Reclaim(g.seq, actual));
             self.release_guest(&mut g);
@@ -709,9 +760,6 @@ impl<D: Desktop> Session<D> {
             self.last_buttons = 0;
             self.local();
         } else {
-            if g.last_motion.elapsed() >= Duration::from_millis(32) {
-                g.actual = actual;
-            }
             self.role = Role::Guest(g);
         }
     }
@@ -724,8 +772,27 @@ impl<D: Desktop> Session<D> {
             self.view_event(e);
             return;
         }
-        if let Role::Drive(a) = self.role {
+        if let Role::Drive(mut a) = self.role {
+            if e.at < a.started {
+                return;
+            }
             match e.kind {
+                native::BUTTON if (0..=2).contains(&e.a) => {
+                    // Trackpad taps can begin and end in one poll period.
+                    // The native event pair preserves them. The sampled
+                    // button mask remains a fallback for an ongoing drag.
+                    let bit = 1u8 << e.a;
+                    let down = e.b != 0;
+                    if (a.buttons & bit != 0) != down {
+                        a.buttons ^= bit;
+                        if e.a == 0 && !down {
+                            a.carried = None;
+                        }
+                        self.send(Msg::Action(a.seq, Input::Button(e.a as u8, down)));
+                    }
+                    a.last_button_event = Some(Instant::now());
+                    self.role = Role::Drive(a);
+                }
                 native::DISMISS | native::BLUR => self.stop_motion(true),
                 _ => {
                     if let Some(i) = translate(e) {
@@ -783,6 +850,15 @@ impl<D: Desktop> Drop for Session<D> {
 
 fn translate(e: NativeEvent) -> Option<Input> {
     let i = match e.kind {
+        native::PHYSICAL if !e.view && matches!(e.b, 0 | 1) => {
+            let code = u16::try_from(e.a).ok()?;
+            let scan = if crate::MAC {
+                macdows_core::keys::from_mac(code)?
+            } else {
+                code
+            };
+            Input::Physical(scan, e.b == 1)
+        }
         native::KEY => Input::Key(e.a.try_into().ok()?, e.b.try_into().ok()?),
         native::TEXT => Input::Text(e.text),
         native::SCROLL => Input::Scroll(e.a.clamp(-3840, 3840), e.b.clamp(-3840, 3840)),

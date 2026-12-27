@@ -119,7 +119,17 @@ fn test() -> Result<(), &'static str> {
         if src.window == 0 || src.pid == 0 {
             return Err("no editor");
         }
-        let home = src.geometry().ok_or("editor inaccessible")?;
+        // A window number can be published before the first WindowServer commit.
+        let wait = Instant::now();
+        let home = loop {
+            if let Some(r) = src.geometry() {
+                break r;
+            }
+            if wait.elapsed() > Duration::from_secs(2) {
+                return Err("editor inaccessible");
+            }
+            advance(30);
+        };
         let result = verify(src);
         let back = src.place(home, Placement::Restore);
         advance(150);

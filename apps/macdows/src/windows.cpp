@@ -140,10 +140,37 @@ void md_end_drag(MdSource s){
     DWORD_PTR unused=0;
     SendMessageTimeoutW(h,WM_CANCELMODE,0,0,SMTO_ABORTIFHUNG|SMTO_BLOCK,35,&unused);
 }
+// WINDOWPLACEMENT uses workspace coordinates for normal top-level windows.
+// Set both its saved normal bounds and the current position. In particular
+// never use the -32000,-32000 minimized icon as a border measurement.
+static bool restoreWindow(HWND h,MdRect r,bool background=false){
+    WINDOWPLACEMENT wp{sizeof(wp)};
+    if(!GetWindowPlacement(h,&wp))return false;
+    const bool special=IsIconic(h)||IsZoomed(h)||!IsWindowVisible(h);
+    RECT raw{},frame{};
+    if(!special && GetWindowRect(h,&raw))frame=bounds(h);
+    int x=r.x+raw.left-frame.left,y=r.y+raw.top-frame.top;
+    int w=r.w+raw.right-raw.left-frame.right+frame.left;
+    int height=r.h+raw.bottom-raw.top-frame.bottom+frame.top;
+    if(w<=0 || height<=0 || w>32768 || height>32768)return false;
+    MONITORINFO mi{sizeof(mi)};
+    if(!GetMonitorInfoW(MonitorFromPoint({r.x,r.y},MONITOR_DEFAULTTONEAREST),&mi))return false;
+    const bool tool=(GetWindowLongPtrW(h,GWL_EXSTYLE)&WS_EX_TOOLWINDOW)!=0;
+    int a=x-(tool?0:mi.rcWork.left-mi.rcMonitor.left);
+    int b=y-(tool?0:mi.rcWork.top-mi.rcMonitor.top);
+    wp.rcNormalPosition={a,b,a+w,b+height};
+    const bool keepHidden=background && !IsWindowVisible(h);
+    wp.showCmd=keepHidden?SW_HIDE:SW_SHOWNOACTIVATE;
+    wp.flags=WPF_ASYNCWINDOWPLACEMENT;
+    if(!SetWindowPlacement(h,&wp))return false;
+    SetWindowPos(h,HWND_TOP,x,y,w,height,SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_ASYNCWINDOWPOS);
+    if(!background&&!(GetWindowLongPtrW(h,GWL_EXSTYLE)&WS_EX_NOACTIVATE))SetForegroundWindow(h);
+    return true;
+}
 int md_place(MdSource s,MdRect r,int mode){
     auto h=checked(s); if(!h)return 0;
-    if(mode==MD_RESTORE && (IsIconic(h)||IsZoomed(h))) ShowWindowAsync(h,SW_RESTORE);
-    if(mode!=MD_RESTORE && (IsIconic(h)||IsZoomed(h)))return 0;
+    if(mode==MD_RESTORE)return restoreWindow(h,r);
+    if(IsIconic(h)||IsZoomed(h))return 0;
     RECT raw{};if(!GetWindowRect(h,&raw))return 0;
     RECT visible=bounds(h);
     int x=r.x,y=r.y;
@@ -161,10 +188,6 @@ int md_place(MdSource s,MdRect r,int mode){
     if(IsHungAppWindow(h)||mode==MD_FOLLOW)flags|=SWP_ASYNCWINDOWPOS;
     if(!SetWindowPos(h,mode==MD_PARK?HWND_BOTTOM:HWND_TOP,x+raw.left-visible.left,
         y+raw.top-visible.top,width,height,flags))return 0;
-    if(mode==MD_RESTORE){
-        SetWindowPos(h,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS);
-        SetForegroundWindow(h);
-    }
     return 1;
 }
 int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *utf8){
@@ -172,14 +195,27 @@ int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *u
     if(!root||!IsWindowVisible(root)||IsIconic(root)) return 0;
     if(route.root!=root){route={};route.root=root;}
     RECT r=bounds(root);
+    const bool pointer=kind==MD_MOVE||kind==MD_BUTTON||kind==MD_SCROLL;
+    if(pointer&&(pos.x<0||pos.y<0||pos.x>=r.right-r.left||pos.y>=r.bottom-r.top))return 0;
     POINT p{r.left+pos.x,r.top+pos.y};
     HWND target=owned(root,route.grab)?route.grab:child(root,p);
     if(kind==MD_KEY||kind==MD_TEXT){
         GUITHREADINFO info{sizeof(info)};
         if(GetGUIThreadInfo(GetWindowThreadProcessId(root,nullptr),&info)&&owned(root,info.hwndFocus))target=info.hwndFocus;
         else if(owned(root,route.lastClick))target=route.lastClick;
+        if(!owned(root,target)||!IsWindowEnabled(target))return 0;
         if(kind==MD_TEXT){
-            for(wchar_t ch:wide(utf8))if(!PostMessageW(target,WM_CHAR,ch,1))return 0;
+            auto text=wide(utf8);
+            if(text.empty())return 0;
+            // A standard edit supports selection replacement even when the
+            // original window cannot become foreground on the driving PC.
+            wchar_t name[64]{};GetClassNameW(target,name,64);
+            if(IsWindowUnicode(target)&&(_wcsicmp(name,L"Edit")==0||_wcsnicmp(name,L"RichEdit",8)==0)){
+                DWORD_PTR ignored=0;
+                return SendMessageTimeoutW(target,EM_REPLACESEL,TRUE,(LPARAM)text.c_str(),
+                    SMTO_BLOCK|SMTO_ABORTIFHUNG,45,&ignored)!=0;
+            }
+            for(wchar_t ch:text)if(!PostMessageW(target,WM_CHAR,ch,1))return 0;
             return 1;
         }
         const UINT key=winKey(a);
@@ -198,10 +234,21 @@ int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *u
         return PostMessageW(target,WM_KEYDOWN,key,params)&&PostMessageW(target,WM_KEYUP,key,params|0xc0000000);
     }
     int flags=((held&MD_LEFT)?MK_LBUTTON:0)|((held&MD_RIGHT)?MK_RBUTTON:0)|((held&MD_MIDDLE)?MK_MBUTTON:0);
-    if(kind==MD_SCROLL){
-        return PostMessageW(target,a?WM_MOUSEWHEEL:WM_MOUSEHWHEEL,MAKEWPARAM(flags,(short)(a?a:b)),MAKELPARAM(p.x,p.y));
+    if(!owned(root,target)||!IsWindowEnabled(target))return 0;
+    // The captured frame uses DWM physical pixels. lParam is expressed in
+    // the receiving window's DPI context, including on a 125% display.
+    POINT logical=p,origin{};
+    if(!ClientToScreen(target,&origin))return 0;
+    if(!PhysicalToLogicalPointForPerMonitorDPI(target,&logical)||
+       !PhysicalToLogicalPointForPerMonitorDPI(target,&origin)){
+        logical=p;origin={};if(!ClientToScreen(target,&origin))return 0;
     }
-    POINT client=p; ScreenToClient(target,&client);
+    if(kind==MD_SCROLL){
+        const auto at=MAKELPARAM(logical.x,logical.y);
+        if(a && !PostMessageW(target,WM_MOUSEWHEEL,MAKEWPARAM(flags,(short)a),at))return 0;
+        return !b || PostMessageW(target,WM_MOUSEHWHEEL,MAKEWPARAM(flags,(short)b),at);
+    }
+    POINT client{logical.x-origin.x,logical.y-origin.y};
     auto xy=MAKELPARAM(client.x,client.y);
     if(kind==MD_MOVE){
         if(route.hover!=target&&owned(root,route.hover))PostMessageW(route.hover,WM_MOUSELEAVE,0,0);
@@ -214,6 +261,11 @@ int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *u
     static constexpr UINT dbl[]={WM_LBUTTONDBLCLK,WM_RBUTTONDBLCLK,WM_MBUTTONDBLCLK};
     UINT msg=b?down[a]:up[a];
     if(b){
+        // Some custom-drawn controls build their hover state before down.
+        if(route.hover!=target&&owned(root,route.hover))PostMessageW(route.hover,WM_MOUSELEAVE,0,0);
+        route.hover=target;
+        const int mask=a==0?MK_LBUTTON:a==1?MK_RBUTTON:MK_MBUTTON;
+        if(!PostMessageW(target,WM_MOUSEMOVE,flags&~mask,xy))return 0;
         const DWORD when=GetTickCount();
         if(route.lastClick==target && route.lastButton==a && when-route.lastTime<GetDoubleClickTime()
            && abs(pos.x-route.down.x)<GetSystemMetrics(SM_CXDOUBLECLK) && abs(pos.y-route.down.y)<GetSystemMetrics(SM_CYDOUBLECLK)
@@ -263,4 +315,124 @@ void md_keyboard(int key,int mods,const char *utf8){
         send(shift,KEYEVENTF_KEYUP);send(alt,KEYEVENTF_KEYUP);send(control,KEYEVENTF_KEYUP);
     }
     if(!list.empty())SendInput((UINT)list.size(),list.data(),sizeof(INPUT));
+}
+
+// Local repair for windows parked by an older client. No titles, pixels,
+// keystrokes or executable paths are exported. Moves require an explicit
+// per-window selection, then owner and location are checked again.
+namespace {
+struct LostWindow { MdSource src; MdRect r; wchar_t program[96]; };
+struct Candidates { LostWindow *list; int count, limit; };
+constexpr auto ticketName=L"Macdows.Transfer.Home.v1";
+bool hasGuard(HWND h){
+    DWORD pid=(DWORD)(uintptr_t)GetPropW(h,ticketName);
+    if(!pid)return false;
+    HANDLE proc=OpenProcess(SYNCHRONIZE,FALSE,pid);
+    if(!proc)return GetLastError()!=ERROR_INVALID_PARAMETER;
+    bool live=WaitForSingleObject(proc,0)==WAIT_TIMEOUT;
+    CloseHandle(proc);
+    return live;
+}
+bool outside(HWND h,LostWindow &out){
+    DWORD pid=0;
+    if(!GetWindowThreadProcessId(h,&pid)||pid==GetCurrentProcessId()||
+       GetAncestor(h,GA_ROOT)!=h || hasGuard(h))return false;
+    auto style=GetWindowLongPtrW(h,GWL_STYLE);
+    if((style&WS_CHILD)||!(style&(WS_CAPTION|WS_THICKFRAME))||
+       (GetWindowLongPtrW(h,GWL_EXSTYLE)&(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE)))return false;
+    RECT r=bounds(h);
+    if(IsIconic(h)){
+        WINDOWPLACEMENT wp{sizeof(wp)};
+        if(!GetWindowPlacement(h,&wp))return false;
+        r=wp.rcNormalPosition;
+        MONITORINFO mi{sizeof(mi)};
+        if(GetMonitorInfoW(MonitorFromRect(&r,MONITOR_DEFAULTTONEAREST),&mi))
+            OffsetRect(&r,mi.rcWork.left-mi.rcMonitor.left,mi.rcWork.top-mi.rcMonitor.top);
+    }
+    if(r.right-r.left<120||r.bottom-r.top<64||MonitorFromRect(&r,MONITOR_DEFAULTTONULL))return false;
+    if(!IsWindowVisible(h) && abs(r.left-GetSystemMetrics(SM_XVIRTUALSCREEN)-GetSystemMetrics(SM_CXVIRTUALSCREEN)-48)>20)return false;
+    DWORD cloaked=0;
+    DwmGetWindowAttribute(h,DWMWA_CLOAKED,&cloaked,sizeof cloaked);
+    if(cloaked)return false;
+    out.src={(uint32_t)(uintptr_t)h,pid};
+    out.r=rect(r);
+    HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+    if(!process)return false;
+    wchar_t path[1024]{}; DWORD size=1024;
+    bool ok=QueryFullProcessImageNameW(process,0,path,&size)!=0;
+    CloseHandle(process);
+    if(!ok)return false;
+    auto name=wcsrchr(path,L'\\');
+    wcsncpy_s(out.program,name?name+1:path,_TRUNCATE);
+    return true;
+}
+BOOL CALLBACK candidate(HWND h,LPARAM data){
+    auto &c=*(Candidates*)data;
+    if(outside(h,c.list[c.count]))c.count++;
+    return c.count<c.limit;
+}
+}
+extern "C" int md_offscreen(LostWindow *items,int limit){
+    if(!items||limit<=0)return 0;
+    Candidates c{items,0,limit};
+    EnumWindows(candidate,(LPARAM)&c);
+    return c.count;
+}
+extern "C" int md_recover(const LostWindow *saved){
+    if(!saved)return 0;
+    HWND h=checked(saved->src);
+    LostWindow item{};
+    if(!h || !outside(h,item) || wcscmp(item.program,saved->program)!=0)return 0;
+    auto r=item.r,work=md_display().work;
+    r.w=std::min(r.w,work.w);r.h=std::min(r.h,work.h);
+    r.x=work.x+(work.w-r.w)/2;r.y=work.y+(work.h-r.h)/2;
+    return restoreWindow(h,r);
+}
+
+// Only the short-lived helper named on this exact HWND can recover it.
+// Properties disappear when the window is destroyed, unlike a reused HWND.
+extern "C" int md_guard_start(MdSource s,uint32_t guard){
+    HWND h=checked(s);
+    if(!h || !guard || hasGuard(h))return 0;
+    return SetPropW(h,ticketName,(HANDLE)(uintptr_t)guard);
+}
+extern "C" void md_guard_clear(MdSource s,uint32_t guard){
+    HWND h=checked(s);
+    if(h && GetPropW(h,ticketName)==(HANDLE)(uintptr_t)guard)RemovePropW(h,ticketName);
+}
+static bool accessible(RECT r) {
+    r.bottom=std::min<LONG>(r.bottom,r.top+36);
+    if(r.right-r.left>120){r.left+=48;r.right-=48;}
+    return r.bottom>r.top&&MonitorFromRect(&r,MONITOR_DEFAULTTONULL)!=nullptr;
+}
+extern "C" int md_guard_check(MdSource s,MdRect home){
+    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    HWND h=checked(s);
+    if(!h || GetPropW(h,ticketName)!=(HANDLE)(uintptr_t)GetCurrentProcessId())return 0;
+    WINDOWPLACEMENT wp{sizeof(wp)};
+    if(!GetWindowPlacement(h,&wp))return 0;
+    auto normal=wp.rcNormalPosition;
+    MONITORINFO mi{sizeof(mi)};
+    if(GetMonitorInfoW(MonitorFromRect(&normal,MONITOR_DEFAULTTONEAREST),&mi))
+        OffsetRect(&normal,mi.rcWork.left-mi.rcMonitor.left,mi.rcWork.top-mi.rcMonitor.top);
+    if(accessible(normal) && (IsIconic(h) || accessible(bounds(h))))return 1;
+    auto w=md_display().work;
+    home.w=std::min(home.w,w.w);home.h=std::min(home.h,w.h);
+    home.x=std::clamp(home.x,w.x,w.x+w.w-home.w);
+    home.y=std::clamp(home.y,w.y,w.y+w.h-home.h);
+    if(checked(s)==h)restoreWindow(h,home,true);
+    return 2;
+}
+
+// Send scan codes to the active input desktop. Let Windows choose the
+// foreground application's keyboard layout, IME, candidate window and repeat.
+void md_physical(int code,int down){
+    if(code<=1||code>=0x200)return;
+    // Command is the primary editing modifier on the Mac keyboard.
+    if(code==0x15b||code==0x15c)code=code==0x15b?0x1d:0x11d;
+    INPUT e{};
+    e.type=INPUT_KEYBOARD;
+    e.ki.wScan=WORD(code&255);
+    e.ki.dwFlags=KEYEVENTF_SCANCODE|((code&256)?KEYEVENTF_EXTENDEDKEY:0)|(down?0:KEYEVENTF_KEYUP);
+    SendInput(1,&e,sizeof e);
 }

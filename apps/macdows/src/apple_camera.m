@@ -13,6 +13,7 @@
     BOOL failed;
     MdSource source;
     int lastW,lastH,checks;
+    double backing;
 }
 @property(strong) SCStream *stream;
 @end
@@ -50,10 +51,14 @@
 }
 @end
 
-static SCStreamConfiguration *settings(int w,int h){
+static SCStreamConfiguration *settings(int w,int h,double backing){
     SCStreamConfiguration *conf=[SCStreamConfiguration new];
-    double scale=MIN(2.,MIN(1920./MAX(1,w),1200./MAX(1,h)));
-    conf.width=MAX(2,round(w*scale));conf.height=MAX(2,round(h*scale));
+    // Keep native Retina pixels, including a full 1470 × 956 desktop.
+    // The cap matches the decoder and avoids oversized IOSurface allocations.
+    double scale=MIN(MAX(1.,backing),MIN(4096./MAX(1,w),4096./MAX(1,h)));
+    scale=MIN(scale,sqrt(8847360./((double)MAX(1,w)*MAX(1,h))));
+    conf.captureResolution=SCCaptureResolutionBest;
+    conf.width=MAX(2,floor(w*scale));conf.height=MAX(2,floor(h*scale));
     conf.pixelFormat=kCVPixelFormatType_32BGRA;
     conf.queueDepth=3;
     conf.minimumFrameInterval=CMTimeMake(1,60);
@@ -79,9 +84,10 @@ void *md_camera(MdSource s){
         }];
         if(dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC)) || !chosen)return NULL;
         SCContentFilter *filter=[[SCContentFilter alloc] initWithDesktopIndependentWindow:chosen];
+        camera->backing=filter.pointPixelScale;
         camera->lastW=(int)chosen.frame.size.width; camera->lastH=(int)chosen.frame.size.height;
         camera.stream=[[SCStream alloc] initWithFilter:filter
-              configuration:settings(camera->lastW,camera->lastH) delegate:camera];
+              configuration:settings(camera->lastW,camera->lastH,camera->backing) delegate:camera];
         dispatch_queue_t queue=dispatch_queue_create("dev.macdows.capture",DISPATCH_QUEUE_SERIAL);
         NSError *error=nil;
         if(![camera.stream addStreamOutput:camera type:SCStreamOutputTypeScreen sampleHandlerQueue:queue error:&error])return NULL;
@@ -101,7 +107,7 @@ int md_next_frame(void *ref,MdPixels *p){
             MdRect r;
             if(md_bounds_of(camera->source,&r)==1 && r.w>0&&r.h>0&&(r.w!=camera->lastW||r.h!=camera->lastH)){
                 camera->lastW=r.w;camera->lastH=r.h;
-                [camera.stream updateConfiguration:settings(r.w,r.h) completionHandler:nil];
+                [camera.stream updateConfiguration:settings(r.w,r.h,camera->backing) completionHandler:nil];
             }
         }
         @synchronized(camera){

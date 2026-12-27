@@ -60,8 +60,8 @@ fn connect() -> Link {
         .unwrap();
     let context = std::env::var("MACDOWS_TEST_CONTEXT").expect("missing per-run context");
     assert!(context.len() >= 32 && wire::lan(ip));
-    let socket = if MAC {
-        let l = std::net::TcpListener::bind(("0.0.0.0", PORT)).unwrap();
+    let listener = MAC.then(|| std::net::TcpListener::bind(("0.0.0.0", PORT)).unwrap());
+    let socket = if let Some(l) = &listener {
         l.set_nonblocking(true).unwrap();
         let started = Instant::now();
         eprintln!("Fixture ready");
@@ -79,7 +79,7 @@ fn connect() -> Link {
     };
     socket.set_nonblocking(false).unwrap();
     let prologue = format!("macdows-disposable-editor/{context}");
-    let mut link = Link::open_with_context(socket, !MAC, prologue.as_bytes()).unwrap();
+    let mut link = Link::open_with_context(socket, listener.as_ref(), prologue.as_bytes()).unwrap();
     link.approve();
     assert_eq!(
         link.rx.recv_timeout(Duration::from_secs(4)).unwrap(),

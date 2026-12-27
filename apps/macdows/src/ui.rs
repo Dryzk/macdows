@@ -269,6 +269,13 @@ impl App {
                 let x = w / 2.;
                 mark(ui, 27., 18.);
                 label(ui, 70., 34., "Macdows", 23., INK);
+                label(ui, 188., 35., env!("CARGO_PKG_VERSION"), 13., GRAY);
+                #[cfg(target_os = "macos")]
+                if (!self.access || !self.screen)
+                    && button(ui, rect(w - 274., 18., 127., 32.), "定位本应用", INK)
+                {
+                    os::reveal_bundle();
+                }
                 chip(
                     ui,
                     rect(w - 125., 19., 98., 30.),
@@ -281,6 +288,10 @@ impl App {
                     },
                     self.paired(),
                 );
+                #[cfg(windows)]
+                if button(ui, rect(w - 287., 18., 145., 32.), "找回屏外窗口", INK) {
+                    self.missing = Some(recovery::scan());
+                }
                 let bottom = h - 34.;
 
                 if self.paired() {
@@ -334,6 +345,73 @@ impl App {
                     GRAY,
                 );
             });
+        #[cfg(windows)]
+        if let Some(items) = &self.missing {
+            let mut result = None;
+            let mut close = false;
+            let mut refresh = false;
+            egui::Modal::new("recover".into()).show(ctx, |ui| {
+                ui.set_width(468.);
+                ui.spacing_mut().item_spacing = vec2(10., 12.);
+                ui.spacing_mut().button_padding = vec2(12., 7.);
+                ui.style_mut().override_font_id = Some(Font::proportional(15.));
+                ui.add_space(6.);
+                ui.heading("找回屏外窗口");
+                ui.add_space(5.);
+                ui.label("只把选中的窗口移到 Windows 主屏中央。");
+                ui.separator();
+                if items.is_empty() {
+                    ui.label("没有发现可找回的屏外窗口。");
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(265.)
+                    .show(ui, |ui| {
+                        for item in items {
+                            let r = item.rect;
+                            ui.horizontal(|ui| {
+                                ui.label(format!(
+                                    "{}    {} × {}    ({}, {})",
+                                    trim(&item.name(), 22),
+                                    r.w,
+                                    r.h,
+                                    r.x,
+                                    r.y
+                                ));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.button("移回主屏").clicked() {
+                                            result = Some(item.bring_back());
+                                        }
+                                    },
+                                );
+                            });
+                        }
+                    });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("刷新").clicked() {
+                        refresh = true;
+                    }
+                    if ui.button("关闭").clicked() {
+                        close = true;
+                    }
+                });
+            });
+            if refresh {
+                self.missing = Some(recovery::scan());
+            }
+            if close || result.is_some() {
+                self.missing = None;
+            }
+            if let Some(ok) = result {
+                self.note(if ok {
+                    "已请求把窗口移回主屏，请检查原应用。"
+                } else {
+                    "窗口位置已改变或应用无响应，请刷新后重试。"
+                });
+            }
+        }
     }
     fn welcome(&mut self, ui: &mut Ui, w: f32) {
         let x = w / 2.;
@@ -357,14 +435,35 @@ impl App {
                     14.,
                     GRAY,
                 );
-                if !self.access && button(ui, rect(x - 164., 451., 156., 38.), "允许辅助功能", BLUE)
+                let both = !self.access && !self.screen;
+                if !self.access
+                    && button(
+                        ui,
+                        rect(x - if both { 164. } else { 78. }, 448., 156., 38.),
+                        "允许辅助功能",
+                        BLUE,
+                    )
                 {
                     os::settings(false);
                 }
-                if !self.screen && button(ui, rect(x + 8., 451., 156., 38.), "允许录制屏幕", INK)
+                if !self.screen
+                    && button(
+                        ui,
+                        rect(x + if both { 8. } else { -78. }, 448., 156., 38.),
+                        "允许录制屏幕",
+                        if both { INK } else { BLUE },
+                    )
                 {
                     os::settings(true);
                 }
+                center(
+                    ui,
+                    x,
+                    500.,
+                    "旧开关已开启时，可点「定位本应用」，在系统设置中重新添加后重启。",
+                    13.,
+                    GRAY,
+                );
             } else {
                 center(ui, x, 456., "已就绪，等待连接", 15., GREEN);
             }
@@ -552,7 +651,15 @@ impl App {
                     labels.push(format!("已移出  {}", trim(t, 16)));
                 }
                 if let Some(ref t) = s.receiving {
-                    labels.push(format!("已移入  {}", trim(t, 16)));
+                    labels.push(format!(
+                        "{}  {}",
+                        if s.minimized {
+                            "已最小化"
+                        } else {
+                            "已移入"
+                        },
+                        trim(t, 16)
+                    ));
                 }
                 center(ui, x, 404., labels.join("    ·    "), 14., BLUE);
             } else {
@@ -566,10 +673,19 @@ impl App {
                 );
             }
         }
-        let n = 1 + usize::from(s.sending.is_some()) + usize::from(s.receiving.is_some());
+        let n = 1 + usize::from(s.sending.is_some()) + 2 * usize::from(s.receiving.is_some());
         let mut left = x - n as f32 * 68. + 5.;
         for (enabled, label, cmd) in [
             (s.sending.is_some(), "取回窗口", Command::Recall),
+            (
+                s.receiving.is_some(),
+                if s.minimized {
+                    "恢复窗口"
+                } else {
+                    "显示窗口"
+                },
+                Command::Reveal,
+            ),
             (s.receiving.is_some(), "送回窗口", Command::Return),
         ] {
             if enabled {
@@ -580,7 +696,7 @@ impl App {
             }
         }
         if button(ui, rect(left, 450., 126., 38.), "断开连接", RED) {
-            self.disconnect("已取回本机窗口。");
+            self.disconnect("已断开连接。");
         }
     }
 }

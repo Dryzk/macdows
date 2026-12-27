@@ -4,7 +4,8 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <mmsystem.h>
-#include <d2d1.h>
+#include <imm.h>
+#include <d2d1_1.h>
 #include <dwmapi.h>
 #include <algorithm>
 #include <string>
@@ -16,8 +17,9 @@ struct Renderer{
     ID2D1Factory* factory{};
     ID2D1HwndRenderTarget* target{};
     ID2D1Bitmap* bitmap{};
+    ID2D1DeviceContext* advanced{};
     int w{},h{};
-    void clear(){release(bitmap);release(target);w=0;h=0;}
+    void clear(){release(bitmap);release(advanced);release(target);w=0;h=0;}
     void close(){clear();release(factory);}
     bool ensure(HWND hwnd){
         if(!factory&&FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,&factory)))return false;
@@ -29,6 +31,7 @@ struct Renderer{
             props.dpiX=96;props.dpiY=96;
             auto wp=D2D1::HwndRenderTargetProperties(hwnd,size,D2D1_PRESENT_OPTIONS_IMMEDIATELY);
             if(FAILED(factory->CreateHwndRenderTarget(props,wp,&target)))return false;
+            target->QueryInterface(IID_PPV_ARGS(&advanced));
         }
         auto cur=target->GetPixelSize();
         if((size.width!=cur.width||size.height!=cur.height)&&FAILED(target->Resize(size))){clear();return false;}
@@ -39,7 +42,10 @@ struct Renderer{
         target->BeginDraw();
         if(bitmap){
             auto size=target->GetSize();
-            target->DrawBitmap(bitmap,D2D1::RectF(0,0,size.width,size.height),1.0f,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            auto dest=D2D1::RectF(0,0,size.width,size.height);
+            if(advanced && (size.width!=w||size.height!=h)){
+                advanced->DrawBitmap(bitmap,&dest,1.f,D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,nullptr,nullptr);
+            }else target->DrawBitmap(bitmap,dest,1.0f,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         }else target->Clear(D2D1::ColorF(0x1c2c4c));
         if(FAILED(target->EndDraw())){clear();return false;}
         return true;
@@ -61,6 +67,8 @@ struct State{
     POINT anchor{};
     bool active=false,focused=false,closing=false,clipped=false;
     bool requested=false;
+    bool composing=false;
+    POINT insertion{32,44};
     RECT limit{};
     int held=0;
     wchar_t high=0;
@@ -121,6 +129,36 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         md_emit(target,MD_DISMISS,1,0,0,0,nullptr);return 0;
     }
     if(msg==WM_ERASEBKGND)return 1;
+    if(!pad && msg==WM_IME_STARTCOMPOSITION){
+        st.composing=true;
+        if(auto im=ImmGetContext(hwnd)){
+            COMPOSITIONFORM f{};f.dwStyle=CFS_POINT;f.ptCurrentPos=st.insertion;
+            ImmSetCompositionWindow(im,&f);
+            CANDIDATEFORM c{};c.dwStyle=CFS_CANDIDATEPOS;c.ptCurrentPos=st.insertion;
+            c.ptCurrentPos.y+=20;ImmSetCandidateWindow(im,&c);
+            ImmReleaseContext(hwnd,im);
+        }
+    }
+    if(!pad && msg==WM_IME_ENDCOMPOSITION)st.composing=false;
+    if(!pad && msg==WM_IME_COMPOSITION && (l&GCS_RESULTSTR)){
+        // Consume the committed string once. DefWindowProc would otherwise
+        // turn the same result into a second WM_IME_CHAR / WM_CHAR sequence.
+        if(auto im=ImmGetContext(hwnd)){
+            const LONG n=ImmGetCompositionStringW(im,GCS_RESULTSTR,nullptr,0);
+            if(n>0 && n<=512 && n%2==0){
+                wchar_t result[256]{};
+                if(ImmGetCompositionStringW(im,GCS_RESULTSTR,result,n)==n){
+                    char text[1025]{};
+                    if(WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,result,n/2,text,1024,nullptr,nullptr)>0)
+                        md_emit(MD_VIEW,MD_TEXT,0,0,0,0,text);
+                }
+            }
+            ImmReleaseContext(hwnd,im);
+        }
+        l&=~(GCS_RESULTSTR|GCS_RESULTCLAUSE|GCS_RESULTREADSTR|GCS_RESULTREADCLAUSE);
+        if(!l)return 0;
+    }
+    if(!pad && st.composing && (msg==WM_KEYDOWN||msg==WM_SYSKEYDOWN))return DefWindowProcW(hwnd,msg,w,l);
     if(msg==WM_PAINT){
         PAINTSTRUCT ps{};auto dc=BeginPaint(hwnd,&ps);
         if(pad)drawPad(hwnd,dc);else st.renderer.paint(hwnd);
@@ -141,12 +179,15 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         SetCursor(shape);
         return TRUE;
     }
+    if(msg==WM_SIZE && !pad && st.phase==MD_WINDOW){
+        md_emit(MD_VIEW,MD_MINIMIZED,w==SIZE_MINIMIZED,0,0,0,nullptr);
+    }
     if(msg==WM_SETFOCUS){
         if(!pad && st.phase!=MD_TRANSIT)md_emit(MD_VIEW,MD_ACTIVATE,0,0,0,0,nullptr);
     }
     if(msg==WM_KILLFOCUS && !st.closing){
         if(pad && st.clipped){ClipCursor(nullptr);st.clipped=false;}
-        st.high=0;
+        st.high=0;st.composing=false;
         if(!pad||st.focused)md_emit(target,MD_BLUR,0,0,0,0,nullptr);
     }
     if((pad&&!st.active)||(!pad&&st.phase==MD_TRANSIT))return DefWindowProcW(hwnd,msg,w,l);
@@ -157,6 +198,22 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
             SetForegroundWindow(hwnd);
         }
     }
+    if(pad){
+        const bool down=msg==WM_KEYDOWN||msg==WM_SYSKEYDOWN;
+        if(down||msg==WM_KEYUP||msg==WM_SYSKEYUP){
+            if(w==VK_ESCAPE){
+                if(down)md_emit(MD_PAD,MD_DISMISS,0,0,0,0,nullptr);
+                return 0;
+            }
+            if((w==VK_F4||w==VK_TAB) && (l&(1u<<29)))return DefWindowProcW(hwnd,msg,w,l);
+            // Forward make/break positions before local IME translation. No
+            // process-global hook, and only the foreground control owns them.
+            const int scan=int((l>>16)&0x1ff);
+            if(scan && GetForegroundWindow()==hwnd)md_emit(MD_PAD,MD_PHYSICAL,scan,down?1:0,0,0,nullptr);
+            return 0;
+        }
+        if(msg==WM_CHAR||msg==WM_SYSCHAR||msg==WM_DEADCHAR||msg==WM_IME_CHAR)return 0;
+    }
     if(msg==WM_CHAR||msg==WM_SYSCHAR||msg==WM_KEYDOWN||msg==WM_SYSKEYDOWN){
         if(key(hwnd,msg,w))return 0;
     }
@@ -164,6 +221,12 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         int delta=GET_WHEEL_DELTA_WPARAM(w);
         md_emit(target,MD_SCROLL,msg==WM_MOUSEWHEEL?delta:0,msg==WM_MOUSEHWHEEL?delta:0,
             GET_X_LPARAM(l),GET_Y_LPARAM(l),nullptr);return 0;
+    }
+    if(pad && msg>=WM_LBUTTONDOWN&&msg<=WM_MBUTTONDBLCLK){
+        const int index=(msg-WM_LBUTTONDOWN)/3;
+        const bool pressed=(msg-WM_LBUTTONDOWN)%3!=1;
+        md_emit(MD_PAD,MD_BUTTON,index,pressed?1:0,0,0,nullptr);
+        return 0;
     }
     if(!pad){
         POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};ClientToScreen(hwnd,&p);
@@ -175,6 +238,7 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
                 st.held&=~(1<<button);
                 if(st.held==0 && GetCapture()==hwnd)ReleaseCapture();
             }else{
+                st.insertion={GET_X_LPARAM(l),GET_Y_LPARAM(l)};
                 st.held|=1<<button;SetCapture(hwnd);
             }
             md_emit(MD_VIEW,MD_BUTTON,button,i==1?0:i==2?2:1,p.x,p.y,nullptr);return 0;
@@ -197,6 +261,8 @@ void makeWindows(){
     RegisterClassExW(&wc);
     st.pad=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,wc.lpszClassName,L"Macdows · Esc",
         WS_POPUP,0,0,100,40,nullptr,nullptr,wc.hInstance,nullptr);
+    // Local IME remains intact for the dashboard and the imported window.
+    if(st.pad)ImmAssociateContext(st.pad,nullptr);
     st.view=CreateWindowExW(WS_EX_APPWINDOW,wc.lpszClassName,L"Macdows",
         WS_POPUP|WS_SYSMENU|WS_MINIMIZEBOX|WS_MAXIMIZEBOX,0,0,400,300,nullptr,nullptr,wc.hInstance,nullptr);
     for(auto h:{st.pad,st.view}){
@@ -214,7 +280,8 @@ void md_init(){
 void md_poll(){
     MSG m{};
     for(int n=0;n<400 && PeekMessageW(&m,nullptr,0,0,PM_REMOVE);n++){
-        TranslateMessage(&m);DispatchMessageW(&m);
+        if(m.hwnd!=st.pad)TranslateMessage(&m);
+        DispatchMessageW(&m);
     }
 }
 int md_start_pad(){
@@ -309,6 +376,12 @@ void md_view_hide(){
         st.phase=MD_TRANSIT;
         st.renderer.clear();
     }
+}
+void md_view_focus(MdPoint p){
+    if(!st.view || st.phase!=MD_WINDOW || IsIconic(st.view))return;
+    st.insertion={p.x,p.y};ScreenToClient(st.view,&st.insertion);
+    if(GetForegroundWindow()!=st.view)SetForegroundWindow(st.view);
+    if(GetForegroundWindow()==st.view)SetFocus(st.view);
 }
 void md_view_minimize(){if(st.view)ShowWindow(st.view,SW_MINIMIZE);}
 #ifdef MD_DESKTOP_TEST

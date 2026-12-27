@@ -9,13 +9,13 @@ use zune_jpeg::{
     zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
 };
 
-const MAX_WIDTH: usize = 2048;
-const MAX_HEIGHT: usize = 1600;
-const MAX_AREA: usize = 2_400_000;
+const MAX_WIDTH: usize = 4096;
+const MAX_HEIGHT: usize = 4096;
+const MAX_AREA: usize = 4096 * 2160;
 const LZ: u8 = 1;
 const JPEG: u8 = 2;
 const HEADER: usize = 13;
-pub const MAX_BODY: usize = 2_500_000;
+pub const MAX_BODY: usize = 4_500_000;
 
 #[derive(Default, Debug, Clone)]
 pub struct Frame {
@@ -133,11 +133,63 @@ impl Change {
     }
 }
 
+fn detailed(frame: &Frame) -> bool {
+    let mut flat = 0;
+    let mut n = 0;
+    for p in frame.pixels.as_chunks::<12>().0.iter().step_by(347) {
+        flat += usize::from(p[..3] == p[4..7] && p[..3] == p[8..11]);
+        n += 1;
+    }
+    n > 0 && flat * 100 < n * 48
+}
+fn preview(frame: &Frame, buf: &mut Vec<u8>) -> Result<Vec<u8>, &'static str> {
+    // A 2x2 box filter retains the four contributing pixels and has a fixed
+    // CPU budget. Only large, rapidly changing photograph-like frames use it.
+    let w = frame.w / 2;
+    let h = frame.h / 2;
+    buf.resize(w * h * 4, 0);
+    for (src, dst) in frame
+        .pixels
+        .chunks_exact(frame.w * 8)
+        .zip(buf.chunks_exact_mut(w * 4))
+    {
+        let (upper, lower) = src.split_at(frame.w * 4);
+        for ((a, b), p) in upper
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(lower.as_chunks::<8>().0)
+            .zip(dst.as_chunks_mut::<4>().0)
+        {
+            for c in 0..4 {
+                p[c] = ((a[c] as u16 + a[c + 4] as u16 + b[c] as u16 + b[c + 4] as u16 + 2) >> 2)
+                    as u8;
+            }
+        }
+    }
+    let mut packet = vec![JPEG];
+    for n in [w, h, 0, 0, w, h] {
+        packet.extend_from_slice(&(n as u16).to_le_bytes());
+    }
+    JpegEncoder::new(&mut packet, 82)
+        .encode(buf, w as u16, h as u16, ColorType::Bgra)
+        .map_err(|_| "动态图编码失败")?;
+    if packet.len() > MAX_BODY {
+        return Err("预览帧过大");
+    }
+    Ok(packet)
+}
+
 #[derive(Default)]
 pub struct Encoder {
     last: Frame,
     next: Frame,
     crop: Vec<u8>,
+    // Full-width bands still containing JPEG pixels. A quiet screen becomes
+    // bit-exact again without ever queuing a single giant lossless frame.
+    pending: Option<(usize, usize)>,
+    previewing: bool,
+    updated: Option<std::time::Instant>,
 }
 impl Encoder {
     /// Called only with a transport credit in hand so the encoded base frame
@@ -146,6 +198,28 @@ impl Encoder {
         self.next.prepare(shot);
         let Some(rect) = Change::between(&self.last, &self.next) else {
             return Ok(None);
+        };
+        let recent = self
+            .updated
+            .replace(std::time::Instant::now())
+            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(160));
+        if recent
+            && (self.last.w, self.last.h) == (self.next.w, self.next.h)
+            && rect.w * rect.h > 3_000_000
+            && rect.w * rect.h * 2 >= self.next.w * self.next.h
+            && detailed(&self.next)
+        {
+            let bytes = preview(&self.next, &mut self.crop)?;
+            std::mem::swap(&mut self.last, &mut self.next);
+            self.pending = None;
+            self.previewing = true;
+            return Ok(Some(bytes));
+        }
+        // A smaller moving frame is never the base for a full-size delta.
+        let rect = if std::mem::take(&mut self.previewing) {
+            Change::whole(&self.next)
+        } else {
+            rect
         };
         let mut bytes = Vec::with_capacity(HEADER + 16384);
         bytes.push(LZ);
@@ -163,7 +237,7 @@ impl Encoder {
             }
             &self.crop
         };
-        let small = raw.len() <= 96 * 1024;
+        let small = raw.len() <= 160 * 1024;
         // Sample every ~4 KiB to distinguish large flat UI regions from photos.
         let mut samples = 0;
         let mut uniform = 0;
@@ -173,15 +247,22 @@ impl Encoder {
                 samples += 1;
             }
         }
-        if small || uniform * 4 >= samples * 3 {
+        if small || uniform * 10 >= samples * 7 {
             let data = lz4_flex::block::compress(raw);
-            if small || data.len() < raw.len() / 6 && data.len() < 480_000 {
+            if small || data.len() < raw.len() / 4 && data.len() < 980_000 {
                 bytes.extend_from_slice(&data);
             }
         }
         if bytes.len() == HEADER {
             bytes[0] = JPEG;
-            for q in [85, 65, 47] {
+            let quality = if uniform * 2 >= samples {
+                92
+            } else if recent && rect.w * rect.h > 1_650_000 {
+                74
+            } else {
+                84
+            };
+            for q in [quality, 64, 44, 25] {
                 bytes.truncate(HEADER);
                 JpegEncoder::new(&mut bytes, q)
                     .encode(raw, rect.w as u16, rect.h as u16, ColorType::Bgra)
@@ -194,8 +275,46 @@ impl Encoder {
         if bytes.len() > MAX_BODY {
             return Err("画面过大");
         }
+        if rect == Change::whole(&self.next) {
+            self.pending = None;
+        }
+        if bytes[0] == JPEG {
+            let (start, end) = self.pending.unwrap_or((rect.y, rect.y + rect.h));
+            self.pending = Some((start.min(rect.y), end.max(rect.y + rect.h)));
+        }
         std::mem::swap(&mut self.last, &mut self.next);
         Ok(Some(bytes))
+    }
+    /// Send only when the latest capture is idle and transport credit exists.
+    /// Always read the newest pixels so an old refinement can never undo a
+    /// later edit, mouse selection, or change of window size.
+    pub fn refine(&mut self) -> Option<Vec<u8>> {
+        if self.previewing {
+            // ScreenCaptureKit can stop producing buffers when the scene is
+            // still. Rebuild from the retained native image without waiting.
+            let f = std::mem::take(&mut self.last);
+            return self
+                .encode(&Shot {
+                    w: f.w,
+                    h: f.h,
+                    stride: f.w * 4,
+                    bytes: f.pixels.as_slice(),
+                })
+                .ok()
+                .flatten();
+        }
+        let (y, end) = self.pending?;
+        let (w, h) = (self.last.w, self.last.h);
+        let lines = (384 * 1024 / (w * 4)).max(1).min(end - y);
+        let data = &self.last.pixels[y * w * 4..(y + lines) * w * 4];
+        let mut packet = Vec::with_capacity(HEADER + data.len());
+        packet.push(LZ);
+        for value in [w, h, 0, y, w, lines] {
+            packet.extend_from_slice(&(value as u16).to_le_bytes());
+        }
+        packet.extend_from_slice(&lz4_flex::block::compress(data));
+        self.pending = (y + lines < end).then_some((y + lines, end));
+        Some(packet)
     }
 }
 
@@ -297,6 +416,113 @@ mod tests {
         assert_eq!(canvas.pixels[0], 250);
     }
     #[test]
+    fn text_survives_full_retina_at_native_resolution() {
+        let (w, h) = (2940, 1912);
+        let mut v = vec![255u8; w * h * 4];
+        for n in (4..h).step_by(33) {
+            for x in (0..w).step_by(2) {
+                v[(n * w + x) * 4..(n * w + x) * 4 + 3].copy_from_slice(&[3, 14, 127]);
+            }
+        }
+        let mut enc = Encoder::default();
+        let packet = enc
+            .encode(&Shot {
+                w,
+                h,
+                stride: w * 4,
+                bytes: &v,
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(packet[0], LZ);
+        let received = Decoder::default().decode(&packet).unwrap();
+        assert_eq!((received.w, received.h), (w, h));
+        assert_eq!(received.pixels.as_slice(), &v);
+    }
+    #[test]
+    fn quiet_picture_becomes_lossless_and_never_rolls_back_newer_patches() {
+        let (w, h) = (1281, 720);
+        let mut v: Vec<u8> = (0..(w * h * 4))
+            .map(|i| ((i * 13 + i / 53) % 249) as u8)
+            .collect();
+        let mut e = Encoder::default();
+        let mut d = Decoder::default();
+        let send = |e: &mut Encoder, b: &[u8]| {
+            e.encode(&Shot {
+                w,
+                h,
+                bytes: b,
+                stride: w * 4,
+            })
+            .unwrap()
+            .unwrap()
+        };
+        let packet = send(&mut e, &v);
+        assert_eq!(packet[0], JPEG);
+        d.decode(&packet).unwrap();
+        let first = e.refine().unwrap();
+        d.decode(&first).unwrap();
+        v[w * (h - 2) * 4] = 216;
+        let edited = send(&mut e, &v);
+        d.decode(&edited).unwrap();
+        let mut result = None;
+        while let Some(p) = e.refine() {
+            assert!(p.len() < 410_000);
+            result = d.decode(&p);
+        }
+        assert_eq!(&**result.unwrap().pixels, &v);
+        let _ = send(&mut e, &v.iter().map(|p| !p).collect::<Vec<_>>());
+        let flat = vec![82; 450 * 130 * 4];
+        e.encode(&Shot {
+            w: 450,
+            h: 130,
+            bytes: &flat,
+            stride: 450 * 4,
+        })
+        .unwrap();
+        assert!(e.refine().is_none());
+    }
+    #[test]
+    fn high_detail_motion_recovers_native_resolution_without_another_capture() {
+        let (w, h) = (2120, 1440);
+        let mut v: Vec<u8> = (0..(w * h * 4))
+            .map(|i| ((i * 13 + i / 53) % 249) as u8)
+            .collect();
+        let mut enc = Encoder::default();
+        let mut dec = Decoder::default();
+        let first = enc
+            .encode(&Shot {
+                w,
+                h,
+                stride: w * 4,
+                bytes: &v,
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(dec.decode(&first).unwrap().w, w);
+        for p in v.iter_mut().step_by(13) {
+            *p = !*p;
+        }
+        enc.updated = Some(std::time::Instant::now());
+        let motion = enc
+            .encode(&Shot {
+                w,
+                h,
+                stride: w * 4,
+                bytes: &v,
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(dec.decode(&motion).unwrap().w, w / 2);
+        let full = enc.refine().unwrap();
+        let mut final_frame = dec.decode(&full).unwrap();
+        assert_eq!((final_frame.w, final_frame.h), (w, h));
+        while let Some(p) = enc.refine() {
+            final_frame = dec.decode(&p).unwrap();
+        }
+        assert_eq!(&**final_frame.pixels, &v);
+    }
+    #[test]
     fn accepts_stride_resize_and_jpeg_rejects_damaged_layouts() {
         let w = 2407;
         let h = 295;
@@ -313,7 +539,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(bytes[0], JPEG);
-        assert_eq!(d.decode(&bytes).unwrap().w, MAX_WIDTH);
+        assert_eq!(d.decode(&bytes).unwrap().w, w);
         assert!(d.decode(&bytes[..13]).is_none());
         bytes[2] = 255;
         assert!(d.decode(&bytes).is_none());

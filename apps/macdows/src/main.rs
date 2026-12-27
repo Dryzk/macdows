@@ -5,6 +5,8 @@ mod cli;
 mod media;
 mod native;
 mod platform;
+#[cfg(windows)]
+use platform::recovery;
 mod session;
 mod share_config;
 mod ui;
@@ -26,6 +28,10 @@ const PEER: &str = if MAC { "Windows" } else { "Mac" };
 
 fn main() -> std::process::ExitCode {
     if let Some(arg) = std::env::args_os().nth(1) {
+        #[cfg(windows)]
+        if arg == "--window-guard" {
+            return recovery::run_guard();
+        }
         if arg == "--diagnostics" {
             println!(
                 "Macdows {} unlocked={} accessibility={} capture={}",
@@ -47,7 +53,7 @@ fn main() -> std::process::ExitCode {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([736., 568.])
-            .with_min_inner_size([660., 535.])
+            .with_min_inner_size([660., 568.])
             .with_icon(ui::icon())
             .with_title("Macdows"),
         centered: true,
@@ -69,6 +75,8 @@ fn main() -> std::process::ExitCode {
 
 type Connecting = Receiver<Result<Link, String>>;
 struct App {
+    #[cfg(windows)]
+    missing: Option<Vec<recovery::Candidate>>,
     discovery: Receiver<Ipv4Addr>,
     found: Vec<Ipv4Addr>,
     addr: String,
@@ -96,6 +104,8 @@ impl App {
             None
         };
         Self {
+            #[cfg(windows)]
+            missing: None,
             discovery: wire::discover(),
             found: vec![],
             addr: String::new(),

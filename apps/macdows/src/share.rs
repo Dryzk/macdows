@@ -27,6 +27,7 @@ pub(super) struct Portal {
     phase: Option<ViewState>,
     frame: bool,
     pub focus: bool,
+    pub minimized: bool,
     zoomed: Option<Rect>,
     held: u8,
     cursor: Point,
@@ -34,7 +35,7 @@ pub(super) struct Portal {
 }
 impl Portal {
     pub fn interactive(&self) -> bool {
-        self.frame && self.phase == Some(ViewState::Window)
+        self.frame && !self.minimized && self.phase == Some(ViewState::Window)
     }
     fn place(&mut self, d: &mut impl Desktop, r: Rect, phase: Option<ViewState>) {
         if self.phase == phase && self.rect == r && phase != Some(ViewState::Drop) {
@@ -53,6 +54,7 @@ impl Portal {
             }
             d.show(self.rect, phase, &self.title);
             if phase == ViewState::Drop {
+                self.minimized = false;
                 self.phase = Some(ViewState::Window);
                 self.focus = true;
             }
@@ -387,6 +389,11 @@ impl<D: Desktop> Session<D> {
             && o.id == id
         {
             if hand.native {
+                if !self.d.protect(o.src, o.home) {
+                    self.end(id, None, true);
+                    self.report("无法保证原窗口能够取回，已取消这次传送。");
+                    return None;
+                }
                 self.d.end_drag(o.src);
             }
             o.detached = true;
@@ -479,6 +486,7 @@ impl<D: Desktop> Session<D> {
                     rect: source,
                     phase: None,
                     frame: false,
+                    minimized: false,
                     focus: false,
                     zoomed: None,
                     held: 0,
@@ -523,7 +531,10 @@ impl<D: Desktop> Session<D> {
                 }
             }
             Msg::Point(id, x, y, input) => {
-                if input.as_ref().is_some_and(|i| !i.valid()) {
+                if input
+                    .as_ref()
+                    .is_some_and(|i| !i.valid() || matches!(i, Input::Physical(..)))
+                {
                     return;
                 }
                 let Some(o) = &mut self.out else {
@@ -589,10 +600,10 @@ impl<D: Desktop> Session<D> {
         }
     }
     pub(super) fn update_windows(&mut self) {
-        if let Some((id, f)) = self.link.take_frame()
-            && let Some(v) = &mut self.view
-            && v.id == id
+        if let Some(v) = &mut self.view
+            && let Some(f) = self.link.frame_for(v.id)
         {
+            let id = v.id;
             self.d.image(&f);
             if !v.frame {
                 v.frame = true;
@@ -610,6 +621,10 @@ impl<D: Desktop> Session<D> {
         }
         if o.checked.elapsed() > Duration::from_millis(220) {
             o.checked = Instant::now();
+            if o.detached && !self.d.protected() {
+                self.failed(id);
+                return;
+            }
             let Some(now) = self.d.geometry(o.src) else {
                 self.failed(id);
                 return;
@@ -715,6 +730,32 @@ impl<D: Desktop> Session<D> {
             self.send(Msg::Resize(v.id, w, h));
         }
     }
+    pub(super) fn reveal(&mut self) {
+        if self.hand.is_some() {
+            return;
+        }
+        if let Some(v) = &mut self.view
+            && v.frame
+            && v.phase == Some(ViewState::Window)
+        {
+            let r = v.rect.fit(self.here.screen.work);
+            v.last_title = None;
+            v.place(&mut self.d, r, Some(ViewState::Drop));
+        }
+    }
+    fn visibility(&mut self, minimized: bool) {
+        let Some(v) = &mut self.view else { return };
+        if v.phase != Some(ViewState::Window) {
+            return;
+        }
+        v.minimized = minimized;
+        v.last_title = None;
+        if minimized {
+            v.focus = false;
+            self.cancel_presses();
+            self.gesture = None;
+        }
+    }
     fn zoom(&mut self) {
         if let Some(v) = &mut self.view {
             let work = self.here.screen.work;
@@ -736,8 +777,11 @@ impl<D: Desktop> Session<D> {
         if !v.interactive() {
             return;
         }
-        if bring_forward && !v.focus {
-            v.place(&mut self.d, v.rect, Some(ViewState::Drop));
+        if bring_forward {
+            if !v.focus {
+                v.place(&mut self.d, v.rect, Some(ViewState::Drop));
+            }
+            self.d.focus_view(p);
         }
         v.focus = true;
         if button == 0 && v.held == 0 {
@@ -806,7 +850,10 @@ impl<D: Desktop> Session<D> {
                                 self.view_send(p, Some(Input::Button(0, false)));
                             }
                             Hit::Zoom => self.zoom(),
-                            Hit::Minimize => self.d.minimize(),
+                            Hit::Minimize => {
+                                self.visibility(true);
+                                self.d.minimize();
+                            }
                             Hit::Close => self.command(Command::Return),
                         }
                     }
@@ -827,6 +874,13 @@ impl<D: Desktop> Session<D> {
         let Some(v) = &mut self.view else {
             return;
         };
+        if e.kind == native::MINIMIZED {
+            self.visibility(e.a != 0);
+            return;
+        }
+        if e.kind == native::ACTIVATE && v.phase == Some(ViewState::Window) {
+            v.minimized = false;
+        }
         if e.kind == native::BLUR {
             v.focus = false;
             self.cancel_presses();

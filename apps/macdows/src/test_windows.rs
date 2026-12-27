@@ -65,3 +65,111 @@ fn parked_editor() {
         "restored to {restored:?}"
     );
 }
+
+// The fixture is created outside the entire desktop as a no-activate tool
+// window. It never appears in Alt-Tab or uses physical keyboard/mouse input.
+#[test]
+fn offscreen_controls_accept_click_drag_scroll_and_ime_commit() {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        UI::{HiDpi::*, WindowsAndMessaging::*},
+    };
+    unsafe extern "system" fn control(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        unsafe {
+            let flags = GetWindowLongPtrW(h, GWLP_USERDATA);
+            let bit = match m {
+                WM_LBUTTONDOWN => 1,
+                WM_MOUSEMOVE if w & 1 != 0 => 2,
+                WM_LBUTTONUP => 4,
+                WM_MOUSEWHEEL => 8,
+                WM_MOUSEHWHEEL => 16,
+                _ => return DefWindowProcW(h, m, w, l),
+            };
+            SetWindowLongPtrW(h, GWLP_USERDATA, flags | bit);
+            0
+        }
+    }
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+    unsafe {
+        let prior = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let class = wide("MacdowsTestClick");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(control),
+            lpszClassName: class.as_ptr(),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        let x = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 48;
+        let top = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            wide("STATIC").as_ptr(),
+            wide("Macdows hidden test").as_ptr(),
+            WS_POPUP | WS_VISIBLE,
+            x,
+            20,
+            700,
+            440,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            std::ptr::null(),
+        );
+        assert!(!top.is_null());
+        let box1 = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            null_mut(),
+            WS_CHILD | WS_VISIBLE,
+            120,
+            50,
+            210,
+            125,
+            top,
+            null_mut(),
+            null_mut(),
+            std::ptr::null(),
+        );
+        let box2 = CreateWindowExW(
+            0,
+            wide("EDIT").as_ptr(),
+            null_mut(),
+            WS_CHILD | WS_VISIBLE,
+            60,
+            195,
+            500,
+            100,
+            top,
+            null_mut(),
+            null_mut(),
+            std::ptr::null(),
+        );
+        assert!(!box1.is_null() && !box2.is_null());
+        let src = Source {
+            window: top as usize as u32,
+            pid: std::process::id(),
+        };
+        let at = Point::new(197, 103);
+        let outside = Point::new(410, 123);
+        assert!(src.target(at, BUTTON, 0, 1, 1, ""));
+        assert!(src.target(outside, MOVE, 0, 0, 1, ""));
+        assert!(src.target(outside, BUTTON, 0, 0, 0, ""));
+        assert!(src.target(at, SCROLL, 120, -120, 0, ""));
+        pump();
+        let received = GetWindowLongPtrW(box1, GWLP_USERDATA);
+        let text = "窗口 / 输入法 019";
+        let field = Point::new(97, 221);
+        assert!(src.target(field, BUTTON, 0, 1, 1, ""));
+        assert!(src.target(field, BUTTON, 0, 0, 0, ""));
+        pump();
+        assert!(src.target(field, TEXT, 0, 0, 0, text));
+        pump();
+        let mut result = [0u16; 128];
+        let n = GetWindowTextW(box2, result.as_mut_ptr(), 128);
+        src.forget();
+        DestroyWindow(top);
+        SetThreadDpiAwarenessContext(prior);
+        assert_eq!(received, 31);
+        assert_eq!(String::from_utf16_lossy(&result[..n as usize]), text);
+    }
+}
