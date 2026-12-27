@@ -7,7 +7,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <vector>
-#include "../../src/native.h"
+#include "../../src/native/native.h"
 namespace {
 constexpr MdSource fixture{10,101};
 constexpr MdRect desktop{-2560,0,2560,1440};
@@ -128,7 +128,7 @@ void md_shortcut(int,int){++typed;}
 #define CreateSyntheticPointerDevice(...) ((HSYNTHETICPOINTERDEVICE)(uintptr_t)(++penCount))
 #define DestroySyntheticPointerDevice(...) ((void)0)
 #define InjectSyntheticPointerInput touch
-#include "../../src/windows_pointer.hpp"
+#include "../../src/native/windows/pointer.hpp"
 int md_pad_owns_source(MdSource s){return driving&&front==other&&checked(s);}
 int md_display_source(MdSource s){return exported&&checked(s);}
 bool owned(HWND root,HWND ch){return root==fixtureRoot&&ch==root;}
@@ -137,7 +137,7 @@ int testClass(HWND h,wchar_t *buf,int n){
     return swprintf_s(buf,n,L"%s",chromium?L"Chrome_WidgetWin_1":L"Edit");
 }
 #define GetClassNameW testClass
-#include "../../src/windows_edit.hpp"
+#include "../../src/native/windows/edit_focus.hpp"
 static void testEditing(){
     auto &b=edit::browser;
     auto ready=[&]{return b.ready(fixture,fixtureRoot,fixtureRoot);};

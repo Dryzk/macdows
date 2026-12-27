@@ -6,7 +6,7 @@
 #include <stdatomic.h>
 #include <unistd.h>
 #include <assert.h>
-#import "../../src/native.h"
+#import "../../src/native/native.h"
 
 static dispatch_semaphore_t installed,ended;
 static CFRunLoopRef worker;
@@ -37,7 +37,7 @@ static void detach(CFRunLoopRef loop,CFRunLoopSourceRef source,CFStringRef mode)
 #define CGDisplayShowCursor(...) abort()
 #define CFRunLoopAddSource attach
 #define CFRunLoopRemoveSource detach
-#import "../../src/apple_surface.m"
+#import "../../src/native/macos/surface.m"
 void md_emit(int target,int kind,int a,int b,int c,int d,const char *utf8){
     if(target!=MD_PAD||kind!=MD_WATCHDOG)abort();
     atomic_fetch_add(&watchdogs,1);

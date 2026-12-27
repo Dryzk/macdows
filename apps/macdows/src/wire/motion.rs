@@ -1,5 +1,6 @@
 //! Fixed-size records for frequent moves. Keyboard input, buttons and all
 //! other commands still use the ordinary control format and the same FIFO.
+
 use super::{Input, Msg, Point};
 
 pub(super) const POINTER: u8 = 7;
@@ -37,6 +38,7 @@ pub(super) fn write(m: &Msg, out: &mut Vec<u8>) -> bool {
     }
     true
 }
+
 pub(super) fn read(data: &[u8]) -> Option<Msg> {
     let (&tag, body) = data.split_first()?;
     let (id, fields) = body.split_at_checked(8)?;

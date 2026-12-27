@@ -1,6 +1,7 @@
 //! Reuse exact rows for a scrolled viewport or distant small edits. Each
 //! row either stays put, copies from one common vertical offset, or carries
 //! fresh lossless pixels. References are only valid against a lossless base.
+
 use super::{Change, Frame, HEADER, ROWS};
 use std::sync::Arc;
 

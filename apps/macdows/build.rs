@@ -31,7 +31,7 @@ fn release() -> (String, u16) {
 fn main() {
     let (version, build) = release();
     println!("cargo:rerun-if-changed=examples/desktop/editor.m");
-    println!("cargo:rerun-if-changed=src/native.h");
+    println!("cargo:rerun-if-changed=src/native/native.h");
     #[cfg(windows)]
     native_windows();
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows" {
@@ -92,11 +92,7 @@ END
             println!("cargo:rustc-link-arg={}", res.display());
         }
     }
-    println!("cargo:rerun-if-changed=src/apple.m");
-    println!("cargo:rerun-if-changed=src/apple_text.h");
-    println!("cargo:rerun-if-changed=src/apple_ax.h");
-    println!("cargo:rerun-if-changed=src/apple_menu.h");
-    println!("cargo:rerun-if-changed=src/apple_detail.h");
+    println!("cargo:rerun-if-changed=src/native/macos");
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap() != "macos" {
         return;
     }
@@ -104,15 +100,15 @@ END
     let lib = format!("{out}/libmacdows_apple.a");
     let mut objs = vec![];
     for name in [
-        "apple",
-        "apple_camera",
-        "apple_desktop",
-        "apple_recovery",
-        "apple_surface",
-        "apple_display",
-        "apple_check",
+        "application",
+        "camera",
+        "desktop",
+        "recovery",
+        "surface",
+        "display",
+        "self_test",
     ] {
-        let src = format!("src/{name}.m");
+        let src = format!("src/native/macos/{name}.m");
         let obj = format!("{out}/{name}.o");
         println!("cargo:rerun-if-changed={src}");
         assert!(
@@ -162,19 +158,14 @@ END
 
 #[cfg(windows)]
 fn native_windows() {
-    println!("cargo:rerun-if-changed=src/windows_controls.hpp");
-    println!("cargo:rerun-if-changed=src/windows_display.hpp");
-    println!("cargo:rerun-if-changed=src/windows_pointer.hpp");
-    println!("cargo:rerun-if-changed=src/windows_edit.hpp");
-    println!("cargo:rerun-if-changed=src/windows_wheel.hpp");
-    println!("cargo:rerun-if-changed=src/windows_owned.hpp");
+    println!("cargo:rerun-if-changed=src/native/windows");
     for (file, lib) in [
         ("capture", "capture"),
-        ("windows", "desktop"),
+        ("desktop", "desktop"),
         ("surface", "surface"),
-        ("windows_display", "extension"),
+        ("display", "extension"),
     ] {
-        let src = format!("src/{file}.cpp");
+        let src = format!("src/native/windows/{file}.cpp");
         println!("cargo:rerun-if-changed={src}");
 
         let mut build = cc::Build::new();

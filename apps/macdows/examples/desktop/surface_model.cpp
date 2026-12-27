@@ -12,7 +12,7 @@
 #include <string>
 #include <cwchar>
 #include <vector>
-#include "../../src/native.h"
+#include "../../src/native/native.h"
 namespace model {
 const HWND viewer=reinterpret_cast<HWND>(uintptr_t(0x5050));
 const HWND pad=reinterpret_cast<HWND>(uintptr_t(0x6060));
@@ -190,7 +190,7 @@ MdScreen md_display(){return {2560,1440,1250,{0,0,2560,1380}};}
 #define SetFocus(h) (model::focus=(h))
 #define InvalidateRect(...) TRUE
 #define GetAsyncKeyState model::keyState
-#include "../../src/surface.cpp"
+#include "../../src/native/windows/surface.cpp"
 static void testButtonOrigin(){
     using namespace model;
     const LPARAM point=MAKELPARAM(170,125);

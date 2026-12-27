@@ -6,7 +6,7 @@
 #import <Carbon/Carbon.h>
 #import <dlfcn.h>
 #include <assert.h>
-#import "../../src/native.h"
+#import "../../src/native/native.h"
 
 static MdSource fixture={0,140001};
 static const MdRect bounds={1480,50,570,352};
@@ -99,7 +99,7 @@ static void toPid(pid_t destination,CGEventRef event){
 #define CGAssociateMouseAndMouseCursorPosition associate
 #define CGDisplayBounds(...) CGRectMake(0,0,1470,956)
 #define CFAbsoluteTimeGetCurrent() modelTime
-#import "../../src/apple_desktop.m"
+#import "../../src/native/macos/desktop.m"
 uint32_t md_linked_display(void){return 0;}
 void md_menu_begin(MdSource s,MdPoint anchor,uint32_t display){}
 void md_menu_end(MdSource s){}
@@ -107,7 +107,7 @@ int md_menu_map(MdSource s,MdPoint pos,MdPoint *screen){return 0;}
 int md_menu_owns(MdSource s,uint32_t window){return 0;}
 #undef CGEventCreateScrollWheelEvent
 // Only MDCheckCanvas is used. Never run the editor or its application loop.
-#import "../../src/apple_check.m"
+#import "../../src/native/macos/self_test.m"
 int md_unlocked(void){return 1;}
 int md_pointer_stream(void){return 0;}
 void md_resume_source_keys(MdSource s){abort();}

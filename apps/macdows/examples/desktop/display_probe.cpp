@@ -2,7 +2,7 @@
 // starts a network client. Only our own non-activating test popup is used.
 // Build with MSVC /std:c++20 /EHsc /O2 /MT /DUNICODE /D_UNICODE /DNOMINMAX
 // and user32.lib cfgmgr32.lib ole32.lib shell32.lib
-#include "../../src/windows_display.cpp"
+#include "../../src/native/windows/display.cpp"
 namespace {
 bool hit(const RECT &s){
     const int x=s.left+50,y=s.top+72;

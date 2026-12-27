@@ -35,7 +35,7 @@ static CGError mdAssociate(boolean_t v){if(v)associated++;return kCGErrorSuccess
 #define CGDisplayShowCursor(...) ((void)0)
 #define dispatch_async enqueue
 #define getpid() simulatedPID
-#import "../../src/apple_surface.m"
+#import "../../src/native/macos/surface.m"
 #undef getpid
 #undef dispatch_async
 static unsigned presses,releases,pauses,blur,timeout,scrolls;

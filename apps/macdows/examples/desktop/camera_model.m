@@ -8,7 +8,7 @@
 #include <assert.h>
 static uint64_t millis;
 #define clock_gettime_nsec_np(clock) (millis*NSEC_PER_MSEC)
-#import "../../src/apple_camera.m"
+#import "../../src/native/macos/camera.m"
 #undef clock_gettime_nsec_np
 
 static MdRect rect;

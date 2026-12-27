@@ -6,11 +6,11 @@
 mod editor;
 #[path = "../../src/media/mod.rs"]
 mod media;
-#[path = "../../src/native.rs"]
+#[path = "../../src/native/mod.rs"]
 mod native;
-#[path = "../../src/platform.rs"]
+#[path = "../../src/platform/mod.rs"]
 mod platform;
-#[path = "../../src/session.rs"]
+#[path = "../../src/session/mod.rs"]
 mod session;
 #[path = "../../src/wire/mod.rs"]
 mod wire;

@@ -2,7 +2,7 @@
 // system keyboard event, real input context or access to another app.
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
-#import "../../src/native.h"
+#import "../../src/native/native.h"
 #include <assert.h>
 
 @interface TextOwner : NSObject
@@ -26,7 +26,7 @@ void md_emit(int target,int kind,int a,int b,int x,int y,const char *text){
 }
 #undef NSApp
 #define NSApp ((NSApplication *)owner)
-#import "../../src/apple_text.h"
+#import "../../src/native/macos/text_input.h"
 #undef NSApp
 
 @interface ModelPreview : NSObject

@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
-#include "../../src/native.h"
+#include "../../src/native/native.h"
 static const HWND dashboard=(HWND)uintptr_t(1),viewer=(HWND)uintptr_t(2),pad=(HWND)uintptr_t(3);
 static RAWINPUTDEVICE registered={1,2,RIDEV_DEVNOTIFY,dashboard};
 static HWND front=viewer,hit=viewer;
@@ -47,7 +47,7 @@ void md_emit(int which,int kind,int y,int x,int px,int py,const char *text){
 #define GetCursorPos pointerAt
 #define GetForegroundWindow() front
 #define WindowFromPoint(p) hit
-#include "../../src/windows_wheel.hpp"
+#include "../../src/native/windows/wheel.hpp"
 int main(){
     WheelInput::Burst axis;
     assert(axis.consume(true,120,10)==120);

@@ -13,7 +13,7 @@
 #include <algorithm>
 #include <memory>
 #include <string>
-#include "../../src/native.h"
+#include "../../src/native/native.h"
 #ifdef NDEBUG
 #error "This program needs active assertions"
 #endif
@@ -201,7 +201,7 @@ void noCursor(int,int){assert(false);}
 #define SetDisplayConfig fake::apply
 #define MonitorFromPoint fake::at
 #define SetCursorPos fake::noCursor
-#include "../../src/windows_display.cpp"
+#include "../../src/native/windows/display.cpp"
 
 int main(){
     using fake::world;

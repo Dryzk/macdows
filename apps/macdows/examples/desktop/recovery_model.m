@@ -2,7 +2,7 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <dlfcn.h>
-#import "../../src/native.h"
+#import "../../src/native/native.h"
 #include <assert.h>
 
 static const MdSource original={501,170001},replacement={502,170001};
@@ -93,7 +93,7 @@ MdScreen md_display(void){return (MdScreen){1470,956,1000,{0,33,1470,874}};}
 #define AXUIElementCopyAttributeValue readAttribute
 #define AXUIElementSetAttributeValue setAttribute
 #define dlsym(handle,key) ((void *)getNumber)
-#import "../../src/apple_recovery.m"
+#import "../../src/native/macos/recovery.m"
 
 static void tick(void){
     MDReturnWatch *w=watch;

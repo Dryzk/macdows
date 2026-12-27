@@ -7,7 +7,7 @@
 #import <QuartzCore/QuartzCore.h>
 #include <assert.h>
 #include <unistd.h>
-#import "../../src/native.h"
+#import "../../src/native/native.h"
 
 static const MdSource fixture={91,14};
 static const CGRect modelScreen={{0,0},{1470,956}};
@@ -102,9 +102,9 @@ static void postWindow(pid_t pid,CGEventRef event);
 #define dispatch_after later
 #define NSApp ((NSApplication *)nil)
 #define getpid() ((pid_t)-1)
-#import "../../src/apple_surface.m"
+#import "../../src/native/macos/surface.m"
 #undef getpid
-#import "../../src/apple_desktop.m"
+#import "../../src/native/macos/desktop.m"
 uint32_t md_linked_display(void){return 0;}
 void md_menu_begin(MdSource s,MdPoint anchor,uint32_t display){}
 void md_menu_end(MdSource s){}

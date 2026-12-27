@@ -1,5 +1,6 @@
 //! Two ordered credits bound the video pipeline. Timing them includes queueing,
 //! transmission and decoding. No clocks have to be synchronized across hosts.
+
 use super::Out;
 use std::{
     collections::VecDeque,
@@ -13,6 +14,7 @@ struct Window {
     average_us: u64,
     last_ack: Option<Instant>,
 }
+
 impl Window {
     fn level(&self, now: Instant) -> usize {
         if self
@@ -28,6 +30,7 @@ impl Window {
             _ => 3,
         }
     }
+
     fn acknowledge(&mut self, now: Instant) -> bool {
         let Some(sent) = self.sent.pop_front() else {
             return false;
@@ -52,15 +55,19 @@ impl Feedback {
     pub fn acknowledge(&self) -> bool {
         self.0.lock().unwrap().acknowledge(Instant::now())
     }
+
     pub fn level(&self) -> usize {
         self.0.lock().unwrap().level(Instant::now())
     }
+
     pub fn ready(&self) -> bool {
         self.0.lock().unwrap().sent.len() < 2
     }
+
     pub fn idle(&self) -> bool {
         self.0.lock().unwrap().sent.is_empty()
     }
+
     pub fn enqueue(&self, queue: &SyncSender<Out>, message: Out) -> bool {
         let mut window = self.0.lock().unwrap();
         if window.sent.len() >= 2 || queue.try_send(message).is_err() {

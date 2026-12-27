@@ -6,7 +6,7 @@
 #[path = "desktop/editor.rs"]
 mod editor;
 #[cfg(windows)]
-#[path = "../src/native.rs"]
+#[path = "../src/native/mod.rs"]
 mod native;
 
 #[cfg(windows)]
