@@ -90,8 +90,47 @@ static void checkPixels(void){
     }
     printf("Pixel limits: %u sizes and scales, native 1x/2x and exact area cap passed\n",count);
 }
+static void checkMenu(void){
+    const MdSource src={91,14},other={92,14};
+    md_menu_begin(src,(MdPoint){-34,476},2);
+    MDMenuRequest *first=popup;
+    md_menu_begin(src,(MdPoint){-34,476},2);
+    MDMenuRequest *current=popup;
+    CVPixelBufferRef b=NULL;
+    assert(!CVPixelBufferCreate(NULL,120,80,kCVPixelFormatType_32BGRA,NULL,&b));
+    assert(!CVPixelBufferLockBaseAddress(b,0));
+    size_t stride=CVPixelBufferGetBytesPerRow(b);
+    uint8_t *base=CVPixelBufferGetBaseAddress(b);
+    memset(base,0,80*stride);
+    for(int row=5;row<75;row++)memset(base+row*stride+20,255,110*4);
+    memset(base+stride*8+8*4,0,4);
+    CVPixelBufferUnlockBaseAddress(b,0);
+    CGRect area=CGRectMake(-150,470,120,80),root=CGRectMake(-320,100,300,400);
+    MDMenuImage *m=menuPixels(b,area,root,[NSSet setWithObject:@92]);
+    assert(m && m->width==110 && m->height==70);
+    finishMenu(first,m,NO);
+    assert(!currentMenu(src));
+    finishMenu(current,m,NO);
+    assert(!md_menu_owns(other,92) && md_menu_owns(src,92));
+    assert(CGRectEqualToRect(m->local,CGRectMake(175,322,110,70)));
+    MdPoint p={0};
+    assert(md_menu_map(src,(MdPoint){185,332},&p) && p.x==-135 && p.y==485);
+    assert(!md_menu_map(src,(MdPoint){178,325},&p));
+    assert(!md_menu_map(other,(MdPoint){185,332},&p));
+    NSMutableData *back=[NSMutableData dataWithLength:4*300*400];
+    NSMutableData *out=[NSMutableData new];
+    MdPixels f={back.bytes,300,400,1200};
+    blendMenu(m,root.size,&f,out);
+    assert(f.pixels[332*1200+185*4]==255 && !f.pixels[325*1200+178*4]);
+    assert(!((const uint8_t *)back.bytes)[332*1200+185*4]);
+    finishMenu(current,nil,YES);
+    assert(!currentMenu(src));
+    CVPixelBufferRelease(b);
+    printf("Popup: trimmed, clamped, remapped, alpha blended and dismissed. Stale and foreign replies ignored.\n");
+}
 int main(void){
   @autoreleasepool{
+    checkMenu();
     checkPixels();
     ModelStream *stream=[ModelStream new];
     MDCamera *camera=[MDCamera new];

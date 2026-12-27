@@ -851,6 +851,11 @@ impl<D: Desktop> Session<D> {
             Msg::Size(id, w, h, scale, revision) => self.received_size(id, w, h, scale, revision),
             Msg::SourceMinimized(id, mini) => self.source_visibility(id, mini),
             Msg::RestoreSource(id) => self.request_restore(id),
+            Msg::MinimizeSource(id) => self.request_minimize(id),
+            Msg::CloseSource(id) => self.request_close(id),
+            Msg::CloseBlocked(id) if self.view.as_ref().is_some_and(|v| v.id == id) => {
+                self.report("应用仍在运行，请检查是否有保存提示。");
+            }
             _ => {}
         }
     }
@@ -1213,6 +1218,10 @@ impl<D: Desktop> Session<D> {
         if !minimized && v.minimized {
             v.request_wake(&self.link);
         }
+        if minimized && !v.minimized && !v.state.suspended {
+            v.state.suspended = true;
+            self.link.send(Msg::MinimizeSource(v.id));
+        }
         v.minimized = minimized;
         v.last_title = None;
         if minimized {
@@ -1340,7 +1349,7 @@ impl<D: Desktop> Session<D> {
                                 self.visibility(true);
                                 self.d.minimize();
                             }
-                            Hit::Close => self.command(Command::Return),
+                            Hit::Close => self.close_view(),
                         }
                     }
                     _ => {}
@@ -1360,6 +1369,10 @@ impl<D: Desktop> Session<D> {
         let Some(v) = &mut self.view else {
             return;
         };
+        if e.kind == native::DISMISS && e.a != 0 {
+            self.close_view();
+            return;
+        }
         if e.kind == native::MINIMIZED {
             self.visibility(e.a != 0);
             return;
@@ -1397,7 +1410,6 @@ impl<D: Desktop> Session<D> {
                     g.keyboard = ime::Target::View(v.id);
                 }
             }
-            native::DISMISS if e.a != 0 => self.command(Command::Return),
             native::DISMISS => self.stop_motion(true),
             native::BUTTON | native::RELAY_BUTTON if (0..=2).contains(&e.a) => {
                 if e.b > 0 {

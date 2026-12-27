@@ -5,6 +5,7 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import "native.h"
+#import "apple_menu.h"
 
 static const uint64_t sizeInterval=32*NSEC_PER_MSEC;
 static const uint64_t retryInterval=96*NSEC_PER_MSEC;
@@ -13,6 +14,10 @@ static const uint64_t retryInterval=96*NSEC_PER_MSEC;
 @public
     CVPixelBufferRef latest;
     CVPixelBufferRef reading;
+    CVPixelBufferRef base;
+    MDMenuImage *overlay;
+    NSMutableData *composed;
+    CGSize logical;
     BOOL failed,started,updating;
     CGSize applied;
     uint64_t retryAt;
@@ -54,6 +59,7 @@ static const uint64_t retryInterval=96*NSEC_PER_MSEC;
 }
 - (void)dealloc{
     [self unmap];
+    if(base)CVPixelBufferRelease(base);
     if(latest)CVPixelBufferRelease(latest);
 }
 @end
@@ -87,6 +93,7 @@ static void checkSize(MDCamera *camera){
         MdRect r;
         camera->wanted=md_bounds_of(camera->source,&r)==1 && r.w>0 && r.h>0
             ? pixelSize(r.w,r.h,camera->backing) : CGSizeZero;
+        if(camera->wanted.width)camera->logical=CGSizeMake(r.w,r.h);
     }
     CGSize target=camera->wanted;
     if(CGSizeEqualToSize(target,CGSizeZero))return;
@@ -129,6 +136,7 @@ void *md_camera(MdSource s){
         if(dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC)) || !chosen)return NULL;
         SCContentFilter *filter=[[SCContentFilter alloc] initWithDesktopIndependentWindow:chosen];
         camera->backing=filter.pointPixelScale;
+        camera->logical=chosen.frame.size;
         camera->applied=pixelSize((int)chosen.frame.size.width,(int)chosen.frame.size.height,camera->backing);
         camera.stream=[[SCStream alloc] initWithFilter:filter
               configuration:settings(camera->applied) delegate:camera];
@@ -153,11 +161,15 @@ int md_next_frame(void *ref,MdPixels *p){
         MDCamera *camera=(__bridge MDCamera *)ref;
         [camera unmap];
         checkSize(camera);
+        MDMenuImage *menu=pollMenu(camera->source);
         @synchronized(camera){
             if(camera->failed)return -1;
-            if(!camera->latest)return 0;
-            camera->reading=camera->latest;
-            camera->latest=NULL;
+            if(camera->latest){
+                if(camera->base)CVPixelBufferRelease(camera->base);
+                camera->base=camera->latest;
+                camera->latest=NULL;
+            }else if(!camera->base||camera->overlay==menu)return 0;
+            camera->reading=CVPixelBufferRetain(camera->base);
         }
         CVPixelBufferRef frame=camera->reading;
         if(CVPixelBufferLockBaseAddress(frame,kCVPixelBufferLock_ReadOnly)!=kCVReturnSuccess){
@@ -165,12 +177,25 @@ int md_next_frame(void *ref,MdPixels *p){
         }
         *p=(MdPixels){CVPixelBufferGetBaseAddress(frame),(int)CVPixelBufferGetWidth(frame),
             (int)CVPixelBufferGetHeight(frame),(int)CVPixelBufferGetBytesPerRow(frame)};
+        camera->overlay=menu;
+        if(menu){
+            if(!camera->composed)camera->composed=[NSMutableData new];
+            blendMenu(menu,camera->logical,p,camera->composed);
+        }else camera->composed=nil;
         return 1;
     }
+}
+// Used only for the three equal-sized items of --self-test's own window.
+int md_check_menu_center(MdSource source,MdPoint *point){
+    MDMenuImage *menu=currentMenu(source);
+    if(!menu||CGRectIsEmpty(menu->local))return 0;
+    *point=(MdPoint){CGRectGetMidX(menu->local),CGRectGetMidY(menu->local)};
+    return 1;
 }
 void md_close_camera(void *ref){
     @autoreleasepool{
         MDCamera *camera=CFBridgingRelease(ref);
+        md_menu_end(camera->source);
         [camera unmap];
         [camera.stream stopCaptureWithCompletionHandler:nil];
         camera.stream=nil;

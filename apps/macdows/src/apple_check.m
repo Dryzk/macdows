@@ -57,6 +57,34 @@
 }
 @end
 
+// Two real AppKit scroll views, with a menu extending past the root's
+// lower-right corner. The parent receives only the result of its test.
+@interface MDCheckPane : NSView
+@property NSInteger selected;
+@end
+@implementation MDCheckPane
+- (BOOL)isFlipped {return YES;}
+- (void)choose:(NSMenuItem *)item {self.selected=item.tag;}
+- (void)rightMouseDown:(NSEvent *)event {
+    NSMenu *menu=[NSMenu new];
+    for(int i=1;i<=3;i++){
+        NSMenuItem *item=[menu addItemWithTitle:[NSString stringWithFormat:@"测试选项 %d",i]
+            action:@selector(choose:) keyEquivalent:@""];
+        item.target=self;item.tag=i;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,2500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        [menu cancelTracking];
+    });
+    [NSMenu popUpContextMenu:menu withEvent:event forView:self];
+}
+@end
+static NSScrollView *checkPane(NSView *parent,int x){
+    NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(x,12,300,220)];
+    scroll.documentView=[[MDCheckPane alloc] initWithFrame:NSMakeRect(0,0,300,1200)];
+    [scroll.contentView scrollToPoint:NSZeroPoint];
+    [parent addSubview:scroll];
+    return scroll;
+}
 static void pumpWindow(MDCheckWindow *target){
     @autoreleasepool{
         NSDate *until=[NSDate dateWithTimeIntervalSinceNow:0.004];
@@ -106,6 +134,7 @@ void md_editor_check(void){
         printf("%ld\n",(long)test.windowNumber);fflush(stdout);
         CFAbsoluteTime deadline=CFAbsoluteTimeGetCurrent()+24;
         BOOL ok=NO;
+        NSScrollView *paneA=nil,*paneB=nil;
         uint64_t last=0,round=0;
         while(!test.finished && CFAbsoluteTimeGetCurrent()<deadline){
             pumpWindow(test);
@@ -115,7 +144,13 @@ void md_editor_check(void){
                 char cmd;
                 if(read(fd.fd,&cmd,1)==1){
                     if(cmd=='m')[test miniaturize:nil];
+                    if(cmd=='s'){
+                        paneA=checkPane(test.contentView,15);
+                        paneB=checkPane(test.contentView,352);
+                        [test display];
+                    }
                     if(cmd=='n'){
+                        paneA=paneB=nil;
                         // Emulate closing the last tab, then opening a new
                         // window in this same process at the saved position.
                         NSRect previous=test.frame;
@@ -145,6 +180,13 @@ void md_editor_check(void){
                         test.queuedWheels=0;
                     }
                 }
+            }
+            if(paneA){
+                MDCheckPane *view=paneB.documentView;
+                NSString *title=[NSString stringWithFormat:@"Macdows · panes %d%d%ld",
+                    paneA.contentView.bounds.origin.y>5,paneB.contentView.bounds.origin.y>5,(long)view.selected];
+                if(![test.title isEqualToString:title])test.title=title;
+                continue;
             }
             // A phase-only NSEvent has zero travel. Distinguish it from a
             // second delivered detent or travel in the wrong direction.

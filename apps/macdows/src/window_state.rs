@@ -23,6 +23,10 @@ pub(super) struct Origin {
     last_request: Option<Instant>,
     pub(super) asleep: bool,
     waking: Option<Instant>,
+    minimizing: Option<Instant>,
+    restore_after_minimize: bool,
+    minimized_by_viewer: bool,
+    closing: Option<Instant>,
     checked: Option<Instant>,
 }
 
@@ -95,7 +99,8 @@ impl<D: Desktop> Session<D> {
         else {
             return;
         };
-        if !(o.parked || o.wants_park || o.state.waking.is_some()) {
+        if !(o.parked || o.wants_park || o.state.waking.is_some() || o.state.restore_after_minimize)
+        {
             return;
         }
         o.state.pending = Some(Requested {
@@ -227,9 +232,8 @@ impl<D: Desktop> Session<D> {
         r.w = measured.x;
         r.h = measured.y;
         r = r.fit(s.work);
-        if v.zoomed.is_some() && r != s.work {
-            v.zoomed = None;
-        }
+        // Keep the original restore rectangle even if the source cannot
+        // grow all the way to the viewer's work area.
         if v.minimized {
             v.rect = r;
         } else {
@@ -237,10 +241,66 @@ impl<D: Desktop> Session<D> {
         }
         self.report("已按原应用实际允许的大小显示。");
     }
+    pub(super) fn close_view(&mut self) {
+        if let Some(v) = self
+            .view
+            .as_ref()
+            .filter(|v| v.frame && v.phase == Some(ViewState::Window))
+            && self.hand.is_none()
+        {
+            self.link.send(Msg::CloseSource(v.id));
+        }
+    }
+    fn managed(&self, id: u64) -> bool {
+        self.out.as_ref().is_some_and(|o| {
+            o.id == id && o.detached && o.presented && (o.parked || o.state.asleep) && o.held == 0
+        }) && self.hand.is_none()
+    }
+    pub(super) fn request_close(&mut self, id: u64) {
+        if !self.managed(id) || !self.d.unlocked() {
+            return;
+        }
+        self.leave_source(id);
+        self.release_hover();
+        let Some(o) = &mut self.out else { return };
+        if o.state.closing.is_some() {
+            return;
+        }
+        self.d.end_edit(o.src);
+        o.caret.start(0);
+        if self.d.close_source(o.src) {
+            o.state.closing = Some(Instant::now());
+            o.state.checked = None;
+        } else {
+            self.link.send(Msg::CloseBlocked(id));
+        }
+    }
+    pub(super) fn request_minimize(&mut self, id: u64) {
+        if !self.managed(id) || !self.d.unlocked() {
+            return;
+        }
+        self.leave_source(id);
+        self.release_hover();
+        let Some(o) = &mut self.out else { return };
+        o.state.restore_after_minimize = false;
+        if o.state.minimizing.is_some() || o.state.asleep {
+            return;
+        }
+        if self.d.minimize_source(o.src) {
+            o.state.minimizing = Some(Instant::now());
+            o.state.checked = None;
+        } else {
+            self.link.send(Msg::SourceMinimized(id, false));
+        }
+    }
     pub(super) fn request_restore(&mut self, id: u64) {
         let Some(o) = self.out.as_mut().filter(|o| o.id == id && o.detached) else {
             return;
         };
+        if o.state.minimizing.is_some() {
+            o.state.restore_after_minimize = true;
+            return;
+        }
         // Only an actual suspended source can be reopened. A duplicate
         // viewer restore must not undo a subsequent local minimize.
         if !o.state.asleep || o.state.waking.is_some() {
@@ -269,16 +329,28 @@ impl<D: Desktop> Session<D> {
         }
         o.stream = None;
         o.caret.start(0);
-        self.d.end_edit(o.src);
+        // Both local and remote minimizes deliver exactly one ViewBlur.
         o.state.asleep = true;
         o.state.waking = None;
         o.state.verify = None;
-        o.state.pending = None;
+        let requested = o.state.minimizing.take().is_some();
+        o.state.minimized_by_viewer = requested;
+        let wake = std::mem::take(&mut o.state.restore_after_minimize);
+        if !wake {
+            o.state.pending = None;
+        }
         o.state.checked = Some(Instant::now());
         o.wants_park = false;
         o.parked = false;
         o.landing = None;
-        self.link.send(Msg::SourceMinimized(id, true));
+        // The initiating viewer is already minimized. A delayed echo
+        // would minimize it again after a quick local restore.
+        if !requested {
+            self.link.send(Msg::SourceMinimized(id, true));
+        }
+        if wake {
+            self.request_restore(id);
+        }
     }
     // A closed window has no valid placement to restore. In particular,
     // don't wake its application, reuse its video route for a replacement,
@@ -304,7 +376,14 @@ impl<D: Desktop> Session<D> {
             return true;
         }
         let waking = o.state.waking;
-        let check_every = if waking.is_some() { 28 } else { 175 };
+        let check_every =
+            if waking.is_some() || o.state.minimizing.is_some() || o.state.closing.is_some() {
+                20
+            } else if o.state.asleep && !self.mac {
+                42
+            } else {
+                175
+            };
         if o.state
             .checked
             .is_some_and(|last| last.elapsed() < Duration::from_millis(check_every))
@@ -314,6 +393,22 @@ impl<D: Desktop> Session<D> {
         }
         o.state.checked = Some(Instant::now());
         let id = o.id;
+        if o.state
+            .closing
+            .is_some_and(|t| t.elapsed() > Duration::from_millis(1100))
+        {
+            o.state.closing = None;
+            self.link.send(Msg::CloseBlocked(id));
+        }
+        if o.state
+            .minimizing
+            .is_some_and(|t| t.elapsed() > Duration::from_millis(1100))
+            && self.d.minimized(o.src) == Some(false)
+        {
+            o.state.minimizing = None;
+            o.state.restore_after_minimize = false;
+            self.link.send(Msg::SourceMinimized(id, false));
+        }
         if !self.d.protected() {
             self.failed(id);
             return false;
@@ -335,7 +430,11 @@ impl<D: Desktop> Session<D> {
                 false
             }
             Some(false) if o.state.asleep => {
+                // Some apps briefly restore on the primary display when
+                // selected from the taskbar. Keep the viewer's placement
+                // when it initiated this minimize.
                 if waking.is_none()
+                    && !o.state.minimized_by_viewer
                     && let Some(actual) = self.d.geometry(o.src)
                     && !on_display(actual, self.here.screen, self.slot)
                 {
@@ -343,6 +442,7 @@ impl<D: Desktop> Session<D> {
                     return false;
                 }
                 o.state.asleep = false;
+                o.state.minimized_by_viewer = false;
                 o.state.waking = None;
                 o.wants_park = true;
                 o.stream = Some(self.d.stream(o.src, id, self.link.video.clone()));

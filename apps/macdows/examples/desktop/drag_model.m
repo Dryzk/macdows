@@ -105,6 +105,11 @@ static void postWindow(pid_t pid,CGEventRef event);
 #import "../../src/apple_surface.m"
 #undef getpid
 #import "../../src/apple_desktop.m"
+uint32_t md_linked_display(void){return 0;}
+void md_menu_begin(MdSource s,MdPoint anchor,uint32_t display){}
+void md_menu_end(MdSource s){}
+int md_menu_map(MdSource s,MdPoint pos,MdPoint *screen){return 0;}
+int md_menu_owns(MdSource s,uint32_t window){return 0;}
 #undef dispatch_async
 #undef dispatch_after
 

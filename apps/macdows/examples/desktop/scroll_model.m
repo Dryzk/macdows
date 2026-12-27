@@ -100,6 +100,11 @@ static void toPid(pid_t destination,CGEventRef event){
 #define CGDisplayBounds(...) CGRectMake(0,0,1470,956)
 #define CFAbsoluteTimeGetCurrent() modelTime
 #import "../../src/apple_desktop.m"
+uint32_t md_linked_display(void){return 0;}
+void md_menu_begin(MdSource s,MdPoint anchor,uint32_t display){}
+void md_menu_end(MdSource s){}
+int md_menu_map(MdSource s,MdPoint pos,MdPoint *screen){return 0;}
+int md_menu_owns(MdSource s,uint32_t window){return 0;}
 #undef CGEventCreateScrollWheelEvent
 // Only MDCheckCanvas is used. Never run the editor or its application loop.
 #import "../../src/apple_check.m"
@@ -230,12 +235,13 @@ static void bindingControls(void){
 static void compare(int y,int x){
     unsigned h=hid,p=pid,w=warps,r=restored;
     assert(md_local_target(fixture,point,MD_SCROLL,y,x,0,NULL));
-    assert(posted && hid==h && pid==p+1);
+    assert(posted && hid==h+1 && pid==p);
     assert(CGEventGetIntegerValueField(posted,kCGEventSourceUserData)!=MD_OWN_POINTER);
-    checkWheel(posted,y,x,YES);
-    assert(CGPointEqualToPoint(atCreation,home) && CGPointEqualToPoint(atPost,home));
-    advance(25);
-    assert(!md_borrowing_pointer() && warps==w && restored==r);
+    checkWheel(posted,y,x,NO);
+    assert(CGPointEqualToPoint(atCreation,CGPointMake(1611,268)) && CGPointEqualToPoint(atPost,atCreation));
+    assert(md_borrowing_pointer());
+    advance(65);
+    assert(!md_borrowing_pointer() && warps==w+2 && restored==r+1);
     clearPost();
     assert(CGPointEqualToPoint(cursor,home));
     // The compatibility path should address the same subview exactly once.
@@ -244,7 +250,7 @@ static void compare(int y,int x){
     assert(hid==h && pid==p+1 && warps==w && !md_borrowing_pointer());
     assert(CGEventGetIntegerValueField(posted,kCGEventSourceUserData)!=MD_OWN_POINTER);
     checkWheel(posted,y,x,YES);
-    printf("Y/X %d/%d -> %d/%d, local and compatibility routes PID, bound mask %u\n",
+    printf("Y/X %d/%d -> %d/%d, session hit test and PID fallback, bound mask %u\n",
         y,x,y/3,x/3,canvas.received);
     clearPost();
 }
@@ -271,15 +277,15 @@ static void hoveredWheel(void){
     unsigned h=hid,p=pid,w=warps;
     CGPoint hover=cursor;
     assert(md_local_target(fixture,point,MD_SCROLL,105,-27,0,NULL));
-    assert(hid==h && pid==p+1 && warps==w);
-    checkWheel(posted,105,-27,YES);
+    assert(hid==h+1 && pid==p && warps==w);
+    checkWheel(posted,105,-27,NO);
     clearPost();
     // An old hover cannot redirect the wheel after a physical move.
     h=hid;p=pid;
     cursor.x+=1;
     assert(md_local_target(fixture,point,MD_SCROLL,105,-27,0,NULL));
-    assert(hid==h && pid==p+1 && warps==w);
-    checkWheel(posted,105,-27,YES);
+    assert(hid==h+1 && pid==p && warps==w+1);
+    checkWheel(posted,105,-27,NO);
     clearPost();
     cursor=hover;
     advance(25);
@@ -292,19 +298,20 @@ static void precision(void){
     for(int i=1;i<=120;i++){
         assert(md_local_target(fixture,point,MD_SCROLL,1,-1,0,NULL));
         if(i%3){assert(!posted);continue;}
-        assert(hid==h && pid==p+i/3);
-        checkWheel(posted,3,-3,YES);
+        assert(hid==h+i/3 && pid==p);
+        checkWheel(posted,3,-3,NO);
         clearPost();
     }
     assert(md_local_target(fixture,point,MD_SCROLL,2,-2,0,NULL)&&!posted);
     advance(250);
     assert(md_local_target(fixture,point,MD_SCROLL,1,-1,0,NULL)&&!posted);
+    advance(65);
     MdPoint at={1611,268};
     cursor=CGPointMake(at.x,at.y);
     md_mouse(at,MD_SCROLL,2,-2,0);
     assert(!posted);
     md_mouse(at,MD_SCROLL,118,-118,0);
-    assert(hid==h+1 && pid==p+40);
+    assert(hid==h+41 && pid==p);
     checkWheel(posted,120,-120,NO);
     clearPost();
     cursor=home;

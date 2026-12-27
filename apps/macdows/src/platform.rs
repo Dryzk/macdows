@@ -255,6 +255,12 @@ pub trait Desktop {
     fn source_scale(&self, _src: Source) -> i32 {
         self.screen().scale
     }
+    fn minimize_source(&mut self, _src: Source) -> bool {
+        false
+    }
+    fn close_source(&mut self, _src: Source) -> bool {
+        false
+    }
     fn reopen(&mut self, _src: Source) -> bool {
         false
     }
@@ -447,6 +453,12 @@ impl Desktop for System {
     }
     fn source_scale(&self, src: Source) -> i32 {
         src.scale()
+    }
+    fn minimize_source(&mut self, src: Source) -> bool {
+        src.minimize()
+    }
+    fn close_source(&mut self, src: Source) -> bool {
+        src.close()
     }
     fn reopen(&mut self, src: Source) -> bool {
         src.reopen()

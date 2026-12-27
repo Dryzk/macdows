@@ -20,25 +20,46 @@ pub fn icon() -> egui::IconData {
         rgba: rgba.into_raw(),
     }
 }
+#[cfg(target_os = "macos")]
+fn system_chinese() -> Option<egui::FontData> {
+    use std::ffi::{CStr, c_char};
+    unsafe extern "C" {
+        fn md_chinese_font(path: *mut c_char, capacity: i32) -> i32;
+    }
+    let mut path = [0 as c_char; 4096];
+    let face = unsafe { md_chinese_font(path.as_mut_ptr(), path.len() as i32) };
+    if face < 0 {
+        return None;
+    }
+    let name = unsafe { CStr::from_ptr(path.as_ptr()) }.to_str().ok()?;
+    let mut font = egui::FontData::from_owned(std::fs::read(name).ok()?);
+    font.index = face as u32;
+    font.tweak.scale = 1.07;
+    Some(font)
+}
 pub fn style(ctx: &egui::Context) {
     ctx.set_visuals(egui::Visuals::light());
     let mut fonts = egui::FontDefinitions::default();
-    for path in [
-        r"C:\Windows\Fonts\msyh.ttc",
-        "/System/Library/Fonts/STHeiti Light.ttc",
-        "/System/Library/Fonts/Hiragino Sans GB.ttc",
-    ] {
-        if let Ok(b) = std::fs::read(path) {
-            fonts
-                .font_data
-                .insert("zh".into(), egui::FontData::from_owned(b).into());
-            fonts
-                .families
-                .get_mut(&egui::FontFamily::Proportional)
-                .unwrap()
-                .insert(1, "zh".into());
-            break;
-        }
+    #[cfg(target_os = "macos")]
+    let chinese = system_chinese().or_else(|| {
+        [
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/System/Library/Fonts/STHeiti Light.ttc",
+        ]
+        .iter()
+        .find_map(|p| std::fs::read(p).ok().map(egui::FontData::from_owned))
+    });
+    #[cfg(windows)]
+    let chinese = std::fs::read(r"C:\Windows\Fonts\msyh.ttc")
+        .ok()
+        .map(egui::FontData::from_owned);
+    if let Some(data) = chinese {
+        fonts.font_data.insert("zh".into(), data.into());
+        fonts
+            .families
+            .get_mut(&egui::FontFamily::Proportional)
+            .unwrap()
+            .insert(1, "zh".into());
     }
     ctx.set_fonts(fonts);
     ctx.style_mut(|s| {
@@ -47,6 +68,21 @@ pub fn style(ctx: &egui::Context) {
         s.visuals.selection.stroke.color = C::WHITE;
         s.visuals.text_cursor.stroke.color = BLUE;
         s.spacing.item_spacing = vec2(8., 6.);
+    });
+}
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn chinese_ui_can_render_connection_labels() {
+    let ctx = egui::Context::default();
+    style(&ctx);
+    let _ = ctx.run(Default::default(), |ctx| {
+        ctx.fonts(|fonts| {
+            let font = Font::proportional(16.);
+            for ch in "允许连接屏幕辅助功能".chars() {
+                assert!(fonts.has_glyph(&font, ch));
+                assert!(fonts.glyph_width(&font, ch) >= 14.);
+            }
+        });
     });
 }
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {

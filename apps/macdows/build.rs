@@ -95,6 +95,7 @@ END
     println!("cargo:rerun-if-changed=src/apple.m");
     println!("cargo:rerun-if-changed=src/apple_text.h");
     println!("cargo:rerun-if-changed=src/apple_ax.h");
+    println!("cargo:rerun-if-changed=src/apple_menu.h");
     println!("cargo:rerun-if-changed=src/apple_detail.h");
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap() != "macos" {
         return;
@@ -145,6 +146,7 @@ END
     println!("cargo:rustc-link-lib=static=macdows_apple");
     for framework in [
         "AppKit",
+        "CoreText",
         "CoreGraphics",
         "CoreImage",
         "ApplicationServices",

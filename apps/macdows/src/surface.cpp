@@ -87,6 +87,7 @@ struct State{
     MdRect bounds{};
     std::string caption;
     POINT anchor{};
+    POINT drift{};
     bool active=false,focused=false,closing=false,clipped=false;
     bool requested=false,direct=false,iconic=false;
     MdSource source{};
@@ -174,6 +175,7 @@ void resumeKeys(HWND h,ULONGLONG now){
     }
 }
 void releaseClip(){
+    st.drift={};
     RECT active{};
     if(st.clipped && GetClipCursor(&active) && EqualRect(&active,&st.limit))ClipCursor(nullptr);
     st.clipped=false;
@@ -586,19 +588,30 @@ MdPoint md_delta(){
     if(!GetCursorPos(&p)){
         md_emit(MD_PAD,MD_WATCHDOG,0,0,0,0,nullptr);return {};
     }
-    int dx=p.x-st.anchor.x,dy=p.y-st.anchor.y;
+    int offsetX=p.x-st.anchor.x,offsetY=p.y-st.anchor.y;
+    int dx=offsetX-st.drift.x,dy=offsetY-st.drift.y;
     bool snapped=p.x==st.limit.left||p.x==st.limit.right-1||p.y==st.limit.top||p.y==st.limit.bottom-1;
     if(now-st.started<65 && snapped && (abs(dx)>94||abs(dy)>22)){
+        st.drift={};
         if(!SetCursorPos(st.anchor.x,st.anchor.y))md_emit(MD_PAD,MD_WATCHDOG,0,0,0,0,nullptr);
         return {};
     }
     // Snap may restore the pre-drag pointer after WM_CANCELMODE. Never
     // interpret a warp across a whole screen as an immediate reversal.
     if((returning||now-st.started<150) && !PtInRect(&st.limit,p) && (abs(dx)>300||abs(dy)>160)){
+        st.drift={};
         if(!SetCursorPos(st.anchor.x,st.anchor.y))md_emit(MD_PAD,MD_WATCHDOG,0,0,0,0,nullptr);
         return {};
     }
-    if((dx||dy)&&!SetCursorPos(st.anchor.x,st.anchor.y))md_emit(MD_PAD,MD_WATCHDOG,0,0,0,0,nullptr);
+    // Use the OS-accelerated movement between samples. Recenter only as
+    // we approach the clip boundary, not for every one-pixel report.
+    if(st.clipped && abs(offsetX)<(st.limit.right-st.limit.left)/4 &&
+       abs(offsetY)<(st.limit.bottom-st.limit.top)/4){
+        st.drift={offsetX,offsetY};
+    }else if(dx||dy||st.drift.x||st.drift.y){
+        st.drift={};
+        if(!SetCursorPos(st.anchor.x,st.anchor.y))md_emit(MD_PAD,MD_WATCHDOG,0,0,0,0,nullptr);
+    }
     return {dx,dy};
 }
 void md_view_position(MdRect r,int phase,const char *name){

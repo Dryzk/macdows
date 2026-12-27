@@ -198,6 +198,7 @@ static void forgetTracked(MdSource s){
 static void endContact(BOOL restore);
 void md_forget(MdSource s){
     endContact(YES);
+    md_menu_end(s);
     if(wheelResidue.source.pid==s.pid && wheelResidue.source.window==s.window)wheelResidue=(MDWheel){0};
     forgetTracked(s);
     md_remove_auxiliary();
@@ -272,6 +273,27 @@ int md_source_state(MdSource s){
         if(e==kAXErrorInvalidUIElement)return -1;
         if(!w)return current?1:-1;
         return mini?1:0;
+    }
+}
+int md_minimize_source(MdSource s){
+    md_menu_end(s);
+    @autoreleasepool{
+        AXUIElementRef w=findWindow(s);
+        if(!w||nativeNumber(w)!=s.window)return 0;
+        return AXUIElementSetAttributeValue(w,kAXMinimizedAttribute,kCFBooleanTrue)==kAXErrorSuccess;
+    }
+}
+int md_close_source(MdSource s){
+    @autoreleasepool{
+        AXUIElementRef w=findWindow(s);
+        if(!w||nativeNumber(w)!=s.window)return 0;
+        CFTypeRef button=NULL;
+        AXUIElementCopyAttributeValue(w,kAXCloseButtonAttribute,&button);
+        if(!button)return 0;
+        BOOL ok=CFGetTypeID(button)==AXUIElementGetTypeID()&&
+            AXUIElementPerformAction((AXUIElementRef)button,kAXPressAction)==kAXErrorSuccess;
+        CFRelease(button);
+        return ok;
     }
 }
 int md_reopen_source(MdSource s){
@@ -561,7 +583,7 @@ typedef struct {
     MdSource source;
     MdPoint home,at;
     int buttons;
-    BOOL fromStream;
+    BOOL fromStream,menu;
     CFAbsoluteTime restoreAt,hoverUntil,checked,last;
 } MDContact;
 static _Thread_local MDContact contact;
@@ -576,7 +598,9 @@ int md_borrowing_pointer(void){return contact.source.pid!=0||md_cursor_returning
 static BOOL matchContact(MdSource s){
     return contact.source.pid==s.pid && contact.source.window==s.window && s.pid && s.window;
 }
-static BOOL topOnAuxiliary(MdSource s,MdPoint p){
+// A menu can extend beyond its owner. Accept only a validated popup of that
+// same source, and only while it is still the topmost window at the point.
+static BOOL topTarget(MdSource s,MdPoint p,BOOL menu,BOOL rightUp,MdSource *target,MdRect *frame){
     if(!md_on_auxiliary(p))return NO;
     NSArray *list=CFBridgingRelease(CGWindowListCopyWindowInfo(
         kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
@@ -584,11 +608,20 @@ static BOOL topOnAuxiliary(MdSource s,MdPoint p){
         if([w[(id)kCGWindowAlpha] doubleValue]<.01)continue;
         MdRect r=windowRect(w);
         if(p.x<r.x||p.y<r.y||p.x>=r.x+r.w||p.y>=r.y+r.h)continue;
-        return [w[(id)kCGWindowNumber] unsignedIntValue]==s.window &&
-               [w[(id)kCGWindowOwnerPID] unsignedIntValue]==s.pid &&
-               [w[(id)kCGWindowLayer] intValue]==0;
+        if([w[(id)kCGWindowOwnerPID] unsignedIntValue]!=s.pid)return NO;
+        uint32_t window=[w[(id)kCGWindowNumber] unsignedIntValue];
+        int level=[w[(id)kCGWindowLayer] intValue];
+        if(!menu && window==s.window && level==0)return YES;
+        // The right button may be released before the first menu snapshot.
+        if(level!=NSPopUpMenuWindowLevel||(!rightUp&&(!menu||!md_menu_owns(s,window))))return NO;
+        if(target)*target=(MdSource){window,s.pid};
+        if(frame)*frame=r;
+        return YES;
     }
     return NO;
+}
+static BOOL topOnAuxiliary(MdSource s,MdPoint p){
+    return topTarget(s,p,NO,NO,NULL,NULL);
 }
 int md_over_source(MdSource s,MdPoint p){
     @autoreleasepool{return topOnAuxiliary(s,p);}
@@ -635,7 +668,7 @@ void md_check_pointer(void){
         }
         if(now-contact.checked>=.075){
             @autoreleasepool{
-                if(!topOnAuxiliary(contact.source,contact.at)){putBackPointer();return;}
+                if(!topTarget(contact.source,contact.at,contact.menu,NO,NULL,NULL)){putBackPointer();return;}
             }
             contact.checked=now;
         }
@@ -663,7 +696,7 @@ static void endContact(BOOL restore){
         CGEventRef up=mouseEvent(last,MD_BUTTON,i,0,0,&auxiliaryClicks);
         if(up){
             CGEventSetFlags(up,0);
-            if(!contact.fromStream && md_unlocked() && topOnAuxiliary(contact.source,last)){
+            if(!contact.fromStream && md_unlocked() && topTarget(contact.source,last,contact.menu,i==1,NULL,NULL)){
                 CGEventPost(kCGHIDEventTap,up);
             }else{
                 NSDictionary *w=info(contact.source);
@@ -698,13 +731,19 @@ static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,B
     NSDictionary *w=info(s);
     MdRect r=windowRect(w);
     MdPoint p={r.x+pos.x,r.y+pos.y};
-    if(!w||pos.x<0||pos.x>=r.w||pos.y<0||pos.y>=r.h||!topOnAuxiliary(s,p)){
+    BOOL rightUp=ongoing && kind==MD_BUTTON && a==1 && !b;
+    BOOL popup=!rightUp && md_menu_map(s,pos,&p);
+    MdRect frame=r;
+    MdSource target=s;
+    if(!w||pos.x<0||pos.x>=r.w||pos.y<0||pos.y>=r.h||
+       (ongoing&&contact.menu&&!popup&&!rightUp)||!topTarget(s,p,popup,rightUp,&target,&frame)){
         if(ongoing){endContact(YES);return 0;}
         if(matchContact(s)&&contact.hoverUntil)putBackPointer();
-        return -1;
+        return popup?0:-1;
     }
-    if(kind==MD_SCROLL)return windowWheel(s,r,pos,a,b);
-    if(!ongoing&&kind==MD_BUTTON){
+    MdPoint local={p.x-frame.x,p.y-frame.y};
+    if(kind==MD_SCROLL && (stream||ongoing))return windowWheel(target,frame,local,a,b);
+    if(!ongoing&&kind==MD_BUTTON&&!popup){
         frontSource(s);
         if(!topOnAuxiliary(s,p))return -1;
     }
@@ -712,9 +751,35 @@ static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,B
         retired.until=0;
         MdPoint here=md_pointer();
         if(!matchContact(s)||!md_on_auxiliary(here)){
-            if(!CGRectContainsPoint(CGDisplayBounds(CGMainDisplayID()),CGPointMake(here.x,here.y)))return -1;
+            if(!CGRectContainsPoint(CGDisplayBounds(CGMainDisplayID()),CGPointMake(here.x,here.y)))
+                return popup?0:-1;
             contact=(MDContact){.source=s,.home=here,.at=p};
         }
+    }
+    contact.menu=popup || target.window!=s.window;
+    if(kind==MD_SCROLL){
+        // Frameworks with nested scroll views may locate the active pane
+        // via the global pointer. Let WindowServer hit-test this wheel just
+        // like a desktop wheel, after verifying the cursor and top window.
+        MdPoint cursor=md_pointer();
+        if(cursor.x!=p.x||cursor.y!=p.y){
+            md_place_cursor(p);
+            cursor=md_pointer();
+            if(cursor.x!=p.x||cursor.y!=p.y||!topTarget(s,cursor,popup,NO,NULL,NULL)){
+                putBackPointer();
+                return popup?0:-1;
+            }
+        }
+        contact.at=p;
+        contact.last=contact.checked=CFAbsoluteTimeGetCurrent();
+        contact.restoreAt=contact.last+.055;
+        if(contact.hoverUntil)contact.hoverUntil=contact.last+.74;
+        if(!wheelPoints(s,&a,&b))return 1;
+        CGEventRef wheel=wheelEvent(p,a,b);
+        if(!wheel){putBackPointer();return 0;}
+        CGEventPost(kCGSessionEventTap,wheel);
+        CFRelease(wheel);
+        return 1;
     }
     CGEventRef event=mouseEvent(p,kind,a,b,hoverMove?0:held,&auxiliaryClicks);
     if(!event){endContact(YES);return 0;}
@@ -725,12 +790,13 @@ static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,B
         CGEventSetIntegerValueField(event,kCGMouseEventDeltaY,0);
     }
     if(stream){
-        if(!bindWindow(event,s,r,pos)){CFRelease(event);endContact(YES);return 0;}
+        if(!bindWindow(event,target,frame,local)){CFRelease(event);endContact(YES);return 0;}
+        if(kind==MD_BUTTON&&a==1&&b&&!popup)md_menu_begin(s,p,md_linked_display());
         CGEventPostToPid(s.pid,event);
         if(hoverMove){CFRelease(event);return 1;}
         if(!ongoing){
             retired.until=0;
-            contact=(MDContact){.source=s,.at=p,.fromStream=YES};
+            contact=(MDContact){.source=s,.at=p,.fromStream=YES,.menu=popup};
         }
     }else{
         // With a separate Windows mouse, retain physical dispatch for
@@ -740,11 +806,12 @@ static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,B
             if(cursor.x!=p.x||cursor.y!=p.y){
                 md_place_cursor(p);
                 cursor=md_pointer();
-                if(abs(cursor.x-p.x)>2||abs(cursor.y-p.y)>2||!topOnAuxiliary(s,cursor)){
-                    CFRelease(event);putBackPointer();return -1;
+                if(abs(cursor.x-p.x)>2||abs(cursor.y-p.y)>2||!topTarget(s,cursor,popup,NO,NULL,NULL)){
+                    CFRelease(event);putBackPointer();return popup?0:-1;
                 }
             }
         }
+        if(kind==MD_BUTTON&&a==1&&b&&!popup)md_menu_begin(s,p,md_linked_display());
         CGEventPost(kCGHIDEventTap,event);
     }
     CFRelease(event);
@@ -760,7 +827,7 @@ static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,B
     }
     contact.last=CFAbsoluteTimeGetCurrent();
     contact.restoreAt=contact.last+.018;
-    if(hoverMove){
+    if(hoverMove||(rightUp&&contact.menu)){
         contact.hoverUntil=contact.last+.74;
         contact.checked=contact.last;
     }
@@ -826,6 +893,8 @@ int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *u
         if(!ev)return 0;
         CGEventSetFlags(ev,0);
         BOOL routed=bindWindow(ev,s,r,pos);
+        if(routed&&kind==MD_BUTTON&&a==1&&b&&md_on_auxiliary((MdPoint){p.x,p.y}))
+            md_menu_begin(s,(MdPoint){p.x,p.y},md_linked_display());
         if(routed)CGEventPostToPid(s.pid,ev);
         CFRelease(ev);
         return routed;

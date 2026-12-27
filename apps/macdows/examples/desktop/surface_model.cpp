@@ -238,7 +238,17 @@ static void testFocusReturn(){
         }
         tick+=2500;
     }
-    assert(rebases==16);
+    assert(rebases==8);
+    unsigned before=rebases;
+    for(int n=0;n<1000;n++){
+        int dx=n<500?1:-1;
+        position.x+=dx;
+        position.y+=(n%2?1:-1);
+        auto delta=md_delta();
+        assert(delta.x==dx&&delta.y==(n%2?1:-1));
+    }
+    assert(rebases-before<=15);
+    printf("1000 small moves, exact deltas, %u cursor recenters\n",rebases-before);
     puts("Win control focus: four virtual display directions, zero false travel, eight exact following moves");
     assert(original(origin)&&original(menuPopup)&&!original(sibling));
     foreground=menuPopup;

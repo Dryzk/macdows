@@ -71,6 +71,8 @@ unsafe extern "C" {
     fn md_source_state(src: Source) -> i32;
     fn md_source_scale(src: Source) -> i32;
     fn md_reopen_source(src: Source) -> i32;
+    fn md_minimize_source(src: Source) -> i32;
+    fn md_close_source(src: Source) -> i32;
     fn md_caption(src: Source, out: *mut c_char, n: i32) -> i32;
     fn md_end_drag(src: Source);
     fn md_moving(src: Source) -> i32;
@@ -256,6 +258,12 @@ impl Source {
     }
     pub fn scale(self) -> i32 {
         unsafe { md_source_scale(self) }
+    }
+    pub fn minimize(self) -> bool {
+        unsafe { md_minimize_source(self) != 0 }
+    }
+    pub fn close(self) -> bool {
+        unsafe { md_close_source(self) != 0 }
     }
     pub fn reopen(self) -> bool {
         unsafe { md_reopen_source(self) != 0 }

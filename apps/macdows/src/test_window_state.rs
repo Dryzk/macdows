@@ -1,6 +1,102 @@
 use super::*;
 
 #[test]
+fn close_button_requests_a_native_close_and_allows_a_veto() {
+    for mac in [false, true] {
+        let mut p = Pair::new(mac, Edge::Right);
+        p.transfer();
+        p.back();
+        let v = p.b.view.as_ref().unwrap();
+        let id = v.id;
+        let r = v.rect;
+        let click = Point::new(
+            if mac {
+                r.x + p.b.d.s.px(15)
+            } else {
+                r.right() - p.b.d.s.px(20)
+            },
+            r.y + p.b.d.s.px(16),
+        );
+        p.a.receive(Msg::CloseSource(id + 2));
+        assert_eq!(p.a.d.close_attempts, 0);
+        for down in [1, 0] {
+            p.b.event(event(true, native::BUTTON, 0, down, click, ""));
+        }
+        p.until(|p| p.a.out.is_none() && p.b.view.is_none());
+        assert_eq!(p.a.d.close_attempts, 1);
+        assert!(p.a.d.foreground.is_none() && p.a.ready() && p.b.ready());
+        assert!(!p.a.d.moves.iter().any(|(_, m)| *m == Placement::Restore));
+        let mut p = Pair::new(mac, Edge::Left);
+        p.transfer();
+        p.back();
+        p.a.d.veto = true;
+        for _ in 0..2 {
+            p.b.event(event(true, native::DISMISS, 1, 0, ZERO, ""));
+        }
+        p.until(|p| p.a.d.close_attempts > 0);
+        assert!(p.a.out.is_some() && p.b.view.as_ref().unwrap().interactive());
+        p.b.command(Command::Return);
+        p.until(|p| p.a.out.is_none());
+        assert_eq!(p.a.d.close_attempts, 1);
+        assert_eq!(p.a.d.moves.last().unwrap().1, Placement::Restore);
+    }
+}
+
+#[test]
+fn first_taskbar_restore_keeps_the_view_position_size_and_zoom() {
+    for mac in [false, true] {
+        for zoom in [false, true] {
+            let mut p = Pair::new(mac, Edge::Left);
+            p.transfer();
+            p.back();
+            let orig = p.b.d.visible.unwrap().0;
+            if zoom {
+                p.b.command(Command::Zoom);
+            }
+            let at = p.b.d.visible.unwrap().0;
+            let id = p.b.view.as_ref().unwrap().id;
+            p.b.event(event(true, native::MINIMIZED, 1, 0, ZERO, ""));
+            p.b.event(event(true, native::MINIMIZED, 1, 0, ZERO, ""));
+            p.until(|p| p.a.out.as_ref().is_some_and(|o| !o.parked) && p.a.d.source_mini);
+            assert_eq!(p.a.d.minimizations, 1);
+            // A taskbar restore may initially report primary-screen bounds.
+            if !mac {
+                p.a.d.foreground = Some(EDITOR);
+            }
+            p.a.d.source_mini = false;
+            p.until(|p| {
+                !p.b.status().minimized
+                    && p.b
+                        .view
+                        .as_ref()
+                        .is_some_and(|v| v.id == id && v.interactive())
+            });
+            assert_eq!(p.b.d.visible.unwrap().0, at);
+            assert_eq!(p.b.status().zoomed, zoom);
+            if zoom {
+                p.b.command(Command::Zoom);
+                assert_eq!(p.b.d.visible.unwrap().0, orig);
+            }
+        }
+    }
+}
+
+#[test]
+fn reveal_while_the_os_is_still_minimizing_is_not_lost() {
+    let mut p = Pair::new(false, Edge::Left);
+    p.transfer();
+    p.back();
+    p.a.d.defer_minimize = true;
+    p.b.event(event(true, native::MINIMIZED, 1, 0, ZERO, ""));
+    p.b.command(Command::Zoom);
+    p.until(|p| p.a.d.minimizations == 1);
+    p.a.d.source_mini = true;
+    p.until(|p| p.a.d.reopenings == 1 && p.a.out.as_ref().unwrap().parked);
+    assert!(p.b.status().zoomed && !p.b.status().minimized);
+    assert_eq!(p.b.d.visible.unwrap().0, p.b.d.s.work);
+}
+
+#[test]
 fn closing_a_window_ends_only_that_transfer_without_reopening_its_app() {
     for mac in [true, false] {
         for asleep in [true, false] {
@@ -100,6 +196,9 @@ fn a_failed_restore_is_retryable_and_never_brings_up_an_unrelated_window() {
     assert_eq!(p.b.d.visible.unwrap().0, p.b.d.s.work);
     p.b.event(event(true, native::ZOOM, 2, 0, ZERO, ""));
     assert!(!p.b.status().zoomed);
+    // Finish the quick viewer minimize and wake before independently
+    // minimizing the original via its taskbar.
+    p.until(|p| p.a.d.reopenings == 3 && p.a.out.as_ref().unwrap().parked);
     p.a.d.source_mini = true;
     p.until(|p| p.b.status().minimized);
     p.a.reset();

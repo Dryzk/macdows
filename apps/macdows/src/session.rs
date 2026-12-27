@@ -168,7 +168,9 @@ impl Service {
                     reported = Instant::now();
                 }
                 let period = if session.ready() {
-                    if !matches!(session.role, Role::Local)
+                    if !session.mac && matches!(session.role,Role::Drive(d) if d.direct.is_none()) {
+                        Duration::from_millis(1)
+                    } else if !matches!(session.role, Role::Local)
                         || session.hand.is_some()
                         || session.gesture.is_some()
                         || session.view.is_some()

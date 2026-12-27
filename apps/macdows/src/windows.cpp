@@ -145,6 +145,19 @@ int md_source_state(MdSource s){
     HWND w=checked(s);
     return !w?-1:(IsIconic(w)||!IsWindowVisible(w)?1:0);
 }
+int md_minimize_source(MdSource s){
+    HWND w=checked(s);
+    if(!w||!IsWindowEnabled(w)||!IsWindowVisible(w))return 0;
+    if(IsIconic(w))return 1;
+    if(!(GetWindowLongPtrW(w,GWL_STYLE)&WS_MINIMIZEBOX))return 0;
+    return ShowWindowAsync(w,SW_SHOWMINNOACTIVE)!=FALSE;
+}
+int md_close_source(MdSource s){
+    HWND w=checked(s);
+    if(!w||!IsWindowEnabled(w)||!IsWindowVisible(w))return 0;
+    // Let the application show its own save prompt, veto or defer closing.
+    return PostMessageW(w,WM_SYSCOMMAND,SC_CLOSE,0)!=FALSE;
+}
 int md_reopen_source(MdSource s){
     HWND w=checked(s);
     if(!w)return 0;

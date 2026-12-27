@@ -74,6 +74,10 @@ struct Mock {
     resumed: usize,
     native_move: bool,
     source_mini: bool,
+    close_attempts: usize,
+    veto: bool,
+    minimizations: usize,
+    defer_minimize: bool,
     reopenings: u32,
     source_dpi: Option<i32>,
     minimum: Option<Point>,
@@ -125,6 +129,10 @@ impl Mock {
             resumed: 0,
             native_move: false,
             source_mini: false,
+            close_attempts: 0,
+            veto: false,
+            minimizations: 0,
+            defer_minimize: false,
             reopenings: 0,
             source_dpi: None,
             minimum: None,
@@ -278,6 +286,23 @@ impl Desktop for Mock {
     fn source_scale(&self, src: Source) -> i32 {
         assert_eq!(src, WINDOW);
         self.source_dpi.unwrap_or(self.s.scale)
+    }
+    fn close_source(&mut self, src: Source) -> bool {
+        assert_eq!(src, WINDOW);
+        self.close_attempts += 1;
+        if !self.veto {
+            self.foreground = None;
+            self.live.store(false, Ordering::Release);
+        }
+        true
+    }
+    fn minimize_source(&mut self, src: Source) -> bool {
+        assert_eq!(src, WINDOW);
+        self.minimizations += 1;
+        if !self.defer_minimize {
+            self.source_mini = true;
+        }
+        true
     }
     fn reopen(&mut self, src: Source) -> bool {
         assert_eq!(src, WINDOW);
@@ -836,7 +861,7 @@ fn native_resize_zoom_and_return_keep_application_usable() {
     assert_eq!(p.b.d.visible.unwrap().0, p.b.d.s.work);
     p.b.event(event(true, native::ZOOM, 0, 0, ZERO, ""));
     assert_eq!(p.b.d.visible.unwrap().0, bigger);
-    p.b.event(event(true, native::DISMISS, 1, 0, ZERO, ""));
+    p.b.command(Command::Return);
     p.until(|p| p.a.out.is_none() && p.b.view.is_none());
     assert!(p.a.d.s.work.contains(p.a.d.foreground.unwrap().origin()));
 }
@@ -855,7 +880,7 @@ fn drop_while_projected_editor_has_a_pressed_button_releases_it() {
 }
 
 #[test]
-fn minimizing_is_local_and_reveal_keeps_the_same_session_and_image() {
+fn quick_minimize_and_reveal_keep_the_same_session_and_image() {
     for mac in [false, true] {
         let mut p = Pair::new(mac, Edge::Left);
         p.transfer();

@@ -16,6 +16,7 @@ unsafe extern "C" {
     fn md_check_pump();
     fn md_editor_check();
     fn md_click_count() -> u32;
+    fn md_check_menu_center(src: Source, point: *mut Point) -> i32;
     fn md_check_stream_target(src: Source, pos: Point, kind: i32, a: i32, b: i32, held: i32)
     -> i32;
 }
@@ -98,6 +99,65 @@ fn frame(cam: &mut Camera, ms: u64) -> Option<Vec<u8>> {
         }
     }
     None
+}
+fn verify_panes(src: Source, cam: &mut Camera, child: &mut impl Write) -> bool {
+    if child.write_all(b"s").is_err() {
+        return false;
+    }
+    advance(135);
+    let Some(bounds) = src.geometry() else {
+        return false;
+    };
+    if bounds.w < 654 || src.title() != "Macdows · panes 000" {
+        return false;
+    }
+    let scroll = |x, expected: &str| {
+        let p = Point::new(x, bounds.h - 108);
+        let sent = src.local_target(p, native::MOVE, 0, 0, 0, "")
+            && src.local_target(p, native::SCROLL, -120, 0, 0, "");
+        advance(140);
+        sent && src.title() == expected
+    };
+    let right = scroll(514, "Macdows · panes 010");
+    let left = scroll(153, "Macdows · panes 110");
+    let p = Point::new(613, bounds.h - 42);
+    let click = |p, n| {
+        let sent = src.local_target(p, native::MOVE, 0, 0, 0, "");
+        advance(45);
+        let down = src.local_target(p, native::BUTTON, n, 1, 1 << n, "");
+        advance(65);
+        src.local_target(p, native::BUTTON, n, 0, 0, "") && down && sent
+    };
+    let opened = click(p, 1);
+    let start = Instant::now();
+    let mut point = Point::new(0, 0);
+    let mut visible = false;
+    while opened && start.elapsed() < Duration::from_millis(1350) {
+        advance(8);
+        if let Ok(Some(_)) = cam.next_frame()
+            && unsafe { md_check_menu_center(src, &mut point) } == 1
+        {
+            visible = true;
+            break;
+        }
+    }
+    let sent = visible && click(point, 0);
+    advance(185);
+    let picked = sent && src.title() == "Macdows · panes 112";
+    src.hover_state(false);
+    if !picked {
+        advance(2600);
+    }
+    let until = Instant::now() + Duration::from_millis(520);
+    while Instant::now() < until && unsafe { md_check_menu_center(src, &mut point) } == 1 {
+        let _ = cam.next_frame();
+        advance(12);
+    }
+    let gone = unsafe { md_check_menu_center(src, &mut point) } == 0;
+    println!(
+        "split_right={right} split_left={left} popup={visible} selected_second={picked} dismissed={gone}"
+    );
+    left && right && picked && gone
 }
 fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
     advance(380);
@@ -297,6 +357,7 @@ fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
         "native_resized={resized} capture_resized={scaled} resize_ms={}",
         began.elapsed().as_millis()
     );
+    let panes = resized && scaled && verify_panes(src, &mut cam, child);
     drop(cam);
     child
         .write_all(b"m")
@@ -341,6 +402,9 @@ fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
     }
     if !reopened || !resumed {
         return Err("minimize / reopen failed");
+    }
+    if !panes {
+        return Err("split scrolling or native context menu selection failed");
     }
     Ok(())
 }
