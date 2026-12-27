@@ -107,9 +107,14 @@ pub trait Desktop {
         false
     }
 
-    /// Keep the controlling window in the foreground even over our own
-    /// exported content. Mouse actions still take the viewer's normal path.
+    /// Keep composition on the viewer while controlling the peer. Most
+    /// Windows clients can receive projected pointer events on this path.
     fn controller_pointer(&self) -> bool {
+        false
+    }
+
+    /// Shell and XAML surfaces need real cursor hit testing for hover and menus.
+    fn native_content(&self, _src: Source) -> bool {
         false
     }
 
@@ -333,6 +338,11 @@ impl Desktop for System {
 
     fn controller_pointer(&self) -> bool {
         cfg!(windows)
+    }
+
+    #[cfg(windows)]
+    fn native_content(&self, src: Source) -> bool {
+        src.native_content()
     }
 
     fn direct_begin(&mut self, src: Source, point: Point) -> bool {

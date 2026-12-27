@@ -21,6 +21,14 @@ namespace {
 std::mutex placedLock;
 std::unordered_set<uint64_t> placedSources;
 
+// Only the most recent context request can justify moving a detached menu.
+// The capture worker never samples the pointer on another user's desktop.
+struct {
+    uint64_t source{};
+    MdPoint point{};
+    ULONGLONG until{};
+} contextRequest;
+
 uint64_t identity(MdSource s) {
     return (uint64_t(s.pid) << 32) | s.window;
 }
@@ -310,12 +318,30 @@ int md_display_source(MdSource s) {
     return s.pid && s.window && placedSources.contains(identity(s));
 }
 
+void md_menu_point(MdSource s, MdPoint point) {
+    std::lock_guard lock(placedLock);
+    if (placedSources.contains(identity(s)))
+        contextRequest = {identity(s), point, GetTickCount64() + 1200};
+}
+
+int md_menu_origin(MdSource s, MdPoint *point) {
+    std::lock_guard lock(placedLock);
+    if (!point || contextRequest.source != identity(s) || GetTickCount64() >= contextRequest.until ||
+        !placedSources.contains(identity(s)))
+        return 0;
+    *point = contextRequest.point;
+    return 1;
+}
+
 static void setPlaced(MdSource s, bool present) {
     std::lock_guard lock(placedLock);
     if (present)
         placedSources.insert(identity(s));
-    else
+    else {
+        if (contextRequest.source == identity(s))
+            contextRequest = {};
         placedSources.erase(identity(s));
+    }
 }
 
 static std::vector<MdRect> occupiedByPeers(MdSource current, MdRect work) {
@@ -442,10 +468,32 @@ Route &routeFor(MdSource source, HWND root) {
 
 #include "controller.hpp"
 
+// Some input hosts require the real cursor and a native mouse contact.
+// Use the already validated window tree, independent of executable names.
+int md_native_content(MdSource s) {
+    auto root = checked(s);
+    if (!root || !md_display_source(s))
+        return 0;
+    auto &bridge = routeFor(s, root).bridge;
+    bridge.bind(s, root);
+    return bridge.host.content != 0 || md_pad_menu(s);
+}
+
 #ifdef MD_DESKTOP_TEST
 extern "C" int md_test_control_fallbacks(MdSource s) {
     auto *route = findRoute(s);
     return route && route->bridge.pending ? route->bridge.pending->fallbackCount.load() : -1;
+}
+
+// Let the disposable menu fixture exercise the same camera path without
+// attaching a virtual display or modifying the user's display layout.
+extern "C" int md_test_popup_owner(MdSource s) {
+    auto root = checked(s);
+    if (!root || s.pid != GetCurrentProcessId() ||
+        !(GetWindowLongPtrW(root, GWL_EXSTYLE) & WS_EX_NOACTIVATE))
+        return 0;
+    setPlaced(s, true);
+    return 1;
 }
 
 // Inspect the real Win32 stack only for this test process's own blank panels.
@@ -617,10 +665,10 @@ int md_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, const c
             handled = extension::mouse.send(s, root, p, aux, kind, a, b);
         } else if (md_pad_active() || extension::pen.button >= 0) {
             if (extension::pen.button < 0) {
-                bool finishing = extension::header.button >= 0 && kind == MD_BUTTON && !b;
-                handled = extension::header.route(s, root, p, aux, kind, a, b);
+                bool finishing = extension::deferred.button >= 0 && kind == MD_BUTTON && !b;
+                handled = extension::deferred.route(s, root, p, aux, kind, a, b);
                 if (finishing)
-                    md_emit(MD_PAD, MD_HEADER_RESULT, handled, 0, 0, 0, nullptr);
+                    md_emit(MD_PAD, MD_DEFERRED_RESULT, handled, 0, 0, 0, nullptr);
             }
             if (handled < 0) {
                 if (extension::pen.button < 0) {

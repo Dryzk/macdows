@@ -40,7 +40,7 @@ pub const PHYSICAL: i32 = 13;
 pub const PAUSE_KEYS: i32 = 14;
 pub const RELAY_BUTTON: i32 = 15;
 #[cfg(windows)]
-pub const HEADER_RESULT: i32 = 16;
+pub const DEFERRED_RESULT: i32 = 16;
 #[cfg(target_os = "macos")]
 pub const RETURN_RESULT: i32 = 17;
 
@@ -77,6 +77,8 @@ unsafe extern "C" {
     fn md_close_source(src: Source) -> i32;
     #[cfg(windows)]
     fn md_closed_frame(src: Source) -> i32;
+    #[cfg(windows)]
+    fn md_native_content(src: Source) -> i32;
     fn md_caption(src: Source, out: *mut c_char, n: i32) -> i32;
     fn md_end_drag(src: Source);
     fn md_moving(src: Source) -> i32;
@@ -298,6 +300,11 @@ impl Source {
     #[cfg(windows)]
     pub fn closed_frame(self) -> bool {
         unsafe { md_closed_frame(self) != 0 }
+    }
+
+    #[cfg(windows)]
+    pub fn native_content(self) -> bool {
+        unsafe { md_native_content(self) != 0 }
     }
 
     pub fn reopen(self) -> bool {

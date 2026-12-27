@@ -80,6 +80,45 @@ fn windows_controller_keeps_the_keyboard_while_the_viewer_edits_its_own_source()
 }
 
 #[test]
+fn native_menu_returns_an_editor_to_projected_ime_after_dismissal() {
+    let mut p = Pair::new(false, Edge::Left);
+    p.a.d.controller = true;
+    let (_, view) = point_at_original(&mut p);
+    p.until(|p| !p.a.d.targets.is_empty());
+    let (_, id, _) = target(&p);
+    assert!(!p.a.d.direct);
+    p.a.d.native_content = true;
+    p.until(|p| p.a.d.direct);
+    p.a.d.buttons = 1;
+    p.until(|p| !p.b.d.focus_requests.is_empty());
+    p.a.d.native_content = false;
+    p.a.d.buttons = 0;
+    p.until(|p| !p.a.d.direct);
+    assert!(p.a.d.captured);
+    p.steer(Point::new(view.x + 120, view.y + 130));
+    p.hold(true);
+    p.hold(false);
+    p.until(|p| matches!(p.b.role,Role::Guest(g) if g.keyboard == ime::Target::View(id)));
+    p.b.event(event(true, native::TEXT, 0, 0, ZERO, "测"));
+    p.until(|p| {
+        p.a.d
+            .targets
+            .iter()
+            .any(|(_, _, i)| matches!(i, Some(Input::Text(_))))
+    });
+    assert!(!p.a.d.direct);
+    assert_eq!(
+        p.a.d
+            .targets
+            .iter()
+            .filter(|(_, _, i)| matches!(i, Some(Input::Button(..))))
+            .count(),
+        2
+    );
+    p.back();
+}
+
+#[test]
 fn stationary_hardware_click_hands_the_ime_to_the_viewer_without_a_second_click() {
     for edge in Edge::ALL {
         let mut p = Pair::new(false, edge);

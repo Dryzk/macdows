@@ -17,7 +17,7 @@ constexpr RECT rectangle{-2050, 200, -1050, 1000};
 HWND fixtureRoot = (HWND)(uintptr_t)fixture.window;
 HWND other = (HWND)(uintptr_t)12;
 HWND hostedControl = (HWND)(uintptr_t)13;
-HWND front = fixtureRoot, top = fixtureRoot;
+HWND front = fixtureRoot, hitRoot = fixtureRoot;
 bool desktopVisible = true, live = true, driving = false;
 RECT clip{-2560, 0, 2560, 1440};
 int clicks = 0, typed = 0, post = 0, fallbacks = 0, pressed = 0, penCount = 0, seenUps = 0;
@@ -147,8 +147,23 @@ int md_buttons() {
     return pressed;
 }
 
+static int menuRequests = 0;
+static bool nativeClient = false;
+
+int md_native_content(MdSource) {
+    return nativeClient;
+}
+
+void md_expect_menu() {
+    ++menuRequests;
+}
+
+int md_direct_active() {
+    return starts != finishes;
+}
+
 int md_direct_begin(MdSource src, MdPoint at) {
-    if (!driving || pressed || !checked(src) || !desktopVisible || !live || top != fixtureRoot)
+    if (!driving || pressed || !checked(src) || !desktopVisible || !live || hitRoot != fixtureRoot)
         return 0;
     home = cursor;
     cursor = {at.x, at.y};
@@ -174,7 +189,7 @@ void md_shortcut(int, int) {
 #undef PostMessageW
 #define PostMessageW(...) (++post)
 #define GetSystemMetrics metric
-#define WindowFromPoint(...) top
+#define WindowFromPoint(...) hitRoot
 #define GetAncestor(window, ...) ((window) == hostedControl ? fixtureRoot : (window))
 #define IsChild(root, h) ((root) == fixtureRoot && (h) == hostedControl)
 #define IsWindowVisible(...) TRUE
@@ -205,6 +220,9 @@ int md_pad_owns_source(MdSource s) {
     return driving && front == other && checked(s);
 }
 
+void md_menu_point(MdSource, MdPoint) {
+}
+
 int md_display_source(MdSource s) {
     return exported && checked(s);
 }
@@ -224,10 +242,10 @@ int testClass(HWND h, wchar_t *buf, int n) {
 struct Route {
     HWND root{}, hover{}, grab{};
     bool projected{};
-} route;
+} testRoute;
 
 Route *findRoute(MdSource s) {
-    return checked(s) == route.root ? &route : nullptr;
+    return checked(s) == testRoute.root ? &testRoute : nullptr;
 }
 
 namespace controls {
@@ -248,7 +266,7 @@ static void testController() {
     };
     driving = true;
     front = other;
-    top = fixtureRoot;
+    hitRoot = fixtureRoot;
     for (bool web : {false, true}) {
         chromium = web;
         assert(click() == Path::Window && front == other);
@@ -256,15 +274,15 @@ static void testController() {
     }
     controls::island = true;
     assert(click() == Path::Pointer);
-    top = hostedControl;
+    hitRoot = hostedControl;
     assert(click() == Path::Pointer);
     auto wheel = [&] { return controller::path(fixture, fixtureRoot, p, desktop, MD_SCROLL, 120, 0); };
     assert(wheel() == Path::Hosted);
     controls::island = false;
     assert(wheel() == Path::Reject);
-    top = other;
+    hitRoot = other;
     assert(click() == Path::Reject);
-    top = fixtureRoot;
+    hitRoot = fixtureRoot;
     exported = false;
     assert(click() == Path::Reject);
     exported = true;
@@ -273,12 +291,12 @@ static void testController() {
     desktopVisible = true;
     front = fixtureRoot;
     assert(click() == Path::Reject);
-    route = {fixtureRoot, fixtureRoot, fixtureRoot, true};
+    testRoute = {fixtureRoot, fixtureRoot, fixtureRoot, true};
     auto messages = post;
     md_hover_state(fixture, 0);
     assert(post == messages);
-    controller::cancel(route);
-    assert(!route.grab && !route.hover && !route.projected && post == messages + 2);
+    controller::cancel(testRoute);
+    assert(!testRoute.grab && !testRoute.hover && !testRoute.projected && post == messages + 2);
     puts("Controller: generic and web clicks preserve focus, native menus, cancellation and unrelated "
          "targets passed");
 }
@@ -329,7 +347,7 @@ static void testEditing() {
 }
 
 static void testHeader() {
-    auto &header = extension::header;
+    auto &header = extension::deferred;
     POINT at{rectangle.left + 120, rectangle.top + 21};
     auto tap = [&](int b, int down) {
         return header.route(fixture, fixtureRoot, at, desktop, MD_BUTTON, b, down);
@@ -359,9 +377,9 @@ static void testHeader() {
     assert(tap(0, 1) == 1 && tap(0, 0) == 1 && mouseEvents.size() == count);
     zone = HTCLIENT;
     assert(tap(1, 1) == 1);
-    top = other;
+    hitRoot = other;
     assert(tap(1, 0) == 1 && mouseEvents.size() == count);
-    top = fixtureRoot;
+    hitRoot = fixtureRoot;
     assert(tap(1, 1) == 1);
     assert(header.route(fixture, fixtureRoot, {at.x + 21, at.y}, desktop, MD_MOVE, 0, 0) == 1);
     assert(tap(1, 0) == 1 && mouseEvents.size() == count);
@@ -384,22 +402,40 @@ static void testHeader() {
     assert(tap(1, 1) == 1);
     extension::cancel();
     assert(header.button < 0 && starts == finishes && mouseEvents.size() == count + 2);
+    POINT content{at.x, at.y + 140};
+    auto send = [&](int button, int down) {
+        return header.route(fixture, fixtureRoot, content, desktop, MD_BUTTON, button, down);
+    };
+    const auto menus = menuRequests;
+    const auto base = mouseEvents.size();
+    assert(send(0, 1) == -1);
+    assert(send(1, 1) == 1 && send(1, 0) == 1 && menuRequests == menus + 1);
+    nativeClient = true;
+    assert(send(0, 1) == 1 && send(0, 0) == 1 && mouseEvents.size() == base + 4);
+    assert(send(0, 1) == 1);
+    POINT motion{content.x + 23, content.y};
+    assert(header.route(fixture, fixtureRoot, motion, desktop, MD_MOVE, 0, 0) == 1);
+    assert(header.button < 0 && extension::pen.button == 0);
+    assert(extension::pen.route(fixture, fixtureRoot, motion, desktop, MD_BUTTON, 0, 0) == 1);
+    assert(!extension::contact() && mouseEvents.size() == base + 4 && starts == finishes);
+    nativeClient = false;
+    puts("Controller: first client click, right-click menu and early drag passed");
     puts("Header: 128 deferred left/right clicks, no pen, exact returns, occlusion, cancellation and "
          "partial sends passed");
 }
 
 static void testMultipleSources() {
     driving = false;
-    top = front = fixtureRoot;
+    hitRoot = front = fixtureRoot;
     cursor = {200, 320};
     const int initialDown = clicks, initialUp = seenUps;
     auto send = [](MdSource s, int kind, int a, int b) {
         return md_local_target(s, {231, 185}, kind, a, b, 0, "");
     };
     for (int i = 0; i < 80; ++i) {
-        top = fixtureRoot;
+        hitRoot = fixtureRoot;
         assert(send(fixture, MD_MOVE, 0, 0));
-        top = siblingRoot;
+        hitRoot = siblingRoot;
         // B's first event can be a click or a wheel before A's late leave.
         if (i % 2)
             assert(send(sibling, MD_SCROLL, 120, 0));
@@ -414,14 +450,14 @@ static void testMultipleSources() {
         tick += 4;
     }
     assert(clicks == initialDown + 80 && seenUps == initialUp + 80);
-    top = fixtureRoot;
+    hitRoot = fixtureRoot;
     assert(send(fixture, MD_MOVE, 0, 0));
     cursor.x += 50;
-    top = siblingRoot;
+    hitRoot = siblingRoot;
     assert(!send(sibling, MD_BUTTON, 0, 1));
     extension::cancelSource(fixture);
     assert(clicks == initialDown + 80);
-    top = fixtureRoot;
+    hitRoot = fixtureRoot;
     driving = true;
     assert(extension::pen.route(fixture, fixtureRoot, {-1600, 320}, desktop, MD_BUTTON, 0, 1) == 1);
     extension::cancelSource(sibling);
@@ -466,9 +502,9 @@ int main() {
     front = other;
     assert(local(MD_TEXT, 0, 0) && typed == 1 && fallbacks == 2);
     front = fixtureRoot;
-    top = other;
+    hitRoot = other;
     assert(!local(MD_BUTTON, 0, 1));
-    top = fixtureRoot;
+    hitRoot = fixtureRoot;
     desktopVisible = false;
     assert(!local(MD_BUTTON, 0, 1));
     desktopVisible = true;
@@ -483,9 +519,9 @@ int main() {
     location = {680, 350};
     assert(clicks == 1 && !md_borrowing_pointer());
     assert(local(MD_BUTTON, 1, 1));
-    top = other;
+    hitRoot = other;
     assert(!local(MD_MOVE, 0, 0));
-    top = fixtureRoot;
+    hitRoot = fixtureRoot;
     assert(!md_borrowing_pointer() && clicks == 2 && seenUps == 2 && post == 1);
     assert(local(MD_BUTTON, 2, 1));
     extension::cancel();
@@ -505,12 +541,12 @@ int main() {
         penEvents.clear();
     }
     assert(pen.route(fixture, fixtureRoot, {-1710, 435}, desktop, MD_BUTTON, 0, 1) == 1);
-    top = other;
+    hitRoot = other;
     assert(pen.route(fixture, fixtureRoot, {-1700, 440}, desktop, MD_MOVE, 0, 0) == 0);
     assert(penEvents.back().penInfo.pointerInfo.pointerFlags & POINTER_FLAG_CANCELED);
     assert(cursor.x == 200 && cursor.y == 320);
     driving = false;
-    top = fixtureRoot;
+    hitRoot = fixtureRoot;
     location = {140, 155};
     assert(local(MD_MOVE, 0, 0) && md_borrowing_pointer());
     assert(cursor.x == -1910 && cursor.y == 355);
@@ -533,11 +569,11 @@ int main() {
     md_hover_state(fixture, 1);
     assert(!md_borrowing_pointer() && cursor.x == 200 && cursor.y == 320);
     assert(local(MD_MOVE, 0, 0));
-    top = other;
+    hitRoot = other;
     tick += 110;
     md_poll_pointer();
     assert(!md_borrowing_pointer());
-    top = fixtureRoot;
+    hitRoot = fixtureRoot;
     assert(local(MD_MOVE, 0, 0));
     tick += 810;
     md_poll_pointer();

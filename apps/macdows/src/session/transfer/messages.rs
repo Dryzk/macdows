@@ -201,15 +201,31 @@ impl<D: Desktop> Session<D> {
                 // The viewer may be finishing our own title click when the
                 // physical mouse has already re-entered the content area.
                 // Only an explicit Reclaim from the viewer changes ownership.
-                let direct =
-                    matches!(self.role,Role::Drive(a) if a.direct.is_some_and(|c|c.id==id));
+                let contact = match self.role {
+                    Role::Drive(driver) => driver.direct.map(|c| c.id),
+                    _ => None,
+                };
+                // A late pointer packet for a sibling must not move the
+                // hardware off the current owner. A real takeover arrives
+                // as Reclaim first. Text still belongs to the focused view.
+                if self.d.controller_pointer()
+                    && contact.is_some_and(|active| active != id)
+                    && matches!(
+                        input,
+                        None | Some(Input::Button(_, true) | Input::Scroll(..))
+                    )
+                {
+                    route_burst("window-stale-contact");
+                    return;
+                }
+                let direct = contact == Some(id);
                 if direct && input.is_none() {
                     return;
                 }
                 let Some(o) = &mut self.out else {
                     return;
                 };
-                if id != o.id || !o.detached || !o.presented || !o.parked {
+                if id != o.id || !o.can_point() {
                     return;
                 }
                 // Moving a window to a different DPI can resize its native
@@ -275,7 +291,7 @@ impl<D: Desktop> Session<D> {
                     o.caret.refresh();
                 }
                 if matches!(input, Some(Input::Scroll(..))) {
-                    wheel_route(if sent {
+                    route_burst(if sent {
                         "scroll-window"
                     } else {
                         "scroll-rejected"

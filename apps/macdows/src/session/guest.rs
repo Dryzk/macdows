@@ -132,10 +132,10 @@ impl<D: Desktop> Session<D> {
                 if let Some(id) = self.hit_portal(p) {
                     g.last_motion = Instant::now();
                     g.pending_shift = None;
-                    wheel_route("scroll-over-view");
+                    route_burst("scroll-over-view");
                     self.visit(id, |s| s.view_send(p, Some(input)));
                 } else {
-                    wheel_route("scroll-desktop");
+                    route_burst("scroll-desktop");
                     self.d.input(p, g.injected, Some(&input));
                 }
             }

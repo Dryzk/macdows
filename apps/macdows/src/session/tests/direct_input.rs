@@ -200,6 +200,26 @@ fn a_real_second_mouse_press_immediately_reclaims_the_viewer() {
 }
 
 #[test]
+fn a_transparent_corner_transfers_the_last_position_without_reentering_the_source() {
+    let mut p = Pair::new(false, Edge::Left);
+    p.a.d.controller = true;
+    p.a.d.native_content = true;
+    let (source, view) = point_at_original(&mut p);
+    p.until(|p| p.a.d.direct);
+    let corner = Point::new(source.right() - 1, source.bottom() - 1);
+    p.a.d.covered = true;
+    p.a.d.hardware = corner;
+    thread::sleep(Duration::from_millis(42));
+    p.until(|p| !p.a.d.direct && p.b.d.hardware.distance(source.map(corner, view)) <= 2);
+    assert!(p.a.d.captured && p.a.d.targets.is_empty());
+    p.a.d.covered = false;
+    p.steer(Point::new(view.x + view.w / 2, view.y + 12));
+    p.until(|p| p.a.d.targets.iter().any(|(_, _, input)| input.is_none()));
+    assert!(!p.a.d.direct && p.a.d.captured);
+    p.back();
+}
+
+#[test]
 fn obscuring_either_end_switches_out_of_direct_mode() {
     for viewer in [true, false] {
         let mut p = Pair::new(false, Edge::Left);
@@ -247,21 +267,31 @@ fn native_hover_renews_but_leaves_when_hidden_without_mouse_movement() {
         let view = p.b.d.visible.unwrap().0;
         let point = Point::new(view.x + 120, view.y + 155);
         p.b.d.hardware = point;
-        p.until(|p| p.a.d.hover_events.iter().any(|e| e.is_some()));
-        p.until(|p| p.a.d.renewals > 0);
+        // A hover from the drop position can already be in flight when
+        // p.back() completes. Start counting at the requested test point.
+        let expected = view.map(point, EDITOR.at(0, 0));
+        p.until(|p| {
+            p.a.d
+                .hover_events
+                .last()
+                .is_some_and(|e| e.is_some_and(|at| at.distance(expected) <= 2))
+        });
+        let first = p.a.d.hover_events.len();
+        let renewals = p.a.d.renewals;
+        p.until(|p| p.a.d.renewals > renewals);
         assert_eq!(p.b.d.shape, 1);
         let id = p.b.view.as_ref().unwrap().id;
-        assert_eq!(p.a.d.hover_events.len(), 1);
+        assert_eq!(p.a.d.hover_events.len(), first);
         assert!(p.a.receive(Msg::Hover(id + 2, None)));
-        assert_eq!(p.a.d.hover_events.len(), 1);
+        assert_eq!(p.a.d.hover_events.len(), first);
         p.b.d.covered = true;
         p.until(|p| p.a.d.hover_events.last() == Some(&None));
         assert_eq!(p.b.d.shape, 0);
         p.b.d.covered = false;
-        p.until(|p| p.a.d.hover_events.len() == 3);
+        p.until(|p| p.a.d.hover_events.len() == first + 2);
         p.until(|p| p.b.d.shape == 1);
         p.b.event(event(true, native::MINIMIZED, 1, 0, ZERO, ""));
-        p.until(|p| p.a.d.hover_events.len() == 4);
+        p.until(|p| p.a.d.hover_events.len() == first + 3);
         assert_eq!(p.a.d.hover_events.last(), Some(&None));
         assert!(p.a.d.targets.is_empty());
     }

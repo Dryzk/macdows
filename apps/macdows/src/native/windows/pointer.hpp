@@ -199,17 +199,18 @@ struct Mouse {
 
 thread_local Mouse mouse;
 
-// The top band has two owners. The viewer moves the window, but the
-// original still handles client tabs, buttons and its context menu. A pen
-// down here can activate a separate WinUI surface before the user releases
-// the mouse. Wait for the corresponding up, then click the verified source
-// with one balanced mouse batch while the control pad is detached.
-struct HeaderTap {
+// A press can outrun the first report identifying a viewer. Defer the
+// short click until the physical button is up, then deliver one balanced
+// batch to the verified window. A drag on the caption stays on the viewer.
+// Native client drags that started before handoff continue via contact.
+inline int startClientDrag(MdSource, HWND, POINT, POINT, MdRect, int);
+
+struct DeferredClick {
     MdSource source{};
     RECT frame{};
     POINT start{};
     int button = -1;
-    bool cancelled = false;
+    bool cancelled = false, client = false;
     ULONGLONG began{};
 
     void clear() { *this = {}; }
@@ -253,6 +254,8 @@ struct HeaderTap {
                 SendInput(1, pair + 1, sizeof(INPUT));
             }
             result = sent == 2;
+            if (result && which == 1)
+                md_expect_menu();
         }
         if (!md_direct_end())
             return 0;
@@ -264,12 +267,16 @@ struct HeaderTap {
             if (kind != MD_BUTTON || !b || a < 0 || a > 1 || !md_pad_active())
                 return -1;
             auto r = bounds(root);
-            if (p.y < r.top || p.y - r.top >= scaled(root, 37))
+            if (!PtInRect(&r, p))
+                return -1;
+            const bool inBody = p.y - r.top >= scaled(root, 37);
+            if (inBody && a != 1 && !md_native_content(s))
                 return -1;
             if (!md_unlocked() || !atRoot(root, p, slot))
                 return 0;
             source = s;
             button = a;
+            client = inBody;
             start = p;
             frame = r;
             began = GetTickCount64();
@@ -281,9 +288,17 @@ struct HeaderTap {
         }
         auto now = bounds(root);
         int slop = scaled(root, 5);
-        if (!EqualRect(&now, &frame) || abs(p.x - start.x) > slop || abs(p.y - start.y) > slop ||
-            !atRoot(root, p, slot) || GetTickCount64() - began > 15000)
+        if (!EqualRect(&now, &frame) || !atRoot(root, p, slot) || GetTickCount64() - began > 15000)
             cancelled = true;
+        if (abs(p.x - start.x) > slop || abs(p.y - start.y) > slop) {
+            if (!cancelled && client && kind == MD_MOVE && atRoot(root, start, slot)) {
+                const POINT from = start;
+                const int which = button;
+                clear();
+                return startClientDrag(s, root, from, p, slot, which);
+            }
+            cancelled = true;
+        }
         if (kind == MD_MOVE)
             return 1;
         if (kind == MD_SCROLL)
@@ -301,7 +316,7 @@ struct HeaderTap {
     }
 };
 
-thread_local HeaderTap header;
+thread_local DeferredClick deferred;
 
 // When the Windows mouse itself is controlling the Mac, it is already
 // occupied. A separate system pointer delivers a real pen contact instead
@@ -402,18 +417,24 @@ struct Pen {
 
 thread_local Pen pen;
 
+inline int startClientDrag(MdSource s, HWND root, POINT from, POINT to, MdRect slot, int button) {
+    if (pen.button >= 0 || pen.route(s, root, from, slot, MD_BUTTON, button, 1) != 1)
+        return 0;
+    return pen.route(s, root, to, slot, MD_MOVE, 0, 0);
+}
+
 inline bool contact() {
-    return mouse.buttons || pen.button >= 0 || header.button >= 0;
+    return mouse.buttons || pen.button >= 0 || deferred.button >= 0;
 }
 
 inline bool busyOther(MdSource s) {
     return (mouse.buttons && !same(s, mouse.source)) || (pen.button >= 0 && !same(s, pen.source)) ||
-           (header.button >= 0 && !same(s, header.source));
+           (deferred.button >= 0 && !same(s, deferred.source));
 }
 
 inline void cancelSource(MdSource s) {
-    if (same(s, header.source))
-        header.clear();
+    if (same(s, deferred.source))
+        deferred.clear();
     if (same(s, mouse.source))
         mouse.finish();
     if (same(s, pen.source))
@@ -421,7 +442,7 @@ inline void cancelSource(MdSource s) {
 }
 
 void cancel() {
-    header.clear();
+    deferred.clear();
     mouse.finish();
     pen.finish();
 }
@@ -435,7 +456,8 @@ int md_over_source(MdSource s, MdPoint p) {
     MdRect slot{};
     if (!md_windows_slot(&slot))
         return 0;
-    if (extension::busyOther(s) || (!extension::contact() && !exposeSource(s, {p.x, p.y}, slot, false)))
+    if (!md_display_source(s) || extension::busyOther(s) ||
+        (!md_direct_active() && !extension::contact() && !exposeSource(s, {p.x, p.y}, slot, false)))
         return 0;
     return extension::atRoot(checked(s), {p.x, p.y}, slot);
 }
@@ -472,9 +494,9 @@ int md_frame_hit(MdSource s, MdPoint local) {
 
 void md_poll_pointer() {
     extension::mouse.poll();
-    auto &header = extension::header;
-    if (header.button >= 0 && (!md_pad_active() || GetTickCount64() - header.began > 15000))
-        header.clear();
+    auto &deferred = extension::deferred;
+    if (deferred.button >= 0 && (!md_pad_active() || GetTickCount64() - deferred.began > 15000))
+        deferred.clear();
     auto &pen = extension::pen;
     if (pen.button >= 0 && GetTickCount64() - pen.last > 15000)
         pen.finish();
@@ -495,6 +517,8 @@ int md_local_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, c
                 (!extension::contact() && !exposeSource(s, p, slot, kind != MD_MOVE)))
                 return 0;
             int ret = extension::mouse.send(s, root, p, slot, kind, a, b);
+            if (ret == 1 && kind == MD_BUTTON && a == 1)
+                md_menu_point(s, {int(p.x), int(p.y)});
             if (ret >= 0)
                 return ret;
         } else if (kind == MD_KEY && GetForegroundWindow() == root && md_unlocked()) {

@@ -70,7 +70,19 @@ BOOL discard(HIMC im, DWORD action, DWORD type, DWORD) {
 }
 
 HWND captured{};
-bool menu = false;
+bool menu = false, xamlPopup = false;
+
+HWND relativeWindow(HWND w, UINT kind) {
+    if (kind == GW_OWNER && w == menuPopup)
+        return origin;
+    return (xamlPopup && kind == GW_HWNDPREV && w == origin) ? menuPopup : nullptr;
+}
+
+int windowClass(HWND w, wchar_t *name, int size) {
+    assert(w == menuPopup && size > 40);
+    return swprintf_s(name, size, L"Xaml_WindowedPopupClass");
+}
+
 bool busy = false, denied = false, locked = false, noFocus = false;
 int buttons = 0;
 unsigned remembered = 0;
@@ -96,7 +108,11 @@ SHORT keyState(int key) {
     return 0;
 }
 
+constexpr RECT entire{-2560, 0, 2560, 1440};
+RECT clippedArea = entire;
+
 BOOL clip(const RECT *r) {
+    clippedArea = r ? *r : entire;
     // Reproduce the Windows rule that confinement moves a cursor that
     // was outside the requested rectangle to the closest point inside.
     if (r) {
@@ -225,6 +241,27 @@ int md_unlocked() {
     return !model::locked;
 }
 
+int md_windows_slot(MdRect *r) {
+    *r = {-2560, 0, 2560, 1440};
+    return 1;
+}
+
+int md_slot_active(MdRect) {
+    return 1;
+}
+
+void md_menu_point(MdSource, MdPoint) {
+}
+
+int md_display_source(MdSource src) {
+    return src.pid == 23 && src.window == 0x7070;
+}
+
+int md_bounds_of(MdSource src, MdRect *r) {
+    *r = {-1900, 310, 1000, 780};
+    return md_display_source(src);
+}
+
 int md_over_source(MdSource, MdPoint) {
     ++unexpectedCalls;
     return 1;
@@ -280,14 +317,21 @@ MdScreen md_display() {
 #define GetWindowThreadProcessId model::owner
 #define GetGUIThreadInfo model::guiInfo
 #define GetWindowLongPtrW model::styleOf
-#define GetWindow(w, f) ((w) == model::menuPopup ? model::origin : nullptr)
-#define GetClassNameW(w, n, k) (assert(false), 0)
+#define GetWindow model::relativeWindow
+#define GetClassNameW model::windowClass
+
+static HRESULT popupAttributes(HWND h, DWORD tag, PVOID, DWORD) {
+    assert(h == model::menuPopup && tag == DWMWA_CLOAKED);
+    return E_FAIL;
+}
+
+#define DwmGetWindowAttribute popupAttributes
 #define GetAncestor(w, kind) (w)
 #define GetTickCount64() model::tick
 #define GetCursorPos(p) (*(p) = model::position, TRUE)
 #define SetCursorPos(x, y) (model::rebases++, model::position = POINT{x, y}, TRUE)
 #define ClipCursor model::clip
-#define GetClipCursor(p) FALSE
+#define GetClipCursor(p) (*(p) = model::clippedArea, TRUE)
 #define SetFocus(h) (model::noFocus ? nullptr : (model::focus = (h)))
 #define InvalidateRect(...) TRUE
 #define GetAsyncKeyState model::keyState
@@ -559,6 +603,98 @@ static void testDelayedKeyboard() {
          "passed");
 }
 
+static void testSiblingReturn() {
+    using namespace model;
+    events.clear();
+    st.direct = st.active = true;
+    foreground = focus = origin;
+    const MdSource src{0x7070, 23};
+    tick += 1100;
+    st.keyboard = {};
+    md_interacting(src);
+    const auto before = restoredPad;
+    buttons = MD_RIGHT;
+    md_delta();
+    buttons = 0;
+    tick += 105;
+    md_delta();
+    assert(!md_pad_menu(src));
+    assert(foreground == origin && restoredPad == before);
+    xamlPopup = true;
+    tick += 200;
+    md_delta();
+    assert(md_pad_menu(src) && !md_pad_menu({0x7072, 23}));
+    assert(foreground == origin && restoredPad == before);
+    xamlPopup = false;
+    tick += 50;
+    md_delta();
+    assert(!md_pad_menu(src));
+    assert(foreground == pad && restoredPad == before + 1);
+    md_interacting({0x7072, 23});
+    const auto previousEdits = resumedEditing;
+    foreground = origin;
+    md_delta();
+    assert(foreground == pad && restoredPad == before + 2);
+    assert(resumedEditing == previousEdits);
+    for (auto e : events)
+        assert(e.kind != MD_BLUR);
+    tick += 720;
+    foreground = origin;
+    expectedViewer = MD_PAD;
+    md_delta();
+    expectedViewer = MD_VIEW;
+    assert(!events.empty() && events.back().kind == MD_BLUR);
+    foreground = pad;
+    events.clear();
+    st.direct = false;
+    md_interacting(src);
+    puts("Win focus: delayed sibling activation, expired owner and asynchronous XAML menu passed");
+}
+
+static void testConfinedContent() {
+    using namespace model;
+    foreground = focus = pad;
+    st.focused = st.active = true;
+    st.clipped = st.direct = false;
+    st.anchor = {1280, 1300};
+    clippedArea = entire;
+    const MdSource src{0x7070, 23};
+    md_interacting({0x7072, 23});
+    assert(md_direct_begin(src, {-1600, 740}));
+    md_delta();
+    assert(st.pointed.window == src.window && st.source.window == 0x7072);
+    buttons = MD_LEFT;
+    md_delta();
+    assert(st.source.window == src.window);
+    buttons = 0;
+    md_delta();
+    assert(md_direct_end() && !st.pointed.window);
+    puts("Win hover: retained editor through hover, activated new source only at press");
+    for (int i = 0; i < 64; i++) {
+        assert(md_direct_begin(src, {-1600, 740}));
+        assert(st.confined && md_direct_active());
+        assert(position.x == -1600 && position.y == 740);
+        assert(clippedArea.left == -1900 && clippedArea.right == -900);
+        assert(clippedArea.top == 310 && clippedArea.bottom == 1090);
+        auto delta = md_delta();
+        assert(delta.x == 0 && delta.y == 0 && position.x == -1600);
+        assert(md_direct_end());
+        assert(!st.confined && !md_direct_active() && EqualRect(&clippedArea, &entire));
+        assert(position.x == 1280 && position.y == 1300);
+    }
+    const auto before = rebases;
+    assert(!md_direct_begin(src, {12, 14}));
+    assert(rebases == before);
+    assert(!st.confined && !st.direct && position.x == 1280);
+    assert(md_direct_begin(src, {-1600, 740}));
+    RECT foreign = {-1780, 600, -1100, 920};
+    clippedArea = foreign;
+    assert(md_direct_end());
+    assert(EqualRect(&clippedArea, &foreign));
+    clippedArea = entire;
+    puts("Win native pointer: 64 hover visits, clip bounds, no jump and foreign clip preserved");
+}
+
 int main() {
     using namespace model;
     surface->view = viewer;
@@ -612,15 +748,17 @@ int main() {
     testDirectKeyboard();
     testInitialKeyboard();
     testDelayedKeyboard();
+    testConfinedContent();
+    testSiblingReturn();
 
     // A nested message may belong to a sibling HWND. Its event must carry
     // its own transfer number and must not change the caller's selection.
-    HWND sibling = reinterpret_cast<HWND>(uintptr_t(0x7070));
-    windows[8].view = sibling;
+    HWND otherView = reinterpret_cast<HWND>(uintptr_t(0x7070));
+    windows[8].view = otherView;
     windows[8].token = 8;
     expectedViewer = 8;
     auto *selected = surface;
-    assert(windowProc(sibling, WM_CLOSE, 0, 0) == 0);
+    assert(windowProc(otherView, WM_CLOSE, 0, 0) == 0);
     assert(events.back().kind == MD_DISMISS && surface == selected);
     expectedViewer = MD_VIEW;
     windows.erase(8);

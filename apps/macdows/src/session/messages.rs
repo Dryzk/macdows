@@ -134,7 +134,7 @@ impl<D: Desktop> Session<D> {
             Msg::FocusView(seq, id, point) => {
                 if let Role::Guest(mut guest) = self.role
                     && seq == guest.seq
-                    && self.select_portal(id)
+                    && guest.surface.is_some_and(|(current, _)| current == id)
                 {
                     self.focus_direct(&mut guest, id, point);
                     self.role = Role::Guest(guest);

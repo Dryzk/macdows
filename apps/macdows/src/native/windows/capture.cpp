@@ -22,44 +22,7 @@ using namespace winrt::Windows::Graphics::DirectX;
 using namespace winrt::Windows::Graphics::DirectX::Direct3D11;
 constexpr auto format = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 
-// WGC can composite menus clipped to the selected window starting with
-// Windows 11 24H2. Never expand the capture to the entire display. Inspect
-// only covering popup ownership; no text or pixels are read from siblings.
-bool ownedPopup(HWND root) {
-    RECT frame{};
-    if (!GetWindowRect(root, &frame))
-        return false;
-    bool found = false;
-    HWND prior = GetWindow(root, GW_HWNDPREV);
-    for (int n = 0; prior && n < 256; n++, prior = GetWindow(prior, GW_HWNDPREV)) {
-        if (!IsWindowVisible(prior) || IsIconic(prior))
-            continue;
-        RECT r{}, overlap{};
-        if (!GetWindowRect(prior, &r) || !IntersectRect(&overlap, &r, &frame))
-            continue;
-        DWORD cloaked{};
-        if (SUCCEEDED(DwmGetWindowAttribute(prior, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) &&
-            cloaked)
-            continue;
-        if (!attached::secondary(root, prior))
-            return false;
-        found = true;
-    }
-    return found && !prior;
-}
-
-template <class T> bool configureSecondary(T const &s, bool enable) {
-    if constexpr (requires { s.IncludeSecondaryWindows(enable); }) {
-        try {
-            s.IncludeSecondaryWindows(enable);
-            return true;
-        } catch (...) {
-        }
-    }
-    return false;
-}
-
-struct Camera {
+struct WindowReader {
     HWND window{};
     MdSource owner{};
     HDC memory{};
@@ -68,8 +31,7 @@ struct Camera {
     int dibw{}, dibh{};
     ULONGLONG last{};
     bool gpu = false, preview = false, attempted = false, delivered = false;
-    bool secondary = false, unsupported = false;
-    ULONGLONG checkedPopup = 0;
+    MdPixels latest{};
     com_ptr<ID3D11Device> device;
     com_ptr<ID3D11DeviceContext> ctx;
     com_ptr<ID3D11Texture2D> staging;
@@ -83,13 +45,15 @@ struct Camera {
     void start(HWND hwnd) {
         if (!GraphicsCaptureSession::IsSupported())
             throw hresult_error(E_NOTIMPL);
-        check_hresult(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
-                                        D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
-                                        device.put(), nullptr, ctx.put()));
-        auto dxgi = device.as<IDXGIDevice>();
-        com_ptr<IInspectable> obj;
-        check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dxgi.get(), obj.put()));
-        interop = obj.as<IDirect3DDevice>();
+        if (!interop) {
+            check_hresult(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                                            D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
+                                            D3D11_SDK_VERSION, device.put(), nullptr, ctx.put()));
+            auto dxgi = device.as<IDXGIDevice>();
+            com_ptr<IInspectable> obj;
+            check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dxgi.get(), obj.put()));
+            interop = obj.as<IDirect3DDevice>();
+        }
         auto api = get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
         check_hresult(api->CreateForWindow(hwnd, guid_of<GraphicsCaptureItem>(), put_abi(item)));
         size = item.Size();
@@ -105,6 +69,9 @@ struct Camera {
     }
 
     void free_bitmap() {
+        // An off-screen fallback can replace the latest surface while an
+        // older GPU resource remains mapped. Never retain a freed DIB.
+        latest = {};
         if (memory && old)
             SelectObject(memory, old);
         if (bmp)
@@ -162,7 +129,15 @@ struct Camera {
         return 1;
     }
 
-    int read(MdPixels *out) {
+    int refresh() {
+        MdPixels frame{};
+        int result = readSurface(&frame);
+        if (result > 0)
+            latest = frame;
+        return result;
+    }
+
+    int readSurface(MdPixels *out) {
         DWORD pid = 0;
         if (!GetWindowThreadProcessId(window, &pid) || pid != owner.pid)
             return -1;
@@ -191,28 +166,6 @@ struct Camera {
         }
         if (gpu) {
             try {
-                const bool parked = md_display_source(owner) != 0;
-                ULONGLONG check = GetTickCount64();
-                if (!unsupported && ((parked && check - checkedPopup >= 55) || secondary)) {
-                    checkedPopup = check;
-                    bool needed = parked && ownedPopup(window);
-                    if (secondary != needed) {
-                        if (!configureSecondary(session, needed)) {
-                            if (secondary)
-                                return -1;
-                            unsupported = true;
-                        } else {
-                            secondary = needed;
-                            // Discard frames queued with the previous scope.
-                            for (int n = 0; n < 2; n++) {
-                                auto oldFrame = pool.TryGetNextFrame();
-                                if (!oldFrame)
-                                    break;
-                                oldFrame.Close();
-                            }
-                        }
-                    }
-                }
                 if (next(out) == 1) {
                     last = GetTickCount64();
                     delivered = true;
@@ -233,11 +186,18 @@ struct Camera {
         return 0;
     }
 
-    int next(MdPixels *out) {
+    void unmap() {
         if (mapped) {
             ctx->Unmap(staging.get(), 0);
             mapped = false;
+            latest = {};
         }
+    }
+
+    int next(MdPixels *out) {
+        // The previously returned image is still needed when a menu opens
+        // or closes over a stationary window. Retain its mapping until a
+        // replacement is available instead of copying every normal frame.
         auto frame = pool.TryGetNextFrame();
         if (!frame)
             return 0;
@@ -246,6 +206,7 @@ struct Camera {
             return -1;
         if (sz.Width != size.Width || sz.Height != size.Height) {
             frame.Close();
+            unmap();
             staging = nullptr;
             size = sz;
             pool.Recreate(interop, format, 2, size);
@@ -264,6 +225,7 @@ struct Camera {
             desc.MiscFlags = 0;
             check_hresult(device->CreateTexture2D(&desc, nullptr, staging.put()));
         }
+        unmap();
         ctx->CopyResource(staging.get(), tex.get());
         frame.Close();
         D3D11_MAPPED_SUBRESOURCE data{};
@@ -274,7 +236,7 @@ struct Camera {
         return 1;
     }
 
-    ~Camera() {
+    ~WindowReader() {
         free_bitmap();
         if (mapped)
             ctx->Unmap(staging.get(), 0);
@@ -290,6 +252,8 @@ struct Camera {
         }
     }
 };
+
+#include "popup_capture.hpp"
 } // namespace
 
 void *md_camera(MdSource src) {
@@ -315,6 +279,25 @@ void *md_camera(MdSource src) {
         return nullptr;
     }
 }
+
+#ifdef MD_DESKTOP_TEST
+extern "C" int md_test_popup_state(void *camera) {
+    auto &c = *static_cast<Camera *>(camera);
+    if (c.owner.pid != GetCurrentProcessId())
+        return -1;
+    int state = int(c.gpu) + 2 * int(!c.layers.empty()) + 4 * int(c.showing);
+    if (c.layers.size() == 1) {
+        const RECT base = Camera::visibleFrame(c.window), menu = c.layers.front().frame;
+        RECT visible{};
+        POINT at{(menu.left + menu.right) / 2, (menu.top + menu.bottom) / 2};
+        if (IntersectRect(&visible, &menu, &base) && EqualRect(&visible, &menu))
+            state |= 8;
+        if (attached::secondary(c.window, GetAncestor(WindowFromPoint(at), GA_ROOT)))
+            state |= 16;
+    }
+    return state;
+}
+#endif
 
 int md_next_frame(void *camera, MdPixels *frame) {
     try {

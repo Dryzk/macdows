@@ -24,6 +24,14 @@ impl<D: Desktop> Session<D> {
         if self.d.place(o.src, o.size, Placement::Park) {
             o.parked = true;
             o.checked = Instant::now();
+            if o.state.notify_restore
+                && self
+                    .d
+                    .geometry(o.src)
+                    .is_some_and(|r| on_display(r, self.here.screen, self.slot))
+            {
+                o.confirm_restore(&self.link);
+            }
         } else if self.slot.is_none() {
             self.failed(id);
         }
@@ -59,6 +67,7 @@ impl<D: Desktop> Session<D> {
             }
             let dpi = state::scale(&self.d, o.src, self.here.screen.scale);
             o.measured(r, dpi, 0, &self.link);
+            o.confirm_restore(&self.link);
             return;
         }
         // A queued native move can run after the initial SetWindowPos.
@@ -118,6 +127,9 @@ impl<D: Desktop> Session<D> {
     }
 
     fn update_view(&mut self) {
+        if let Some(v) = &mut self.view {
+            v.expire_restore();
+        }
         self.poll_hover();
         if let Some(v) = &mut self.view
             && let Some(f) = self.link.frame_for(v.id)

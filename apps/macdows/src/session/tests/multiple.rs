@@ -176,6 +176,87 @@ fn both_mice_can_alternate_between_live_windows_without_losing_the_first_click()
 }
 
 #[test]
+fn hardware_follows_alternating_native_windows_and_keeps_the_viewer_on_the_mac() {
+    let (mut p, first, second) = two(false);
+    p.a.d.controller = true;
+    p.a.d.native_content = true;
+    let slot = display_for(&p);
+    p.a.slot = Some(slot);
+    let left = EDITOR.at(slot.x + 50, slot.y + 120);
+    let right = EDITOR.at(slot.x + 780, slot.y + 120);
+    p.a.d.previous = Some(left);
+    p.a.d.foreground = Some(right);
+    let positions = [(first, left, 80), (second, right, 800)];
+    for (id, _, x) in positions {
+        p.b.visit(id, |side| {
+            let view = side.view.as_mut().unwrap();
+            view.rect = view.rect.at(x, 160);
+            side.d.show(view.rect, ViewState::Window, "");
+        });
+    }
+    p.enter();
+    for (index, button) in [(0, 1), (1, 1), (0, 2), (1, 2)] {
+        let (id, original, x) = positions[index];
+        let at = Point::new(x + 180, 310);
+        p.steer(at);
+        p.until(|p| p.a.d.direct && p.a.out.as_ref().unwrap().id == id);
+        let Role::Guest(g) = p.b.role else {
+            unreachable!()
+        };
+        let (current, rect) = g.surface.unwrap();
+        assert_eq!(current, id);
+        assert!(rect.map(at, original).distance(p.a.d.hardware) <= 2);
+
+        // A physical move without a press is what drives real hover effects.
+        let to = Point::new(original.x + 202, original.y + 172);
+        p.a.d.hardware = to;
+        p.until(|p| p.b.d.hardware.distance(original.map(to, rect)) <= 1);
+        let before = p.b.d.focus_requests.len();
+        p.a.d.buttons = button;
+        p.until(|p| p.b.d.focus_requests.len() == before + 1);
+        p.a.d.buttons = 0;
+        assert!(p.a.step() && p.b.step());
+        assert!(p.a.d.direct && p.a.d.captured);
+        assert!(
+            matches!(p.b.role,Role::Guest(g) if g.buttons==0 && g.keyboard == ime::Target::View(id))
+        );
+        assert_eq!(p.b.view.as_ref().unwrap().id, id);
+
+        // A late focus report from a sibling must leave the live editor alone.
+        let old = positions[index ^ 1].0;
+        let delivered = p.a.d.targets.len();
+        for stale in [
+            None,
+            Some(Input::Button(0, true)),
+            Some(Input::Button(0, false)),
+            Some(Input::Scroll(120, 0)),
+        ] {
+            assert!(p.a.receive(Msg::Point(old, 32000, 32000, stale)));
+        }
+        assert_eq!(p.a.d.targets.len(), delivered);
+        assert_eq!(p.a.out.as_ref().unwrap().id, id);
+        assert!(p.a.d.direct);
+        assert!(p.b.receive(Msg::FocusView(g.seq, old, at)));
+        assert_eq!(p.b.view.as_ref().unwrap().id, id);
+        assert!(matches!(p.b.role,Role::Guest(g) if g.keyboard == ime::Target::View(id)));
+        let edge = Point::new(
+            if index == 0 {
+                original.right() - 1
+            } else {
+                original.x + 1
+            },
+            to.y,
+        );
+        p.a.d.hardware = edge;
+        p.until(|p| !p.a.d.direct && p.b.d.hardware.distance(original.map(edge, rect)) <= 1);
+        assert!(p.a.d.captured);
+        assert!(clicks(&p).is_empty());
+        assert_eq!(p.a.window_list().len(), 2);
+    }
+    p.back();
+}
+
+#[test]
 fn a_rejected_down_does_not_create_a_stray_release_or_block_the_next_window() {
     let (mut p, first, second) = two(false);
     p.a.d.refuse_down = Some(WINDOW);

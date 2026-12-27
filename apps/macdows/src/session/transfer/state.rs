@@ -27,9 +27,16 @@ pub(super) struct Origin {
     waking: Option<Instant>,
     minimizing: Option<Instant>,
     restore_after_minimize: bool,
+    pub(super) notify_restore: bool,
     minimized_by_viewer: bool,
     closing: Option<Instant>,
     checked: Option<Instant>,
+}
+
+impl Origin {
+    pub(super) fn input_ready(&self) -> bool {
+        !self.asleep && !self.notify_restore && self.minimizing.is_none()
+    }
 }
 
 #[derive(Default)]
@@ -38,6 +45,7 @@ pub(super) struct Viewer {
     sent: Option<Instant>,
     reply: Option<(u64, u8)>,
     pub(super) suspended: bool,
+    pub(super) restore: Option<wake::Restore>,
 }
 
 pub(super) fn convert(n: i32, from: i32, to: i32) -> i32 {
@@ -254,10 +262,11 @@ impl<D: Desktop> Session<D> {
     pub(super) fn close_view(&mut self) {
         if let Some(v) = self
             .view
-            .as_ref()
+            .as_mut()
             .filter(|v| v.frame && v.phase == Some(ViewState::Window))
             && self.hand.is_none()
         {
+            v.state.restore = None;
             self.link.send(Msg::CloseSource(v.id));
         }
     }
@@ -346,6 +355,7 @@ impl<D: Desktop> Session<D> {
         o.caret.start(0);
         // Both local and remote minimizes deliver exactly one ViewBlur.
         o.state.asleep = true;
+        o.state.notify_restore = false;
         o.state.waking = None;
         o.state.verify = None;
         let requested = o.state.minimizing.take().is_some();
@@ -465,10 +475,10 @@ impl<D: Desktop> Session<D> {
                 o.state.minimized_by_viewer = false;
                 o.state.waking = None;
                 o.wants_park = true;
+                o.state.notify_restore = true;
                 o.stream = Some(self.d.stream(o.src, id, self.link.video.clone()));
                 o.started = Instant::now();
                 self.park();
-                self.link.send(Msg::SourceMinimized(id, false));
                 true
             }
             Some(false) => true,
@@ -491,6 +501,10 @@ impl<D: Desktop> Session<D> {
             }
         } else if was_suspended && v.minimized {
             self.reveal();
+        } else if v.awaiting_restore()
+            && v.finish_restore(&self.link, self.d.unlocked() && self.d.view_focused())
+        {
+            self.watch_caret();
         }
     }
 }

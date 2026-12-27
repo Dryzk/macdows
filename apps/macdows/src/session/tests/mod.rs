@@ -89,6 +89,7 @@ struct Mock {
     ended_edits: usize,
     continuous: bool,
     controller: bool,
+    native_content: bool,
     native_caption: bool,
     mouse_move: Option<bool>,
     covered: bool,
@@ -152,6 +153,7 @@ impl Mock {
             ended_edits: 0,
             continuous: false,
             controller: false,
+            native_content: false,
             native_caption: false,
             mouse_move: None,
             covered: false,
@@ -263,6 +265,10 @@ impl Desktop for Mock {
 
     fn continuous_pointer(&self) -> bool {
         self.continuous && self.captured
+    }
+
+    fn native_content(&self, _: Source) -> bool {
+        self.native_content
     }
 
     fn controller_pointer(&self) -> bool {

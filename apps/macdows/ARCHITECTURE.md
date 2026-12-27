@@ -31,7 +31,13 @@ The [settings page](src/app/ui/settings.rs) stores the [language](src/app/langua
 4. [state.rs](src/session/transfer/state.rs) coordinates source and viewer state. A minimize pauses capture and preserves the transfer. A close requests normal application shutdown, which the application can veto.
 5. [lifecycle.rs](src/session/transfer/lifecycle.rs) ends the transfer. A temporary conceal during a drag keeps the panel alive. A final hide retires its AppKit panel and invalidates pending images. A new transfer starts with a fresh panel even if the previous one was in the Dock.
 
+[Restore handling](src/session/transfer/wake.rs) keeps the last image available while a minimized application reopens. The source confirms the restored window only after checking its placement. An immediate interaction can wait on that viewer for up to 350 ms. A focus change, another minimize, closure, overflow or timeout discards the pending input.
+
 ## Windows backing windows
+
+The Windows controller keeps browser and ordinary editor clicks on the projected path. Shell and WinUI surfaces require the real system pointer. [Direct input](src/session/direct.rs) checks the latest viewer rectangle and transfer ID, then [the controller](src/native/windows/surface.cpp) verifies the live display, source and physical hit. It confines the pointer to that source until an edge, occlusion, layout change or loss of ownership. Hover alone cannot end an edit. Each native press goes to the original exactly once. Only its focus request crosses the connection. A quick press that precedes viewer discovery can be completed on release by [the pointer adapter](src/native/windows/pointer.hpp).
+
+[Menu capture](src/native/windows/popup_capture.hpp) tracks only verified secondary windows of the selected source. Each layer has its own staging resource and shares the owner's capture device. A recent context click allows a bounded adjustment of a native menu that would otherwise extend beyond the captured window. The last clean source frame remains available while stationary, so dismissing a menu restores it without waiting for application damage. The desktop is never a capture fallback.
 
 [Parking](src/native/windows/parking.hpp) uses the work area of the leased display to minimize source overlap without changing viewer coordinates. [Stacking](src/native/windows/stacking.hpp) can lower a covering transferred sibling behind the requested source. A successful queue operation does not guarantee a hit. The next check must confirm the actual window under the pointer before dispatch. A held gesture belongs to its original source.
 

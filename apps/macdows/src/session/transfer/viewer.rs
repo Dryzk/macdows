@@ -48,7 +48,7 @@ impl<D: Desktop> Session<D> {
             && self.gesture.is_none()
             && self.probe.is_none();
         let Some(v) = &mut self.view else { return };
-        if !available || !v.interactive() || self.d.borrowed() {
+        if !available || !v.interactive() || v.awaiting_restore() || self.d.borrowed() {
             self.hover_point(None);
             return;
         }
@@ -83,9 +83,8 @@ impl<D: Desktop> Session<D> {
             let watch = matches!(input, Some(Input::Button(0, true)))
                 || (v.caret_ticket.is_none()
                     && matches!(input, Some(Input::Text(_) | Input::Key(..))));
-            let msg = v.update(p, input);
-            self.send(msg);
-            if watch {
+            v.send_point(&self.link, p, input);
+            if watch && !v.awaiting_restore() {
                 self.watch_caret();
             }
         }
@@ -122,6 +121,7 @@ impl<D: Desktop> Session<D> {
             && std::mem::take(&mut v.focus)
         {
             v.caret_ticket = None;
+            v.state.restore = None;
             self.link.send(Msg::ViewBlur(v.id));
         }
     }
@@ -141,6 +141,7 @@ impl<D: Desktop> Session<D> {
         v.minimized = minimized;
         v.last_title = None;
         if minimized {
+            v.state.restore = None;
             self.blur_view();
             self.cancel_view_keys();
             self.cancel_presses();
@@ -375,7 +376,7 @@ impl<D: Desktop> Session<D> {
             native::TEXT | native::KEY if !v.focus || matches!(self.role, Role::Drive(_)) => {}
             _ => {
                 let point = if e.kind == native::SCROLL {
-                    wheel_route("scroll-from-view");
+                    route_burst("scroll-from-view");
                     p
                 } else {
                     v.cursor

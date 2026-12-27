@@ -46,7 +46,7 @@ enum {
     MD_PHYSICAL,
     MD_PAUSE_KEYS,
     MD_RELAY_BUTTON,
-    MD_HEADER_RESULT,
+    MD_DEFERRED_RESULT,
     MD_RETURN_RESULT
 };
 
@@ -114,6 +114,12 @@ void md_end_interaction(MdSource s);
 void md_remember_focus(MdSource s);
 void md_resume_edit(MdSource s);
 int md_pad_owns_source(MdSource s);
+int md_native_content(MdSource s);
+int md_pad_menu(MdSource s);
+int md_direct_active(void);
+void md_expect_menu(void);
+void md_menu_point(MdSource s, MdPoint point);
+int md_menu_origin(MdSource s, MdPoint *point);
 void md_end_edit(MdSource s);
 void md_shortcut(int key, int modifiers);
 int md_windows_slot(MdRect *out);

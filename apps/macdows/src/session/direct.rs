@@ -1,8 +1,8 @@
 //! Native round trips. A person can move a Windows window to the Mac,
 //! cross with the Windows mouse, and point at the same application again.
-//! The viewer owns keyboard composition. A Windows hardware click on the
-//! original can take the foreground away from the keyboard controller.
-//! Keep those clicks on the viewer path and project only hover locally.
+//! Keep keyboard composition on the viewer. Shell and XAML content needs
+//! the physical cursor on its exact backing window. Ordinary and browser
+//! fields keep their projected clicks and uninterrupted controller focus.
 
 use super::*;
 
@@ -42,7 +42,7 @@ impl<D: Desktop> Session<D> {
                 self.view
                     .iter()
                     .chain(&self.other_views)
-                    .find(|v| v.id == id)
+                    .find(|v| v.id == id && !v.awaiting_restore())
                     .map(|v| (id, v.rect))
             })
         } else {
@@ -68,8 +68,18 @@ impl<D: Desktop> Session<D> {
 
     pub(super) fn try_source(&mut self, a: &mut Driver) {
         if self.d.controller_pointer() {
-            self.controller_hover(a);
-            return;
+            let native = self.slot.is_some()
+                && a.hover.is_some_and(|(id, portal, stamp)| {
+                    stamp.elapsed() < EXPIRES
+                        && portal.contains(a.path.point())
+                        && self.out.as_ref().is_some_and(|o| {
+                            o.id == id && o.can_point() && self.d.native_content(o.src)
+                        })
+                });
+            if !native {
+                self.controller_hover(a);
+                return;
+            }
         }
         let Some(slot) = self.slot else {
             return;
@@ -84,6 +94,7 @@ impl<D: Desktop> Session<D> {
             || a.direct.is_some()
             || a.buttons != 0
             || a.carried.is_some()
+            || self.other_sources.iter().any(|o| o.held != 0)
             || stamp.elapsed() > EXPIRES
             || a.retry_after > Instant::now()
             || !a.keys.is_empty()
@@ -104,21 +115,36 @@ impl<D: Desktop> Session<D> {
         if !portal.contains(p) {
             return;
         }
-        a.retry_after = Instant::now() + Duration::from_millis(60);
         let Some(actual) = self.d.geometry(o.src) else {
             return;
         };
         let at = portal.map(p, actual);
-        if !slot.contains(at)
-            || !inside_content(actual, at, self.here.screen, self.mac, true)
-            || !self.d.over_source(o.src, at)
-            || !self.d.direct_begin(o.src, at)
-        {
+        if !slot.contains(at) {
             return;
         }
+        if !inside_content(actual, at, self.here.screen, self.mac, true) {
+            if self.d.controller_pointer() {
+                // The viewer owns caption gestures. Keep tab and header
+                // highlights responsive without moving the hardware there.
+                self.controller_hover(a);
+            }
+            return;
+        }
+        let source = o.src;
+        a.retry_after = Instant::now() + Duration::from_millis(60);
+        self.release_hover();
+        if !self.d.over_source(source, at) {
+            route_burst("window-pointer-obscured");
+            return;
+        }
+        if !self.d.direct_begin(source, at) {
+            route_burst("window-pointer-refused");
+            return;
+        }
+        route_event("window-pointer-enter");
         a.direct = Some(Contact {
             id,
-            source: o.src,
+            source,
             actual,
             portal,
             checked: Instant::now(),
@@ -155,6 +181,9 @@ impl<D: Desktop> Session<D> {
                 && self.d.over_source(o.src, at)
                 && self.d.target(o.src, local, 0, None)
             {
+                if o.hovered.is_none() {
+                    route_burst("window-projected-hover");
+                }
                 o.inspect_at(local, self.mac, o.hovered.is_none());
                 o.hovered = Some(local);
                 return;
@@ -164,17 +193,31 @@ impl<D: Desktop> Session<D> {
     }
 
     fn finish_source(&mut self, mut a: Driver, buttons: u8) {
-        a.direct = None;
-        a.hover = None;
-        a.retry_after = Instant::now() + Duration::from_millis(72);
+        let old = a.direct.take().map(|c| c.id);
+        // A fresh report can already point to the next viewer. Keep it
+        // through the return so the next window need not wait for a heartbeat.
+        let next = a.hover.filter(|(id, rect, stamp)| {
+            self.d.controller_pointer()
+                && Some(*id) != old
+                && buttons == 0
+                && rect.contains(a.path.point())
+                && stamp.elapsed() < EXPIRES
+        });
+        a.hover = next;
+        a.retry_after = Instant::now() + Duration::from_millis(if next.is_some() { 0 } else { 72 });
         // Any physically held buttons belong to the native gesture. Do not
         // begin a drag on the other desktop until that gesture is over.
         a.buttons = buttons;
-        a.last_button_event = Some(Instant::now());
+        a.last_button_event = next.is_none().then(Instant::now);
         self.role = Role::Drive(a);
         if !self.d.direct_end() {
             route_event("direct-return-failed");
             self.stop_motion(true);
+        } else if let Some((id, _, _)) = next {
+            self.select_source(id);
+            route_event("window-pointer-switch");
+        } else {
+            route_event("window-pointer-exit");
         }
     }
 
@@ -214,8 +257,19 @@ impl<D: Desktop> Session<D> {
             self.finish_source(a, buttons);
             return;
         }
+        let mut exit =
+            buttons == 0 && !inside_content(c.actual, p, self.here.screen, self.mac, false);
         if c.checked.elapsed() >= VERIFY {
-            if self.d.geometry(c.source) != Some(c.actual) || !self.d.over_source(c.source, p) {
+            if buttons == 0 && self.d.controller_pointer() && !self.d.native_content(c.source) {
+                // A transient editor menu has closed. Restore projected
+                // clicks before the next edit, leaving the gesture balanced.
+                exit = true;
+            }
+            // A transparent DWM corner can already miss the source. Still
+            // project the last position before releasing an unpressed cursor.
+            if self.d.geometry(c.source) != Some(c.actual)
+                || (!exit && !self.d.over_source(c.source, p))
+            {
                 self.finish_source(a, buttons);
                 return;
             }
@@ -263,9 +317,7 @@ impl<D: Desktop> Session<D> {
         c.buttons = buttons;
         // A click can deactivate the macOS fallback keyboard panel.
         // Restore it on release. The continuous trackpad path never enters here.
-        if (self.mac && released)
-            || (!inside_content(c.actual, p, self.here.screen, self.mac, false) && buttons == 0)
-        {
+        if (self.mac && released) || exit {
             self.finish_source(a, 0);
             return;
         }

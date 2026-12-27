@@ -31,10 +31,17 @@ impl<D: Desktop> Session<D> {
             || !g
                 .surface
                 .is_some_and(|(owner, r)| owner == id && r.contains(p))
-            || !self.on_view(p)
+            || self.hit_portal(p) != Some(id)
         {
             self.block_keys(g);
             return;
+        }
+        // Changing the native target ends the previous window's composition.
+        // Do this only after verifying the latest advertised viewer and hit.
+        if self.view.as_ref().is_some_and(|v| v.id != id) {
+            self.release_keys(g);
+            self.blur_view();
+            self.select_portal(id);
         }
         let Some(v) = &mut self.view else { return };
         if !v.focus {

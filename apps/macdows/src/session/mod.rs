@@ -53,9 +53,9 @@ fn route_event(label: &'static str) {
         );
     }
 }
-// Report only that the path was used, once per wheel burst. Never log a
-// wheel amount, direction, device, position or target.
-fn wheel_route(label: &'static str) {
+// Only report which path was used, once per burst. Never record amounts,
+// direction, devices, position, source identity or event contents.
+fn route_burst(label: &'static str) {
     if route_start().is_none() {
         return;
     }

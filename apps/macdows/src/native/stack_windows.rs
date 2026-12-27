@@ -9,8 +9,20 @@ use windows_sys::Win32::{
 };
 
 unsafe extern "C" {
+    fn md_test_popup_owner(src: Source) -> i32;
+    fn md_menu_point(src: Source, point: Point);
+    fn md_test_popup_state(camera: *mut std::ffi::c_void) -> i32;
     fn md_test_extension(slot: *mut Rect) -> i32;
     fn md_test_stack_target(src: Source, slot: Rect, point: Point, urgent: i32) -> i32;
+}
+
+const TEST_MENU: u32 = WM_APP + 190;
+
+unsafe extern "system" fn timeout_menu(window: HWND, _: u32, id: usize, _: u32) {
+    unsafe {
+        KillTimer(window, id);
+        EndMenu();
+    }
 }
 
 struct Panel {
@@ -51,6 +63,29 @@ impl Panel {
             .unwrap();
             let mut msg = MSG::default();
             while IsWindow(hwnd) != 0 && GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                if msg.message == TEST_MENU && msg.hwnd == hwnd {
+                    let menu = CreatePopupMenu();
+                    assert!(!menu.is_null());
+                    for id in 1..=4 {
+                        let label = wide(&format!("Macdows test option {id}"));
+                        assert_ne!(AppendMenuW(menu, MF_STRING, id, label.as_ptr()), 0);
+                    }
+                    // This timer belongs to this fixture's UI thread only. It
+                    // also exits the modal menu loop if the test panics.
+                    let timer = SetTimer(hwnd, 1, 2000, Some(timeout_menu));
+                    assert_ne!(timer, 0);
+                    TrackPopupMenuEx(
+                        menu,
+                        TPM_NONOTIFY | TPM_RETURNCMD,
+                        msg.wParam as i32,
+                        msg.lParam as i32,
+                        hwnd,
+                        std::ptr::null(),
+                    );
+                    KillTimer(hwnd, timer);
+                    DestroyMenu(menu);
+                    continue;
+                }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -67,9 +102,116 @@ impl Drop for Panel {
     fn drop(&mut self) {
         self.src.forget();
         unsafe {
+            PostMessageW(self.src.window as usize as HWND, WM_CANCELMODE, 0, 0);
             PostMessageW(self.src.window as usize as HWND, WM_CLOSE, 0, 0);
         }
         let _ = self.worker.take().unwrap().join();
+    }
+}
+
+// This fixture uses no desktop capture or mouse/keyboard injection. Only
+// count changed pixels inside its own expected menu area, never write frames.
+#[test]
+#[ignore = "briefly opens a native pop-up menu in its own test window"]
+fn native_menu_visible_in_own_capture() {
+    unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    const BLACK_RECT: u32 = 4;
+    let blank = || {
+        Panel::create(
+            Rect::default(),
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_POPUP | BLACK_RECT,
+        )
+    };
+    // Identical position, class and process. Only the owner gets the menu.
+    let sibling = blank();
+    let panel = blank();
+    assert_eq!(unsafe { md_test_popup_owner(sibling.src) }, 1);
+    let mut other = Camera::new(sibling.src).unwrap();
+    let hwnd = panel.src.window as usize as HWND;
+    assert_eq!(unsafe { md_test_popup_owner(panel.src) }, 1);
+    let mut camera = Camera::new(panel.src).unwrap();
+    let sample = |frame: &Shot<'_>| {
+        // Sample only the interior of our black test rectangles.
+        assert!(frame.w >= 550 && frame.h >= 350);
+        (40..418)
+            .flat_map(|y| {
+                let x = y * frame.stride + 32 * 4;
+                frame.bytes[x..x + 616 * 4].chunks_exact(4).map(|p| p[1])
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut baseline = None;
+    let mut control = None;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(650) {
+        if let Some(frame) = camera.next_frame().unwrap() {
+            baseline = Some(sample(&frame));
+        }
+        if let Some(frame) = other.next_frame().unwrap() {
+            control = Some(sample(&frame));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let baseline = baseline.expect("missing initial frame");
+    let control = control.expect("missing sibling frame");
+    for position in [Point::new(300, 282), Point::new(748, 534)] {
+        unsafe { md_menu_point(panel.src, position) };
+        assert_ne!(
+            unsafe { PostMessageW(hwnd, TEST_MENU, position.x as usize, position.y as isize) },
+            0
+        );
+        let start = Instant::now();
+        let mut changed = 0;
+        let mut sibling_changes = 0;
+        let mut restored = false;
+        let mut status = 0;
+        let mut dismissed = false;
+        while start.elapsed() < Duration::from_millis(3100) {
+            if let Some(frame) = camera.next_frame().unwrap() {
+                let count = sample(&frame)
+                    .iter()
+                    .zip(&baseline)
+                    .filter(|(a, b)| a.abs_diff(**b) > 8)
+                    .count();
+                if dismissed && changed > 500 && count < 80 {
+                    restored = true;
+                    break;
+                }
+                if !dismissed {
+                    changed = changed.max(count);
+                }
+            }
+            if let Some(frame) = other.next_frame().unwrap() {
+                let count = sample(&frame)
+                    .iter()
+                    .zip(&control)
+                    .filter(|(a, b)| a.abs_diff(**b) > 8)
+                    .count();
+                sibling_changes = sibling_changes.max(count);
+            }
+            assert_eq!(unsafe { md_test_popup_state(other.0) } & 6, 0);
+            status |= unsafe { md_test_popup_state(camera.0) };
+            if !dismissed
+                && ((changed > 500 && start.elapsed() > Duration::from_millis(230))
+                    || start.elapsed() >= Duration::from_millis(1400))
+            {
+                unsafe { PostMessageW(hwnd, WM_CANCELMODE, 0, 0) };
+                dismissed = true;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        eprintln!(
+            "Self-owned popup: capture state={status}, changed={changed}, sibling={sibling_changes}, restored={restored}"
+        );
+        assert_eq!(
+            status & 30,
+            30,
+            "expected a visible popup with verified native hit"
+        );
+        assert!(changed > 5000 && restored && sibling_changes < 80);
     }
 }
 

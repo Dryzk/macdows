@@ -15,11 +15,11 @@ impl<D: Desktop> Session<D> {
             return;
         }
         #[cfg(windows)]
-        if e.kind == native::HEADER_RESULT {
+        if e.kind == native::DEFERRED_RESULT {
             route_event(if e.a == 1 {
-                "header-finished"
+                "deferred-finished"
             } else {
-                "header-interrupted"
+                "deferred-interrupted"
             });
             return;
         }
@@ -99,7 +99,7 @@ impl<D: Desktop> Session<D> {
                 _ => {
                     if let Some(i) = translate(e) {
                         if matches!(i, Input::Scroll(..)) {
-                            wheel_route("scroll-from-control");
+                            route_burst("scroll-from-control");
                         }
                         if let Input::Physical(scan, down) = i {
                             if !a.keys.update(scan, down) {

@@ -82,6 +82,49 @@ fn first_taskbar_restore_keeps_the_view_position_size_and_zoom() {
 }
 
 #[test]
+fn a_click_after_reveal_waits_for_its_own_source_and_expires_on_blur() {
+    for blur in [false, true] {
+        let mut p = Pair::new(false, Edge::Left);
+        p.transfer();
+        p.back();
+        p.a.d.defer_minimize = true;
+        p.b.event(event(true, native::MINIMIZED, 1, 0, ZERO, ""));
+        p.b.single_command(WindowAction::Reveal);
+        p.until(|p| p.a.d.minimizations == 1);
+        let r = p.b.view.as_ref().unwrap().rect;
+        let pt = Point::new(r.x + 102, r.y + 138);
+        p.b.d.hardware = pt;
+        let start = p.a.d.targets.len();
+        for down in [1, 0] {
+            p.b.event(event(true, native::BUTTON, 0, down, pt, ""));
+        }
+        if blur {
+            p.b.event(event(true, native::BLUR, 0, 0, ZERO, ""));
+        }
+        // Drain the stream with native minimization deliberately incomplete.
+        let wait = Instant::now();
+        p.until(|_| wait.elapsed() >= Duration::from_millis(45));
+        assert_eq!(
+            p.a.d.targets.len(),
+            start,
+            "early input reached the minimizing window"
+        );
+        p.a.d.source_mini = true;
+        p.until(|p| p.a.d.reopenings == 1 && p.a.out.as_ref().unwrap().parked);
+        if blur {
+            let wait = Instant::now();
+            p.until(|_| wait.elapsed() >= Duration::from_millis(95));
+            assert_eq!(p.a.d.targets.len(), start);
+        } else {
+            p.until(|p| p.a.d.targets.len() >= start + 2);
+            assert_eq!(p.a.d.targets[start].2, Some(Input::Button(0, true)));
+            assert_eq!(p.a.d.targets[start + 1].2, Some(Input::Button(0, false)));
+        }
+        assert_eq!(p.a.out.as_ref().unwrap().held, 0);
+    }
+}
+
+#[test]
 fn reveal_while_the_os_is_still_minimizing_is_not_lost() {
     let mut p = Pair::new(false, Edge::Left);
     p.transfer();

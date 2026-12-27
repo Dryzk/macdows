@@ -8,6 +8,7 @@ mod lifecycle;
 mod messages;
 mod state;
 mod viewer;
+mod wake;
 const NORMAL: Rect = Rect::new(0, 0, 65536, 65536);
 
 pub(super) struct Outgoing<F> {
@@ -41,8 +42,12 @@ impl<F> Outgoing<F> {
     pub(super) fn asleep(&self) -> bool {
         self.state.asleep
     }
+    pub(super) fn can_point(&self) -> bool {
+        self.detached && self.presented && self.parked && self.state.input_ready()
+    }
+
     pub(super) fn controller_point(&self, portal: Rect, p: Point) -> Option<Point> {
-        (self.detached && self.presented && self.parked).then(|| portal.map(p, self.size.at(0, 0)))
+        self.can_point().then(|| portal.map(p, self.size.at(0, 0)))
     }
 
     pub(super) fn inspect_at(&mut self, p: Point, mac: bool, entering: bool) {
@@ -110,6 +115,7 @@ pub(super) struct Portal {
 impl Portal {
     fn request_wake(&mut self, link: &Link) {
         if std::mem::take(&mut self.state.suspended) {
+            self.state.restore = Some(wake::Restore::new());
             link.send(Msg::RestoreSource(self.id));
         }
     }
@@ -136,6 +142,7 @@ impl Portal {
     fn present(&mut self, d: &mut impl Desktop) {
         if let Some(phase) = self.phase {
             if phase == ViewState::Transit {
+                self.state.restore = None;
                 self.focus = false;
                 self.caret_ticket = None;
             }
@@ -147,6 +154,7 @@ impl Portal {
             }
         } else {
             d.hide(false);
+            self.state.restore = None;
             self.focus = false;
             self.caret_ticket = None;
         }

@@ -31,4 +31,11 @@ inline bool secondary(HWND root, HWND h) {
     return GetGUIThreadInfo(thread, &gui) && (gui.flags & GUI_INMENUMODE) && gui.hwndMenuOwner &&
            GetAncestor(gui.hwndMenuOwner, GA_ROOT) == root;
 }
+
+inline bool menuClass(HWND item) {
+    wchar_t name[128]{};
+    GetClassNameW(item, name, 128);
+    return !wcscmp(name, L"#32768") || !_wcsicmp(name, L"Xaml_WindowedPopupClass") ||
+           !_wcsicmp(name, L"Microsoft.UI.Content.PopupWindowSiteBridge");
+}
 } // namespace attached
