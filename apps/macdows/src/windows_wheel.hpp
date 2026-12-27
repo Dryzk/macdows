@@ -24,6 +24,16 @@ struct WheelInput {
     } axes[2];
     HWND attempted{},target{};
     RAWINPUTDEVICE previous{};
+    // Evidence of movement from a real mouse while this viewer is in the
+    // foreground. No raw position, displacement or device ID is retained.
+    bool moved{};
+    DWORD lastMotion{};
+    int localMotion(HWND window,DWORD age) const{
+        if(!window||target!=window||GetForegroundWindow()!=window)return -1;
+        // GetMessageTime and GetTickCount share the system tick clock.
+        // Restrict evidence to the current remote sample and a short tail.
+        return moved && DWORD(GetTickCount()-lastMotion)<=std::min<DWORD>(age,140);
+    }
     static bool registration(RAWINPUTDEVICE &mouse){
         RAWINPUTDEVICE devices[64]{};
         UINT count=64;
@@ -48,7 +58,7 @@ struct WheelInput {
                 if(!RegisterRawInputDevices(&previous,1,sizeof(previous)))return;
             }
         }
-        attempted=next;target=nullptr;
+        attempted=next;target=nullptr;moved=false;
         axes[0]={};axes[1]={};
         if(!next||!registration(previous))return;
         // Leave unusual capture, background or no-legacy registrations alone.
@@ -71,6 +81,10 @@ struct WheelInput {
         if(received==UINT(-1)||received<sizeof(RAWINPUTHEADER)+sizeof(RAWMOUSE)
             ||packet.header.dwType!=RIM_TYPEMOUSE||!packet.header.hDevice)return;
         auto &mouse=packet.data.mouse;
+        if(endpoint==MD_VIEW && !(mouse.usFlags&MOUSE_MOVE_ABSOLUTE) &&
+           (mouse.lLastX || mouse.lLastY)){
+            moved=true;lastMotion=DWORD(GetMessageTime());
+        }
         auto flags=mouse.usButtonFlags;
         if(!(flags&(RI_MOUSE_WHEEL|RI_MOUSE_HWHEEL)))return;
         POINT p{};

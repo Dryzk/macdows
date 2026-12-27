@@ -61,6 +61,7 @@ struct Mock {
     actions: Vec<(Point, u8, Option<Input>)>,
     direct: bool,
     continuous: bool,
+    mouse_move: Option<bool>,
     covered: bool,
     attached: bool,
     borrowed: bool,
@@ -104,6 +105,7 @@ impl Mock {
             actions: vec![],
             direct: false,
             continuous: false,
+            mouse_move: None,
             covered: false,
             attached: true,
             borrowed: false,
@@ -179,6 +181,9 @@ impl Desktop for Mock {
     }
     fn continuous_pointer(&self) -> bool {
         self.continuous && self.captured
+    }
+    fn view_motion(&self, _age: Duration) -> Option<bool> {
+        self.mouse_move
     }
     fn direct_end(&mut self) -> bool {
         assert!(self.captured && self.direct);
@@ -1257,6 +1262,58 @@ fn another_mouse_can_take_over_an_active_original_without_echo() {
     p.until(|p| p.a.d.targets.len() == 2);
     assert_eq!(p.a.d.targets[0].2, Some(Input::Button(0, true)));
     assert_eq!(p.a.d.targets[1].2, Some(Input::Button(0, false)));
+}
+
+#[test]
+fn after_a_click_and_scroll_one_viewer_correction_cannot_eject_the_trackpad() {
+    for evidence in [None, Some(false)] {
+        let mut p = Pair::new(true, Edge::Right);
+        p.a.d.continuous = true;
+        p.b.d.mouse_move = evidence;
+        let (_, view) = point_at_original(&mut p);
+        for n in 0..4 {
+            p.hold(true);
+            p.hold(false);
+            p.a.event(event(false, native::SCROLL, 12, 0, ZERO, ""));
+            p.until(|p| p.a.d.targets.len() == 3 * (n + 1));
+            let Role::Guest(mut g) = p.b.role else {
+                panic!()
+            };
+            g.last_motion = Instant::now() - Duration::from_millis(70);
+            p.b.d.hardware.x += 51;
+            p.b.receiving(g);
+            let Role::Guest(mut g) = p.b.role else {
+                panic!("shift revoked control")
+            };
+            assert!(g.pending_shift.is_some());
+            g.pending_shift.as_mut().unwrap().1 -= Duration::from_millis(600);
+            p.b.receiving(g);
+            assert!(matches!(p.b.role, Role::Guest(_)));
+            p.steer(Point::new(view.x + 225, view.y + 135 + 17 * n as i32));
+            assert!(matches!(p.b.role,Role::Guest(g) if g.pending_shift.is_none()));
+            assert!(p.a.d.captured);
+        }
+        let Role::Guest(mut g) = p.b.role else {
+            panic!()
+        };
+        g.last_motion = Instant::now() - Duration::from_secs(1);
+        p.b.d.hardware.x += 13;
+        if evidence.is_some() {
+            p.b.d.mouse_move = Some(true);
+        } else {
+            p.b.receiving(g);
+            let Role::Guest(next) = p.b.role else {
+                panic!()
+            };
+            g = next;
+            g.pending_shift.as_mut().unwrap().1 -= Duration::from_millis(25);
+            p.b.d.hardware.x += 21;
+        }
+        p.b.receiving(g);
+        assert!(matches!(p.b.role, Role::Local));
+        p.settled();
+        assert!(p.a.out.is_some() && p.b.view.as_ref().unwrap().interactive());
+    }
 }
 
 #[test]

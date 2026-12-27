@@ -223,6 +223,9 @@ pub trait Desktop {
     fn return_cursor(&mut self, _p: Point) {}
     fn close_slot(&mut self) {}
     fn sample(&self) -> (Point, u8);
+    fn view_motion(&self, _age: Duration) -> Option<bool> {
+        None
+    }
     fn grab(&mut self) -> bool;
     fn continuous_pointer(&self) -> bool {
         false
@@ -349,6 +352,10 @@ impl Desktop for System {
     }
     fn sample(&self) -> (Point, u8) {
         (native::pointer(), native::buttons())
+    }
+    #[cfg(windows)]
+    fn view_motion(&self, age: Duration) -> Option<bool> {
+        native::view_motion(age)
     }
     fn grab(&mut self) -> bool {
         native::start_pad()

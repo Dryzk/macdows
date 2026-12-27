@@ -85,6 +85,8 @@ unsafe extern "C" {
     fn md_arrange(edge: i32, width: i32, height: i32, out: *mut Rect) -> i32;
     fn md_slot_active(expected: Rect) -> i32;
     fn md_borrowing_pointer() -> i32;
+    #[cfg(windows)]
+    fn md_view_motion(since_ms: u32) -> i32;
     fn md_return_cursor(point: Point);
     fn md_close_slot();
     fn md_over_source(src: Source, p: Point) -> i32;
@@ -157,6 +159,15 @@ pub fn active(expected: Rect) -> bool {
 }
 pub fn borrowed() -> bool {
     unsafe { md_borrowing_pointer() != 0 }
+}
+#[cfg(windows)]
+pub fn view_motion(age: std::time::Duration) -> Option<bool> {
+    let ms = age.as_millis().min(140) as u32;
+    match unsafe { md_view_motion(ms) } {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
 }
 pub fn return_cursor(p: Point) {
     unsafe { md_return_cursor(p) }

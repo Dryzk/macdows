@@ -251,6 +251,9 @@ struct Guest {
     last_motion: Instant,
     actual: Point,
     synced: bool,
+    // A single OS cursor correction over an imported window is not proof
+    // that a person has taken the other mouse.
+    pending_shift: Option<(Point, Instant)>,
     keys: macdows_core::keys::HeldKeys,
 }
 #[derive(Debug, Copy, Clone, Default)]
@@ -983,6 +986,7 @@ impl<D: Desktop> Session<D> {
             last_motion: Instant::now(),
             actual: point,
             synced: false,
+            pending_shift: None,
             keys: Default::default(),
         });
         if carry.is_some() {
@@ -990,6 +994,9 @@ impl<D: Desktop> Session<D> {
         }
     }
     fn move_guest(&mut self, g: &mut Guest, p: Point) {
+        if g.pending_shift.take().is_some() {
+            route_event("remote-motion-resumed");
+        }
         g.point = p;
         g.actual = p;
         g.synced = false;
@@ -1020,6 +1027,7 @@ impl<D: Desktop> Session<D> {
                 }
                 g.buttons ^= bit;
                 g.last_motion = Instant::now();
+                g.pending_shift = None;
                 if down {
                     if self.on_view(p) || g.over_view != 0 {
                         g.over_view |= bit;
@@ -1048,6 +1056,8 @@ impl<D: Desktop> Session<D> {
                 }
             }
             Input::Scroll(_, _) if self.on_view(p) => {
+                g.last_motion = Instant::now();
+                g.pending_shift = None;
                 wheel_route("scroll-over-view");
                 self.view_send(p, Some(input));
             }
@@ -1101,6 +1111,41 @@ impl<D: Desktop> Session<D> {
         self.gesture = None;
         self.send(Msg::Returned(g.seq, carry));
     }
+    fn takeover_motion(&self, g: &mut Guest, actual: Point, age: Duration) -> bool {
+        if actual.distance(g.actual) <= 2 || actual.distance(g.point) <= 2 {
+            g.pending_shift = None;
+            return false;
+        }
+        if self.mac || !self.on_view(g.point) {
+            route_event("takeover-motion");
+            return true;
+        }
+        // On Windows the compositor or a delayed absolute move can change
+        // GetCursorPos after the viewer activates. Prefer real relative
+        // movement from our foreground viewer over a shifted coordinate.
+        let hardware = self.d.view_motion(age);
+        let distance = self.here.screen.px(5) as u32;
+        if hardware == Some(true) && actual.distance(g.point) >= distance {
+            route_event("takeover-device");
+            return true;
+        }
+        if let Some((anchor, since)) = g.pending_shift {
+            // Some devices (including absolute pointers) do not deliver
+            // relative reports. A sustained move still takes control.
+            if since.elapsed() >= Duration::from_millis(16) && actual.distance(anchor) >= distance {
+                route_event("takeover-continued");
+                return true;
+            }
+        } else {
+            g.pending_shift = Some((actual, Instant::now()));
+            route_event(match hardware {
+                Some(false) => "view-position-shift",
+                Some(true) => "view-small-shift",
+                None => "view-motion-unavailable",
+            });
+        }
+        false
+    }
     fn receiving(&mut self, mut g: Guest) {
         // OS window movement can lag a posted drag by one compositor frame.
         if g.buttons & 1 != 0 && self.probe.is_some() {
@@ -1132,13 +1177,11 @@ impl<D: Desktop> Session<D> {
         }
         if g.buttons == 0
             && age >= Duration::from_millis(32)
-            && (buttons != 0 || (actual.distance(g.actual) > 2 && actual.distance(g.point) > 2))
+            && (buttons != 0 || self.takeover_motion(&mut g, actual, age))
         {
-            route_event(if buttons != 0 {
-                "takeover-press"
-            } else {
-                "takeover-motion"
-            });
+            if buttons != 0 {
+                route_event("takeover-press");
+            }
             self.send(Msg::Reclaim(g.seq, actual));
             self.release_guest(&mut g);
             self.gate.observe(g.point, self.here.screen, self.edge());

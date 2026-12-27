@@ -43,6 +43,7 @@ void md_emit(int which,int kind,int y,int x,int px,int py,const char *text){
 #define RegisterRawInputDevices subscribe
 #define GetRawInputData data
 #define GetMessageTime() stamp
+#define GetTickCount() stamp
 #define GetCursorPos pointerAt
 #define GetForegroundWindow() front
 #define WindowFromPoint(p) hit
@@ -90,6 +91,28 @@ int main(){
     mouseReport.data.mouse.usButtonFlags=RI_MOUSE_LEFT_BUTTON_DOWN;
     router.input(viewer,MD_VIEW,nullptr);
     assert(events==1002);
+    assert(router.localMotion(viewer,80)==0);
+    mouseReport.data.mouse.usButtonFlags=0;
+    mouseReport.data.mouse.lLastX=71;
+    mouseReport.data.mouse.usFlags=MOUSE_MOVE_ABSOLUTE;
+    router.input(viewer,MD_VIEW,nullptr);
+    assert(router.localMotion(viewer,80)==0);
+    mouseReport.header.hDevice=nullptr;
+    mouseReport.data.mouse.usFlags=0;
+    router.input(viewer,MD_VIEW,nullptr);
+    assert(router.localMotion(viewer,80)==0);
+    mouseReport.header.hDevice=(HANDLE)uintptr_t(4);
+    stamp=0xfffffff0;
+    router.input(viewer,MD_VIEW,nullptr);
+    stamp=8;
+    assert(router.localMotion(viewer,40)==1 && router.localMotion(viewer,20)==0);
+    front=dashboard;
+    assert(router.localMotion(viewer,40)==-1);
+    front=viewer;stamp=170;
+    assert(router.localMotion(viewer,500)==0);
+    mouseReport.data.mouse.lLastX=0;
+    assert(events==1002);
+    printf("Viewer: relative mouse motion, expiry, inactive and absolute corrections passed\n");
     router.focus(pad);front=hit=pad;
     assert(changes==3&&registered.hwndTarget==pad);
     mouseReport.data.mouse.usButtonFlags=RI_MOUSE_WHEEL;

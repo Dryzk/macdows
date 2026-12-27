@@ -359,6 +359,10 @@ void md_interacting(MdSource s){
     st.interacted=s.window?GetTickCount64():0;
 }
 int md_pad_active(){return st.active;}
+int md_view_motion(uint32_t age){
+    if(st.phase!=MD_WINDOW||st.iconic)return -1;
+    return st.wheel.localMotion(st.view,age);
+}
 int md_direct_begin(MdSource src,MdPoint at){
     if(!st.active||st.direct||md_buttons()||!md_unlocked()||!md_over_source(src,at))return 0;
     releaseClip();

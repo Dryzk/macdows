@@ -60,6 +60,7 @@ void md_interacting(MdSource s);
 int md_windows_slot(MdRect *out);
 int md_is_zako(int x,int y);
 int md_pad_active(void);
+int md_view_motion(uint32_t since_ms);
 void md_poll_pointer(void);
 int md_display_source(MdSource s);
 #endif
