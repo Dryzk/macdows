@@ -126,7 +126,9 @@ fn verify_panes(src: Source, cam: &mut Camera, child: &mut impl Write) -> bool {
         advance(45);
         let down = src.local_target(p, native::BUTTON, n, 1, 1 << n, "");
         advance(65);
-        src.local_target(p, native::BUTTON, n, 0, 0, "") && down && sent
+        let up = src.local_target(p, native::BUTTON, n, 0, 0, "");
+        println!("menu_button={n} hovered={sent} down={down} up={up}");
+        up && down && sent
     };
     let opened = click(p, 1);
     let start = Instant::now();
@@ -141,9 +143,29 @@ fn verify_panes(src: Source, cam: &mut Camera, child: &mut impl Write) -> bool {
             break;
         }
     }
-    let sent = visible && click(point, 0);
-    advance(185);
-    let picked = sent && src.title() == "Macdows · panes 112";
+    // Let AppKit complete the menu opening animation. Keep collecting
+    // frames, including the final position after the system has placed it.
+    let settle = Instant::now();
+    while visible && settle.elapsed() < Duration::from_millis(315) {
+        let _ = cam.next_frame();
+        advance(12);
+    }
+    let ready = visible && unsafe { md_check_menu_center(src, &mut point) } == 1;
+    let sent = ready && click(point, 0);
+    let start = Instant::now();
+    let mut picked = false;
+    while sent && start.elapsed() < Duration::from_millis(650) {
+        let _ = cam.next_frame();
+        advance(15);
+        if src.title() == "Macdows · panes 112" {
+            picked = true;
+            break;
+        }
+    }
+    println!(
+        "menu_settled={ready} menu_sent={sent} menu_ack_ms={}",
+        start.elapsed().as_millis()
+    );
     src.hover_state(false);
     if !picked {
         advance(2600);

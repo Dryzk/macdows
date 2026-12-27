@@ -76,6 +76,7 @@
         [menu cancelTracking];
     });
     [NSMenu popUpContextMenu:menu withEvent:event forView:self];
+    fprintf(stderr,"test_menu_closed selected=%ld\n",(long)self.selected);
 }
 @end
 static NSScrollView *checkPane(NSView *parent,int x){
