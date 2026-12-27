@@ -11,6 +11,7 @@
 namespace {
 struct Totals {
     unsigned down=0,up=0,moves=0,right=0,wheels=0,clicks=0,doubles=0;
+    unsigned long long travel=0;
     bool typing=false,hover=false;
 } counts;
 HWND edit{},button{};
@@ -27,10 +28,10 @@ void reportChanges(HWND h){
         || !GetClientRect(h,&client))return;
     static char previous[320]{};
     char line[320]{};
-    int n=sprintf_s(line,"secondary=%d active=%d mini=%d hover=%d content=%ldx%ld dpi=%d down=%u up=%u right=%u drag=%u scroll=%u button=%u textChanged=%d\n",
+    int n=sprintf_s(line,"secondary=%d active=%d mini=%d hover=%d content=%ldx%ld dpi=%d down=%u up=%u right=%u drag=%u scroll=%u button=%u textChanged=%d travel=%.2f\n",
         (monitor.dwFlags&MONITORINFOF_PRIMARY)==0,GetForegroundWindow()==h,IsIconic(h)!=0,
         counts.hover,client.right,client.bottom,scale,counts.down,counts.up,counts.right,
-        counts.moves,counts.wheels,counts.clicks,counts.typing);
+        counts.moves,counts.wheels,counts.clicks,counts.typing,double(counts.travel)/3.);
     if(n<=0 || strcmp(previous,line)==0)return;
     DWORD written=0;
     if(!WriteFile(report,line,(DWORD)n,&written,nullptr)||written!=(DWORD)n)report=nullptr;
@@ -130,7 +131,7 @@ LRESULT CALLBACK handler(HWND h,UINT m,WPARAM w,LPARAM l){
             if(titleFont)DeleteObject(titleFont);
             PostQuitMessage(0);return 0;
         case WM_LBUTTONDOWN:case WM_LBUTTONDBLCLK:case WM_RBUTTONDOWN:
-        case WM_MOUSEWHEEL:case WM_MOUSEMOVE:case WM_LBUTTONUP:{
+        case WM_MOUSEWHEEL:case WM_MOUSEHWHEEL:case WM_MOUSEMOVE:case WM_LBUTTONUP:{
             POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
             auto hit=canvas(h);
             if(m==WM_MOUSEMOVE){
@@ -144,9 +145,15 @@ LRESULT CALLBACK handler(HWND h,UINT m,WPARAM w,LPARAM l){
                     InvalidateRect(h,&hit,FALSE);
                 }
             }
-            if(m==WM_MOUSEWHEEL)ScreenToClient(h,&p);
+            bool wheel=m==WM_MOUSEWHEEL||m==WM_MOUSEHWHEEL;
+            if(wheel)ScreenToClient(h,&p);
             if(!PtInRect(&hit,p)&&GetCapture()!=h)return DefWindowProcW(h,m,w,l);
-            if(m==WM_MOUSEWHEEL)counts.wheels++;
+            if(wheel){
+                int amount=GET_WHEEL_DELTA_WPARAM(w);
+                if(amount)counts.wheels++;
+                // Use the same directionless point unit as interactive.m.
+                counts.travel+=abs(amount);
+            }
             else if(m==WM_RBUTTONDOWN)counts.right++;
             else if(m==WM_LBUTTONDOWN||m==WM_LBUTTONDBLCLK){
                 if(m==WM_LBUTTONDBLCLK)counts.doubles++;

@@ -858,6 +858,17 @@ pub mod tests {
         let mut processed = 0;
         let mut delay = Vec::new();
         let mut seq = 0;
+        let mut received = 0;
+        // Exercise the exact three message shapes used during a swipe over
+        // a remote desktop and an imported window. Nothing reaches an OS.
+        let probe = |id, n: usize| match n % 3 {
+            0 => Msg::Move(id, Point::new(n as i32, 42)),
+            1 => Msg::Action(
+                id,
+                Input::Scroll(if n.is_multiple_of(2) { 120 } else { -120 }, n as i32),
+            ),
+            _ => Msg::Point(id, n as u16, 30000, Some(Input::Scroll(12, -3))),
+        };
         let mut ping = Instant::now();
         let mut got = false;
         let mut acknowledged = false;
@@ -868,7 +879,7 @@ pub mod tests {
                 && start.elapsed() < Duration::from_millis(3900)
             {
                 ping = Instant::now();
-                link.send(Msg::Move(7, Point::new(seq as i32, 42)));
+                link.send(probe(7, seq));
                 seq += 1;
             }
             if let Some((_, f)) = link.take_frame() {
@@ -879,9 +890,13 @@ pub mod tests {
                 processed += 1;
             }
             match link.rx.recv_timeout(Duration::from_millis(1)) {
-                Ok(Msg::Move(7, p)) => link.send(Msg::Move(8, p)),
-                Ok(Msg::Move(8, p)) => {
-                    assert_eq!(p.x as usize, delay.len());
+                Ok(msg @ (Msg::Move(7, _) | Msg::Action(7, _) | Msg::Point(7, ..))) => {
+                    assert_eq!(msg, probe(7, received));
+                    link.send(probe(8, received));
+                    received += 1;
+                }
+                Ok(msg @ (Msg::Move(8, _) | Msg::Action(8, _) | Msg::Point(8, ..))) => {
+                    assert_eq!(msg, probe(8, delay.len()));
                     delay.push(ping.elapsed());
                 }
                 Ok(Msg::End(7)) => {
@@ -903,10 +918,25 @@ pub mod tests {
             assert!(start.elapsed() < Duration::from_secs(10));
         }
         encoder.join().unwrap();
+        assert_eq!(delay.len(), seq);
+        for (i, path) in ["move", "scroll-desktop", "scroll-window"]
+            .iter()
+            .enumerate()
+        {
+            let mut rtt: Vec<_> = delay.iter().skip(i).step_by(3).collect();
+            assert!(!rtt.is_empty());
+            rtt.sort();
+            eprintln!(
+                "{path} {} verified, median {:?}, p95 {:?}",
+                rtt.len(),
+                rtt[rtt.len() / 2],
+                rtt[rtt.len() * 95 / 100]
+            );
+        }
         delay.sort();
         assert!(processed > 10 && delay.len() > 20);
         eprintln!(
-            "{processed} frames received; {} cursor round trips median {:?}, p95 {:?}, max {:?}",
+            "{processed} frames received; {} control round trips median {:?}, p95 {:?}, max {:?}",
             delay.len(),
             delay[delay.len() / 2],
             delay[delay.len() * 95 / 100],
