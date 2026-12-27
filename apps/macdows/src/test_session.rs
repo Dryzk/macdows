@@ -26,6 +26,8 @@ const MACBOOK: Screen = Screen {
 };
 const EDITOR: Rect = Rect::new(290, 220, 610, 360);
 const ZERO: Point = Point::new(0, 0);
+#[path = "test_drag.rs"]
+mod drag;
 #[path = "test_window_state.rs"]
 mod window_state;
 struct Live(Arc<AtomicBool>);
@@ -71,6 +73,9 @@ struct Mock {
     refuse_reopen: bool,
     slot_closed: bool,
     shape: u8,
+    primed: bool,
+    preparations: u32,
+    reused: u32,
 }
 impl Mock {
     fn new(mac: bool) -> Self {
@@ -111,6 +116,9 @@ impl Mock {
             refuse_reopen: false,
             slot_closed: false,
             shape: 0,
+            primed: false,
+            preparations: 0,
+            reused: 0,
         }
     }
     fn move_window(&mut self, p: Point) {
@@ -257,8 +265,19 @@ impl Desktop for Mock {
     fn view_shape(&mut self, shape: u8) {
         self.shape = shape;
     }
+    fn prepare_capture(&mut self, src: Source) {
+        assert_eq!(src, WINDOW);
+        self.primed = true;
+        self.preparations += 1;
+    }
+    fn cancel_capture(&mut self) {
+        self.primed = false;
+    }
     fn stream(&mut self, src: Source, id: u64, v: Video) -> Live {
         assert_eq!(src, WINDOW);
+        if std::mem::take(&mut self.primed) {
+            self.reused += 1;
+        }
         if !self.wait_video {
             frame(id, &v);
         }
@@ -1289,14 +1308,17 @@ fn native_hover_renews_but_leaves_when_hidden_without_mouse_movement() {
         p.b.d.hardware = point;
         p.until(|p| p.a.d.hover_events.iter().any(|e| e.is_some()));
         p.until(|p| p.a.d.renewals > 0);
+        assert_eq!(p.b.d.shape, 1);
         let id = p.b.view.as_ref().unwrap().id;
         assert_eq!(p.a.d.hover_events.len(), 1);
         assert!(p.a.receive(Msg::Hover(id + 2, None)));
         assert_eq!(p.a.d.hover_events.len(), 1);
         p.b.d.covered = true;
         p.until(|p| p.a.d.hover_events.last() == Some(&None));
+        assert_eq!(p.b.d.shape, 0);
         p.b.d.covered = false;
         p.until(|p| p.a.d.hover_events.len() == 3);
+        p.until(|p| p.b.d.shape == 1);
         p.b.event(event(true, native::MINIMIZED, 1, 0, ZERO, ""));
         p.until(|p| p.a.d.hover_events.len() == 4);
         assert_eq!(p.a.d.hover_events.last(), Some(&None));

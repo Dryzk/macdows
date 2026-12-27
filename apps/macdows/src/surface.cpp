@@ -82,6 +82,8 @@ struct Renderer{
 struct State{
     HWND pad{},view{},prev{};
     int phase=MD_TRANSIT;
+    MdRect bounds{};
+    std::string caption;
     POINT anchor{};
     bool active=false,focused=false,closing=false,clipped=false;
     bool requested=false,direct=false,iconic=false;
@@ -208,9 +210,13 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
             if(st.shape==MD_CROSS)shape=LoadCursorW(nullptr,IDC_CROSS);
             POINT p{};GetCursorPos(&p);ScreenToClient(hwnd,&p);
             RECT rc{};GetClientRect(hwnd,&rc);
-            if(p.x>=rc.right-9&&p.y>=rc.bottom-9)shape=LoadCursorW(nullptr,IDC_SIZENWSE);
-            else if(p.x>=rc.right-5)shape=LoadCursorW(nullptr,IDC_SIZEWE);
-            else if(p.y>=rc.bottom-5)shape=LoadCursorW(nullptr,IDC_SIZENS);
+            int border=MulDiv(5,GetDpiForWindow(hwnd),96);
+            bool left=p.x<border, right=p.x>=rc.right-border;
+            bool top=p.y<border, bottom=p.y>=rc.bottom-border;
+            if((right&&bottom)||(left&&top))shape=LoadCursorW(nullptr,IDC_SIZENWSE);
+            else if((left&&bottom)||(right&&top))shape=LoadCursorW(nullptr,IDC_SIZENESW);
+            else if(left||right)shape=LoadCursorW(nullptr,IDC_SIZEWE);
+            else if(top||bottom)shape=LoadCursorW(nullptr,IDC_SIZENS);
         }
         SetCursor(shape);
         return TRUE;
@@ -474,13 +480,23 @@ void md_view_position(MdRect r,int phase,const char *name){
     auto h=st.view;
     if(!h)return;
     auto prev=st.phase;st.phase=phase;
-    if(name && *name)SetWindowTextW(h,utf16(name).c_str());
+    if(name && *name && st.caption!=name && SetWindowTextW(h,utf16(name).c_str()))st.caption=name;
+    // Moving a slice must not change Z order, re-run sizing handlers or
+    // resize the render target for every pointer sample.
+    if(prev==phase && phase!=MD_DROP && r.w==st.bounds.w && r.h==st.bounds.h &&
+       IsWindowVisible(h) && !IsIconic(h) &&
+       SetWindowPos(h,nullptr,r.x,r.y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|
+                SWP_NOOWNERZORDER|SWP_NOSENDCHANGING)){
+        st.bounds=r;
+        return;
+    }
     if((phase==MD_DROP || (prev==MD_TRANSIT && phase==MD_TRANSIT)) && IsIconic(h))
         ShowWindow(h,SW_SHOWNOACTIVATE);
     const bool top=phase==MD_TRANSIT;
     UINT mask=SWP_NOOWNERZORDER|SWP_SHOWWINDOW|SWP_NOACTIVATE;
     if(prev==MD_WINDOW&&phase==MD_WINDOW)mask|=SWP_NOZORDER;
-    SetWindowPos(h,top?HWND_TOPMOST:HWND_NOTOPMOST,r.x,r.y,r.w,r.h,mask);
+    if(SetWindowPos(h,top?HWND_TOPMOST:HWND_NOTOPMOST,r.x,r.y,r.w,r.h,mask))st.bounds=r;
+    else st.bounds={};
     if(phase==MD_DROP){
         st.phase=MD_WINDOW;
         BringWindowToTop(h);

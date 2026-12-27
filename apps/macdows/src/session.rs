@@ -369,10 +369,11 @@ impl<D: Desktop> Session<D> {
             }
             self.checked = Instant::now();
         }
+        let mut pending = None;
         for _ in 0..512 {
             match self.link.rx.try_recv() {
                 Ok(m) => {
-                    if !self.receive(m) {
+                    if !self.batch(&mut pending, m) {
                         return false;
                     }
                 }
@@ -380,7 +381,15 @@ impl<D: Desktop> Session<D> {
                 Err(TryRecvError::Disconnected) => return false,
             }
         }
+        if let Some(last) = pending
+            && !self.receive(last)
+        {
+            return false;
+        }
         self.arrange();
+        if self.probe.is_none() {
+            self.d.cancel_capture();
+        }
         self.update_windows();
         if !self.ready() {
             // The peer may still be adding its display. Keep the cursor
@@ -480,6 +489,30 @@ impl<D: Desktop> Session<D> {
             }
             self.gate.reset();
         }
+    }
+    // Collapse only adjacent absolute positions that are already queued.
+    // Never delay a tick to fill a batch, skip a click, drop a stroke or
+    // combine across a change of ownership, visibility or direction.
+    fn batch(&mut self, pending: &mut Option<Msg>, next: Msg) -> bool {
+        if let Some(prev) = pending.replace(next) {
+            let replace = match (&prev, pending.as_ref().unwrap()) {
+                (Msg::Move(a, p), Msg::Move(b, q)) if a == b => {
+                    matches!(self.role,Role::Guest(g) if g.seq==*a &&
+                        (g.buttons==0 || self.hand.is_some() || matches!(self.gesture,Some(Gesture::Resize{..}))))
+                        && self.here.screen.bounds().contains(*p)
+                        && self.here.screen.bounds().contains(*q)
+                }
+                (Msg::Place(a, r, Aspect::Slice), Msg::Place(b, s, Aspect::Slice)) => {
+                    a == b && r.valid() && s.valid()
+                }
+                (Msg::Hover(a, Some(_)), Msg::Hover(b, Some(_))) => a == b,
+                _ => false,
+            };
+            if !replace {
+                return self.receive(prev);
+            }
+        }
+        true
     }
     fn receive(&mut self, m: Msg) -> bool {
         match m {

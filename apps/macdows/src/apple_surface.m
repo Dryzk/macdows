@@ -60,6 +60,12 @@ static MDControl *pad;
 static MDPanel *view;
 static int currentShape;
 static void updateCursor(void){
+    NSRect r=view.frame;
+    NSPoint p=NSEvent.mouseLocation;
+    if(view.phase==MD_WINDOW && NSPointInRect(p,r)){
+        if(p.x<NSMinX(r)+5 || p.x>=NSMaxX(r)-5){[NSCursor.resizeLeftRightCursor set];return;}
+        if(p.y<NSMinY(r)+5 || p.y>=NSMaxY(r)-5){[NSCursor.resizeUpDownCursor set];return;}
+    }
     switch(currentShape){
         case MD_IBEAM:[NSCursor.IBeamCursor set];break;
         case MD_HAND:[NSCursor.pointingHandCursor set];break;
@@ -607,10 +613,10 @@ void md_view_position(MdRect r,int phase,const char *name){
         NSString *title=name&&name[0]?[NSString stringWithUTF8String:name]:nil;
         dispatch_async(dispatch_get_main_queue(),^{
             if(!view)return;
-            if(title)view.title=title;
+            if(title && ![view.title isEqualToString:title])view.title=title;
             BOOL transit=phase==MD_TRANSIT;
-            view.ignoresMouseEvents=transit;
-            view.hasShadow=!transit;
+            if(view.ignoresMouseEvents!=transit)view.ignoresMouseEvents=transit;
+            if(view.hasShadow==transit)view.hasShadow=!transit;
             view.phase=phase;
             if(view.level!=(transit?NSFloatingWindowLevel:NSNormalWindowLevel))view.level=transit?NSFloatingWindowLevel:NSNormalWindowLevel;
             NSRect target=nsRect(r);

@@ -18,6 +18,8 @@ pub(super) struct Outgoing<F> {
     presented: bool,
     pub(super) parked: bool,
     wants_park: bool,
+    following: Option<Rect>,
+    followed: Option<Instant>,
     landing: Option<Landing>,
     checked: Instant,
     started: Instant,
@@ -129,6 +131,7 @@ pub(super) struct Probe {
     start: Point,
     window: Rect,
     confirmed: bool,
+    prepared: bool,
     last: Option<(Instant, Point)>,
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -220,6 +223,7 @@ impl<D: Desktop> Session<D> {
                 start: p,
                 window,
                 confirmed: true,
+                prepared: false,
                 last: None,
             });
         }
@@ -240,6 +244,7 @@ impl<D: Desktop> Session<D> {
                 start: p,
                 window,
                 confirmed: false,
+                prepared: false,
                 last: None,
             });
         }
@@ -252,6 +257,11 @@ impl<D: Desktop> Session<D> {
         let e = self.edge();
         let at_seam = e.depth(p, a) == 0;
         if (!at_seam && test.start.distance(p) < a.px(4) as u32)
+            || (self.mac
+                && !at_seam
+                && test
+                    .last
+                    .is_some_and(|(t, _)| t.elapsed() < Duration::from_millis(6)))
             || test
                 .last
                 .is_some_and(|(t, q)| q == p && t.elapsed() < Duration::from_millis(12))
@@ -313,6 +323,11 @@ impl<D: Desktop> Session<D> {
         };
         let spill = e.overflow(grab.under(p), a);
         if spill < a.px(4) && e.depth(p, a) > a.px(1) {
+            if self.mac && !test.prepared && spill >= -a.px(260) && towards >= a.px(12) {
+                self.d.prepare_capture(test.src);
+                test.prepared = true;
+                self.probe = Some(test);
+            }
             return;
         }
         let id = self.id();
@@ -337,6 +352,8 @@ impl<D: Desktop> Session<D> {
             presented: false,
             parked: false,
             wants_park: false,
+            following: None,
+            followed: None,
             landing: None,
             checked: Instant::now(),
             started: Instant::now(),
@@ -439,7 +456,9 @@ impl<D: Desktop> Session<D> {
                 o.wants_park = false;
                 o.landing = None;
                 o.parked = false;
-                if !self.d.place(o.src, here, Placement::Follow) {
+                if self.mac {
+                    o.following = Some(here);
+                } else if !self.d.place(o.src, here, Placement::Follow) {
                     self.failed(c.id);
                     return;
                 }
@@ -470,6 +489,7 @@ impl<D: Desktop> Session<D> {
                 self.d.end_drag(o.src);
             }
             o.detached = true;
+            o.following = None;
         } else if let Some(v) = &mut self.view
             && v.id == id
         {
@@ -502,6 +522,7 @@ impl<D: Desktop> Session<D> {
             o.parked = false;
             o.wants_park = false;
             o.landing = None;
+            o.following = None;
         } else {
             return false;
         }
@@ -591,12 +612,15 @@ impl<D: Desktop> Session<D> {
                         o.landing = None;
                         o.parked = false;
                         let r = o.size.at(r.x, r.y);
-                        if !self.d.place(o.src, r, Placement::Follow)
+                        if self.mac {
+                            o.following = Some(r);
+                        } else if !self.d.place(o.src, r, Placement::Follow)
                             && (self.slot.is_none() || self.d.geometry(o.src).is_none())
                         {
                             self.failed(id);
                         }
                     } else {
+                        o.following = None;
                         o.wants_park = true;
                         self.park();
                     }
@@ -624,6 +648,8 @@ impl<D: Desktop> Session<D> {
                     return;
                 };
                 let Some((x, y)) = next else {
+                    o.shape = 0;
+                    o.inspect = None;
                     if o.hovered.take().is_some() {
                         self.d.hover_state(o.src, false);
                     }
@@ -787,7 +813,29 @@ impl<D: Desktop> Session<D> {
             self.park();
         }
     }
+    // AX positioning is synchronous. Keep only the most recent location
+    // while a window straddles the seam, and never replay it after a drop.
+    fn flush_follow(&mut self) {
+        let Some(o) = &mut self.out else { return };
+        if o.followed
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(8))
+        {
+            return;
+        }
+        let Some(r) = o.following.take() else { return };
+        if o.wants_park || o.parked || !o.detached {
+            return;
+        }
+        o.followed = Some(Instant::now());
+        let id = o.id;
+        if !self.d.place(o.src, r, Placement::Follow)
+            && (self.slot.is_none() || self.d.geometry(o.src).is_none())
+        {
+            self.failed(id);
+        }
+    }
     pub(super) fn update_windows(&mut self) {
+        self.flush_follow();
         self.settle();
         self.poll_hover();
         if let Some(v) = &mut self.view

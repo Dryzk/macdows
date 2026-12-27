@@ -94,22 +94,63 @@ impl Feed for Stream {
     }
 }
 impl Stream {
-    fn start(src: Source, id: u64, video: Video) -> Self {
-        let work = Arc::new(Monitor {
+    fn idle() -> Self {
+        Self(Arc::new(Monitor {
             stopped: AtomicBool::new(false),
             alive: AtomicU64::new(0),
             start: Instant::now(),
-        });
-        let status = work.clone();
+        }))
+    }
+    fn start(src: Source, id: u64, video: Video) -> Self {
+        let work = Self::idle();
+        let status = work.0.clone();
         thread::spawn(move || {
-            capture(src, id, video, &status);
+            capture(Camera::new(src), id, video, &status);
             status.stopped.store(true, Ordering::Release);
         });
-        Self(work)
+        work
     }
 }
-fn capture(src: Source, id: u64, video: Video, status: &Monitor) {
-    let Some(mut cam) = Camera::new(src) else {
+// ScreenCaptureKit startup is relatively expensive. Once a genuine title
+// drag is approaching the seam, prepare just that window on the capture
+// thread. This thread has no video channel until the user crosses the edge.
+#[cfg(target_os = "macos")]
+struct PreparedCapture {
+    src: Source,
+    created: Instant,
+    start: std::sync::mpsc::Sender<(u64, Video, Arc<Monitor>)>,
+}
+#[cfg(target_os = "macos")]
+impl PreparedCapture {
+    fn new(src: Source) -> Self {
+        let (start, rx) = std::sync::mpsc::channel();
+        let prepared = Self {
+            src,
+            created: Instant::now(),
+            start,
+        };
+        thread::spawn(move || {
+            let camera = Camera::new(src);
+            if let Ok((id, video, status)) = rx.recv_timeout(Duration::from_millis(900)) {
+                if !status.stopped.load(Ordering::Acquire) {
+                    capture(camera.or_else(|| Camera::new(src)), id, video, &status);
+                }
+                status.stopped.store(true, Ordering::Release);
+            }
+        });
+        prepared
+    }
+    fn use_for(self, src: Source, id: u64, video: &Video) -> Option<Stream> {
+        if self.src != src || self.created.elapsed() >= Duration::from_millis(700) {
+            return None;
+        }
+        let work = Stream::idle();
+        self.start.send((id, video.clone(), work.0.clone())).ok()?;
+        Some(work)
+    }
+}
+fn capture(camera: Option<Camera>, id: u64, video: Video, status: &Monitor) {
+    let Some(mut cam) = camera else {
         return;
     };
     let mut encoder = Encoder::default();
@@ -215,6 +256,8 @@ pub trait Desktop {
         0
     }
     fn view_shape(&mut self, _shape: u8) {}
+    fn prepare_capture(&mut self, _src: Source) {}
+    fn cancel_capture(&mut self) {}
     fn stream(&mut self, src: Source, id: u64, video: Video) -> Self::Feed;
     fn protect(&mut self, _src: Source, _home: Rect) -> bool {
         true
@@ -246,6 +289,8 @@ pub trait Desktop {
 }
 
 pub struct System {
+    #[cfg(target_os = "macos")]
+    prepared: Option<PreparedCapture>,
     #[cfg(windows)]
     guard: Option<recovery::Guard>,
 }
@@ -253,6 +298,8 @@ impl System {
     pub fn init() -> Self {
         native::init();
         Self {
+            #[cfg(target_os = "macos")]
+            prepared: None,
             #[cfg(windows)]
             guard: None,
         }
@@ -363,7 +410,25 @@ impl Desktop for System {
     fn view_shape(&mut self, shape: u8) {
         native::view_shape(shape)
     }
+    #[cfg(target_os = "macos")]
+    fn prepare_capture(&mut self, src: Source) {
+        if self.prepared.as_ref().is_none_or(|p| p.src != src) {
+            self.prepared = Some(PreparedCapture::new(src));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    fn cancel_capture(&mut self) {
+        self.prepared = None;
+    }
     fn stream(&mut self, src: Source, id: u64, video: Video) -> Stream {
+        #[cfg(target_os = "macos")]
+        if let Some(stream) = self
+            .prepared
+            .take()
+            .and_then(|p| p.use_for(src, id, &video))
+        {
+            return stream;
+        }
         Stream::start(src, id, video)
     }
     #[cfg(windows)]

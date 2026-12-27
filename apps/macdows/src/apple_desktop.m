@@ -204,7 +204,8 @@ void md_end_drag(MdSource s){
             if(bindWindow(ev,s,r,(MdPoint){p.x-r.x,p.y-r.y}))CGEventPostToPid(s.pid,ev);
             CFRelease(ev);
         }
-        findWindow(s);
+        // Defer AX lookup until the first placement. Starting relative
+        // pointer input must not wait for the old app's accessibility IPC.
     }
 }
 int md_source_scale(MdSource s){return 1000;} // Quartz geometry is in points.
@@ -255,7 +256,11 @@ int md_place(MdSource s,MdRect r,int mode){
         }
         AXValueRef position=AXValueCreate(kAXValueCGPointType,&p);
         if(!position)return 0;
+        // A follow sample is superseded on the next display refresh.
+        // Keep the normal timeout for final placement, restore and input.
+        if(mode==MD_FOLLOW)AXUIElementSetMessagingTimeout(window,0.012f);
         AXError err=AXUIElementSetAttributeValue(window,kAXPositionAttribute,position);
+        if(mode==MD_FOLLOW)AXUIElementSetMessagingTimeout(window,0.06f);
         CFRelease(position);
         if(mode==MD_RESTORE){
             AXUIElementPerformAction(window,kAXRaiseAction);
