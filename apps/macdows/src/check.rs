@@ -62,7 +62,34 @@ fn verify(src: Source) -> Result<(), &'static str> {
             before = f;
         }
     }
-    let p = Point::new(120, 95);
+    let left = Point::new(131, at.h - 134);
+    let right = Point::new(223, at.h - 134);
+    for (p, kind, a, b, held) in [
+        (left, native::BUTTON, 0, 1, 1),
+        (right, native::MOVE, 0, 0, 1),
+        (right, native::BUTTON, 0, 0, 0),
+        (left, native::BUTTON, 1, 1, 2),
+        (left, native::BUTTON, 1, 0, 0),
+        (left, native::SCROLL, 120, 0, 0),
+    ] {
+        if !src.target(p, kind, a, b, held, "") {
+            return Err("native pointer event refused");
+        }
+        advance(25);
+    }
+    let deadline = Instant::now() + Duration::from_millis(900);
+    while src.title() != "Macdows · mouse 63" {
+        if Instant::now() > deadline {
+            println!(
+                "mouse mask={}",
+                src.title().strip_prefix("Macdows · mouse ").unwrap_or("0")
+            );
+            return Err("custom view did not receive exact pointer positions");
+        }
+        advance(30);
+    }
+    println!("click=true drag=true right_click=true scroll=true");
+    let p = Point::new(120, 70);
     if !src.target(p, native::BUTTON, 0, 1, 1, "") || !src.target(p, native::BUTTON, 0, 0, 0, "") {
         return Err("click delivery failed");
     }

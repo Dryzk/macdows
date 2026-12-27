@@ -173,3 +173,104 @@ fn offscreen_controls_accept_click_drag_scroll_and_ime_commit() {
         assert_eq!(String::from_utf16_lossy(&result[..n as usize]), text);
     }
 }
+
+// Exercise the real provider on a disposable off-screen window owned by
+// this test. Two overlapping hosts ensure a global point lookup would fail.
+#[cfg(feature = "desktop-test")]
+#[test]
+fn scoped_controls_use_the_transferred_root_and_cancel_late_clicks() {
+    use std::ptr::{null, null_mut};
+    use windows_sys::Win32::UI::{HiDpi::*, WindowsAndMessaging::*};
+    unsafe extern "C" {
+        fn md_test_control_fallbacks() -> i32;
+    }
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+    unsafe {
+        let prior = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let x = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 48;
+        let fixture = || {
+            let root = CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                wide("STATIC").as_ptr(),
+                wide("Macdows test host").as_ptr(),
+                WS_POPUP | WS_VISIBLE,
+                x,
+                20,
+                440,
+                230,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null(),
+            );
+            assert!(!root.is_null());
+            let part = |offset| {
+                CreateWindowExW(
+                    0,
+                    wide("BUTTON").as_ptr(),
+                    wide("Macdows test checkbox").as_ptr(),
+                    WS_VISIBLE | WS_CHILD | BS_AUTOCHECKBOX as u32,
+                    offset,
+                    40,
+                    155,
+                    48,
+                    root,
+                    null_mut(),
+                    null_mut(),
+                    null(),
+                )
+            };
+            let a = part(40);
+            let b = part(225);
+            assert!(!a.is_null() && !b.is_null());
+            (root, a, b)
+        };
+        let (top, a, b) = fixture();
+        let (cover, c, d) = fixture();
+        let mark = wide("Macdows.Test.Controls");
+        assert_ne!(
+            SetPropW(
+                top,
+                mark.as_ptr(),
+                std::ptr::dangling_mut::<std::ffi::c_void>()
+            ),
+            0
+        );
+        let src = Source {
+            window: top as usize as u32,
+            pid: std::process::id(),
+        };
+        let checked = |h| SendMessageW(h, BM_GETCHECK, 0, 0) != 0;
+        let click = |at| {
+            assert!(src.target(at, BUTTON, 0, 1, 1, ""));
+            assert!(src.target(at, BUTTON, 0, 0, 0, ""));
+        };
+        pump();
+        click(Point::new(60, 62));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !checked(a) && Instant::now() < deadline {
+            pump();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let matched = checked(a) && !checked(b) && !checked(c) && !checked(d);
+        let fallback = md_test_control_fallbacks();
+        // Hold the window thread until the transfer has been cancelled.
+        click(Point::new(250, 62));
+        src.forget();
+        for _ in 0..45 {
+            pump();
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        let cancelled = !checked(b) && !checked(d);
+        RemovePropW(top, mark.as_ptr());
+        DestroyWindow(top);
+        DestroyWindow(cover);
+        SetThreadDpiAwarenessContext(prior);
+        assert!(
+            matched,
+            "expected only the checkbox of our first fixture to change, fallback={fallback}"
+        );
+        assert_eq!(fallback, 0, "the provider must have handled the click");
+        assert!(cancelled);
+    }
+}

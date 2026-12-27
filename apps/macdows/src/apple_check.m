@@ -4,6 +4,26 @@
 #import <unistd.h>
 #import "native.h"
 
+// Deliberately lacks buttons or AX actions. This verifies that custom-drawn
+// content actually gets the mouse events in window coordinates.
+@interface MDCheckCanvas : NSView
+@property unsigned received;
+@end
+@implementation MDCheckCanvas
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (void)record:(NSEvent *)e bit:(unsigned)bit {
+    NSPoint q=[self convertPoint:e.locationInWindow fromView:nil];
+    int expectedX=(bit==2||bit==4)?143:51;
+    if(fabs(q.x-expectedX)<=2 && fabs(q.y-74)<=2)self.received|=bit;
+}
+- (void)mouseDown:(NSEvent *)e { [self record:e bit:1]; }
+- (void)mouseDragged:(NSEvent *)e { [self record:e bit:2]; }
+- (void)mouseUp:(NSEvent *)e { [self record:e bit:4]; }
+- (void)rightMouseDown:(NSEvent *)e { [self record:e bit:8]; }
+- (void)rightMouseUp:(NSEvent *)e { [self record:e bit:16]; }
+- (void)scrollWheel:(NSEvent *)e { if(e.scrollingDeltaY)[self record:e bit:32]; }
+@end
+
 void md_check_pump(void){
     @autoreleasepool{
         NSDate *until=[NSDate dateWithTimeIntervalSinceNow:0.004];
@@ -37,6 +57,8 @@ void md_editor_check(void){
         editor.richText=NO;
         editor.automaticSpellingCorrectionEnabled=NO;
         [test.contentView addSubview:editor];
+        MDCheckCanvas *canvas=[[MDCheckCanvas alloc] initWithFrame:NSMakeRect(80,60,260,180)];
+        [test.contentView addSubview:canvas];
         [test makeFirstResponder:editor];
         [test makeKeyAndOrderFront:nil];
         [NSApp activate];
@@ -44,9 +66,14 @@ void md_editor_check(void){
         printf("%ld\n",(long)test.windowNumber);fflush(stdout);
         CFAbsoluteTime deadline=CFAbsoluteTimeGetCurrent()+12;
         BOOL ok=NO;
+        unsigned last=0;
         while(test.visible && CFAbsoluteTimeGetCurrent()<deadline){
             md_check_pump();
-            if(!ok && [editor.string containsString:@"Macdows 2715"]){
+            if(last!=canvas.received){
+                last=canvas.received;
+                test.title=[NSString stringWithFormat:@"Macdows · mouse %u",last];
+            }
+            if(last==63 && !ok && [editor.string containsString:@"Macdows 2715"]){
                 ok=YES;test.title=@"Macdows · OK";
             }
         }

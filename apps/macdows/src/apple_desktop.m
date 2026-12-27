@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
+#import <dlfcn.h>
 #import <unistd.h>
 #import "native.h"
 
@@ -44,6 +45,29 @@ void md_place_cursor(MdPoint p){
 }
 typedef struct {CFAbsoluteTime stamp;MdPoint at;int button;int clicks;MdPoint prev;} Click;
 static _Thread_local Click desktop,replica;
+// WindowServer performs this conversion for real mouse events. A PID-directed
+// event needs both the destination window and the point in its local space.
+// The "window under mouse" fields alone don't set NSEvent.windowNumber.
+// CGEventSetLocation clears the local point, so set it before binding it.
+static BOOL bindWindow(CGEventRef event,MdSource source,MdRect frame,MdPoint point){
+    if(!event||!source.window||!source.pid)return NO;
+    typedef void (*SetWindowLocation)(CGEventRef,double,double);
+    static SetWindowLocation setLocal;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        setLocal=(SetWindowLocation)dlsym(RTLD_DEFAULT,"CGEventSetWindowLocation");
+    });
+    if(!setLocal)return NO;
+    CGEventSetLocation(event,CGPointMake(frame.x+point.x,frame.y+point.y));
+    // AppKit's window identifier field and local coordinate setter are
+    // optional, undocumented interfaces. Never fall back to a desktop click.
+    const CGEventField windowID=(CGEventField)51;
+    CGEventSetIntegerValueField(event,windowID,source.window);
+    CGEventSetIntegerValueField(event,kCGMouseEventWindowUnderMousePointer,source.window);
+    CGEventSetIntegerValueField(event,kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent,source.window);
+    setLocal(event,point.x,point.y);
+    return CGEventGetIntegerValueField(event,windowID)==source.window;
+}
 static CGEventRef mouseEvent(MdPoint p,int kind,int a,int b,int held,Click *c){
     if(kind==MD_SCROLL){
         CGEventRef ev=CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitPixel,2,a/3,b/3);
@@ -163,12 +187,12 @@ static AXUIElementRef findWindow(MdSource s){
 }
 void md_end_drag(MdSource s){
     @autoreleasepool{
-        if(!info(s))return;
-        CGEventRef ev=mouseEvent(md_pointer(),MD_BUTTON,0,0,0,&desktop);
+        NSDictionary *w=info(s);if(!w)return;
+        MdRect r=windowRect(w);MdPoint p=md_pointer();
+        CGEventRef ev=mouseEvent(p,MD_BUTTON,0,0,0,&desktop);
         if(ev){
-            CGEventSetIntegerValueField(ev,kCGMouseEventWindowUnderMousePointer,s.window);
-            CGEventSetIntegerValueField(ev,kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent,s.window);
-            CGEventPostToPid(s.pid,ev);CFRelease(ev);
+            if(bindWindow(ev,s,r,(MdPoint){p.x-r.x,p.y-r.y}))CGEventPostToPid(s.pid,ev);
+            CFRelease(ev);
         }
         findWindow(s);
     }
@@ -375,11 +399,10 @@ int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *u
         CGEventRef ev=mouseEvent((MdPoint){(int)p.x,(int)p.y},kind,a,b,held,&replica);
         if(!ev)return 0;
         CGEventSetFlags(ev,0);
-        CGEventSetIntegerValueField(ev,kCGMouseEventWindowUnderMousePointer,s.window);
-        CGEventSetIntegerValueField(ev,kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent,s.window);
-        CGEventPostToPid(s.pid,ev);
+        BOOL routed=bindWindow(ev,s,r,pos);
+        if(routed)CGEventPostToPid(s.pid,ev);
         CFRelease(ev);
-        return 1;
+        return routed;
     }
 }
 

@@ -8,7 +8,10 @@
 #import "apple_text.h"
 
 static atomic_int anchorX,anchorY;
-static _Thread_local double residualX,residualY;
+static atomic_int motionX,motionY;
+static atomic_bool relative;
+static _Thread_local double residualX,residualY,previousX,previousY;
+static _Thread_local BOOL havePosition;
 static atomic_bool anchored;
 static atomic_bool driving;
 static atomic_int viewNumber;
@@ -39,6 +42,7 @@ static void activeBeat(void){atomic_store(&latestBeat,clock_gettime_nsec_np(CLOC
 // The panel forwards key events only when it is the real key window.
 @interface MDControl : NSPanel
 @property BOOL hiddenCursor;
+@property BOOL detached;
 @property BOOL stopping;
 @property BOOL hadFocus;
 @property NSUInteger turn;
@@ -53,6 +57,16 @@ static MDPanel *view;
 #import "apple_detail.h"
 static __weak NSWindow *prior;
 static id screenObserver;
+// Keep a source alive for this control session only. Repeated raw Quartz
+// warps can suppress real trackpad motion for a quarter second per warp.
+static CGEventSourceRef controlSource;
+static void stopRelative(void){
+    atomic_store(&relative,false);
+    if(pad.detached){
+        CGAssociateMouseAndMouseCursorPosition(true);
+        pad.detached=NO;
+    }
+}
 static void unhideCursor(void){
     if(pad.hiddenCursor){
         CGDisplayShowCursor(CGMainDisplayID());
@@ -63,8 +77,10 @@ static void finishPad(void){
     if(!pad)return;
     pad.turn++; pad.stopping=YES;
     atomic_store(&anchored,false);
+    stopRelative();
     unhideCursor();
     [pad orderOut:nil];
+    if(controlSource){CFRelease(controlSource);controlSource=NULL;}
     pad.hadFocus=NO; pad.stopping=NO;
 }
 static void watch(NSUInteger turn){
@@ -121,6 +137,7 @@ static void sendPhysical(NSEvent *e){
 }
 - (void)resignKeyWindow{
     [super resignKeyWindow];
+    stopRelative();
     unhideCursor();
     if(self.stopping || !self.hadFocus)return;
     self.hadFocus=NO;
@@ -145,7 +162,14 @@ static void sendPhysical(NSEvent *e){
             if(e.buttonNumber<=2)md_emit(MD_PAD,MD_BUTTON,(int)e.buttonNumber,0,0,0,NULL);
             return;
         case NSEventTypeMouseMoved:case NSEventTypeLeftMouseDragged:case NSEventTypeRightMouseDragged:
-        case NSEventTypeOtherMouseDragged:return;
+        case NSEventTypeOtherMouseDragged:
+            // Only the key panel receives relative events. Sum sub-point
+            // trackpad deltas between ticks instead of rounding each one.
+            if(self.isKeyWindow && atomic_load(&relative) && atomic_load(&anchored)){
+                atomic_fetch_add(&motionX,(int)round(e.deltaX*1024.));
+                atomic_fetch_add(&motionY,(int)round(e.deltaY*1024.));
+            }
+            return;
         default:[super sendEvent:e];
     }
 }
@@ -299,6 +323,7 @@ void md_poll(void){}
 int md_start_pad(void){
     if(atomic_exchange(&driving,true))return 0;
     residualX=0;residualY=0;
+    havePosition=NO;
     atomic_store(&anchored,false);
     activeBeat();
     dispatch_async(dispatch_get_main_queue(),^{
@@ -309,6 +334,8 @@ int md_start_pad(void){
         pad.hint.stringValue=@"正在使用 Windows · 单击接入键盘";
         [pad orderFrontRegardless];
         [pad makeKeyWindow];
+        controlSource=CGEventSourceCreate(kCGEventSourceStateCombinedSessionState);
+        if(controlSource)CGEventSourceSetLocalEventsSuppressionInterval(controlSource,0.);
         NSUInteger turn=++pad.turn;
         watch(turn);
         CGRect r=pad.frame;
@@ -318,6 +345,13 @@ int md_start_pad(void){
         }
         atomic_store(&anchorX,(int)center.x);
         atomic_store(&anchorY,(int)center.y);
+        atomic_store(&motionX,0);atomic_store(&motionY,0);
+        // Foreground: let AppKit deliver native deltas without any more
+        // warps. A nonactivating panel must not depend on becoming active.
+        pad.detached=pad.isKeyWindow && NSApp.isActive &&
+            CGAssociateMouseAndMouseCursorPosition(false)==kCGErrorSuccess;
+        if(!pad.detached)CGAssociateMouseAndMouseCursorPosition(true);
+        atomic_store(&relative,pad.detached);
         atomic_store(&anchored,true);
     });
     return 1;
@@ -325,20 +359,32 @@ int md_start_pad(void){
 MdPoint md_delta(void){
     activeBeat();
     if(!atomic_load(&driving)||!atomic_load(&anchored))return (MdPoint){0};
-    // Poll from the session thread, never depend on AppKit mouse-moved events
-    // being sent to a background window. A warp produces no mouse event.
+    if(atomic_load(&relative)){
+        int x=atomic_load(&motionX)/1024,y=atomic_load(&motionY)/1024;
+        if(x)atomic_fetch_sub(&motionX,x*1024);
+        if(y)atomic_fetch_sub(&motionY,y*1024);
+        return (MdPoint){x,y};
+    }
+    // Background: integrate the actual position, leaving the cursor alone
+    // while it remains inside the panel. Reassociate immediately if we
+    // need to recenter so the next hardware report isn't suppressed.
     CGEventRef e=CGEventCreate(NULL);
     if(!e)return (MdPoint){0};
     CGPoint q=CGEventGetLocation(e);CFRelease(e);
     CGPoint a=CGPointMake(atomic_load(&anchorX),atomic_load(&anchorY));
-    if(CGPointEqualToPoint(q,a))return (MdPoint){0};
-    double dx=q.x-a.x+residualX,dy=q.y-a.y+residualY;
+    if(!havePosition){previousX=a.x;previousY=a.y;havePosition=YES;}
+    if(previousX==q.x&&previousY==q.y)return (MdPoint){0};
+    double dx=q.x-previousX+residualX,dy=q.y-previousY+residualY;
+    previousX=q.x;previousY=q.y;
     int x=(int)round(dx),y=(int)round(dy);
-    if(!x&&!y)return (MdPoint){0};
     residualX=dx-x;residualY=dy-y;
     if(!atomic_load(&driving)||!atomic_load(&anchored))return (MdPoint){0};
-    if(CGWarpMouseCursorPosition(a)!=kCGErrorSuccess){
-        md_emit(MD_PAD,MD_WATCHDOG,0,0,0,0,NULL);return (MdPoint){0};
+    if(fabs(q.x-a.x)>=76. || fabs(q.y-a.y)>=14.){
+        if(CGWarpMouseCursorPosition(a)!=kCGErrorSuccess){
+            md_emit(MD_PAD,MD_WATCHDOG,0,0,0,0,NULL);return (MdPoint){0};
+        }
+        CGAssociateMouseAndMouseCursorPosition(true);
+        previousX=a.x;previousY=a.y;
     }
     return (MdPoint){x,y};
 }
@@ -350,6 +396,7 @@ void md_stop_pad(MdPoint p){
         finishPad();
         if(wasKey && prior.isVisible && prior.canBecomeKeyWindow)[prior makeKeyWindow];
         md_place_cursor(p);
+        CGAssociateMouseAndMouseCursorPosition(true);
     });
 }
 void md_view_position(MdRect r,int phase,const char *name){

@@ -190,6 +190,7 @@ int md_place(MdSource s,MdRect r,int mode){
         y+raw.top-visible.top,width,height,flags))return 0;
     return 1;
 }
+#include "windows_controls.hpp"
 int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *utf8){
     HWND root=checked(s);
     if(!root||!IsWindowVisible(root)||IsIconic(root)) return 0;
@@ -198,12 +199,16 @@ int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *u
     const bool pointer=kind==MD_MOVE||kind==MD_BUTTON||kind==MD_SCROLL;
     if(pointer&&(pos.x<0||pos.y<0||pos.x>=r.right-r.left||pos.y>=r.bottom-r.top))return 0;
     POINT p{r.left+pos.x,r.top+pos.y};
+    int handled=controls::bridge.route(s,root,p,kind,a,b);
+    if(handled>=0)return handled;
     HWND target=owned(root,route.grab)?route.grab:child(root,p);
     if(kind==MD_KEY||kind==MD_TEXT){
+        HWND content=controls::bridge.keyboardRoot(root);
+        if(content!=root)target=child(content,p);
         GUITHREADINFO info{sizeof(info)};
-        if(GetGUIThreadInfo(GetWindowThreadProcessId(root,nullptr),&info)&&owned(root,info.hwndFocus))target=info.hwndFocus;
-        else if(owned(root,route.lastClick))target=route.lastClick;
-        if(!owned(root,target)||!IsWindowEnabled(target))return 0;
+        if(GetGUIThreadInfo(GetWindowThreadProcessId(content,nullptr),&info)&&owned(content,info.hwndFocus))target=info.hwndFocus;
+        else if(owned(content,route.lastClick))target=route.lastClick;
+        if(!owned(content,target)||!IsWindowEnabled(target))return 0;
         if(kind==MD_TEXT){
             auto text=wide(utf8);
             if(text.empty())return 0;
@@ -276,6 +281,7 @@ int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *u
     return PostMessageW(target,msg,flags,xy);
 }
 void md_forget(MdSource s){
+    controls::bridge.clear();
     if(route.root==checked(s)){
         if(owned(route.root,route.grab)) PostMessageW(route.grab,WM_CANCELMODE,0,0);
         route={};

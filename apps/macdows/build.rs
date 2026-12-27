@@ -98,6 +98,7 @@ fn main() {
 
 #[cfg(windows)]
 fn native_windows() {
+    println!("cargo:rerun-if-changed=src/windows_controls.hpp");
     for (file, lib) in [
         ("capture", "capture"),
         ("windows", "desktop"),
