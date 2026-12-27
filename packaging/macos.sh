@@ -16,7 +16,13 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$stage/Macdows.iconset" -o "$app/Contents/Resources/Macdows.icns"
 plutil -lint "$app/Contents/Info.plist"
-codesign --force --sign - --identifier dev.macdows.desktop "$app"
+# A configured Apple signing identity gives successive builds a stable
+# designated requirement. Keep ad-hoc signing for local development only.
+identity="${MACDOWS_SIGN_IDENTITY:--}"
+if [[ "$identity" == "-" ]]; then
+  echo "Ad-hoc signature. macOS may ask for Accessibility and Screen Recording again after an update."
+fi
+codesign --force --sign "$identity" --identifier dev.macdows.desktop "$app"
 codesign --verify --strict "$app"
 ditto -c -k --sequesterRsrc --keepParent "$app" dist/Macdows-macOS-arm64.zip
 ditto "$app" dist/Macdows.app
