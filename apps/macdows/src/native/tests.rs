@@ -4,6 +4,9 @@ use super::*;
 use std::time::{Duration, Instant};
 #[path = "../../examples/desktop/editor.rs"]
 mod editor;
+#[cfg(feature = "desktop-test")]
+#[path = "stack_windows.rs"]
+mod stack_windows;
 use editor::{Fixture, pump};
 
 #[test]
@@ -281,7 +284,7 @@ fn scoped_controls_use_the_transferred_root_and_cancel_late_clicks() {
     use std::ptr::{null, null_mut};
     use windows_sys::Win32::UI::{HiDpi::*, WindowsAndMessaging::*};
     unsafe extern "C" {
-        fn md_test_control_fallbacks() -> i32;
+        fn md_test_control_fallbacks(src: Source) -> i32;
     }
     let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
     unsafe {
@@ -339,37 +342,64 @@ fn scoped_controls_use_the_transferred_root_and_cancel_late_clicks() {
             window: top as usize as u32,
             pid: std::process::id(),
         };
+        let other = Source {
+            window: cover as usize as u32,
+            pid: std::process::id(),
+        };
+        assert_ne!(
+            SetPropW(
+                cover,
+                mark.as_ptr(),
+                std::ptr::dangling_mut::<std::ffi::c_void>()
+            ),
+            0
+        );
         let checked = |h| SendMessageW(h, BM_GETCHECK, 0, 0) != 0;
-        let click = |at| {
+        let click = |src: Source, at| {
             assert!(src.target(at, BUTTON, 0, 1, 1, ""));
             assert!(src.target(at, BUTTON, 0, 0, 0, ""));
         };
         pump();
-        click(Point::new(60, 62));
+        // Queue both before pumping messages. Switching targets must not
+        // cancel the first provider's request even if it is still blocked.
+        click(src, Point::new(60, 62));
+        click(other, Point::new(250, 62));
         let deadline = Instant::now() + Duration::from_secs(3);
-        while !checked(a) && Instant::now() < deadline {
+        while !(checked(a) && checked(d)) && Instant::now() < deadline {
             pump();
             std::thread::sleep(Duration::from_millis(2));
         }
-        let matched = checked(a) && !checked(b) && !checked(c) && !checked(d);
-        let fallback = md_test_control_fallbacks();
+        let matched = checked(a) && !checked(b) && !checked(c) && checked(d);
+        let fallback = (
+            md_test_control_fallbacks(src),
+            md_test_control_fallbacks(other),
+        );
         // Hold the window thread until the transfer has been cancelled.
-        click(Point::new(250, 62));
+        click(src, Point::new(250, 62));
+        click(other, Point::new(60, 62));
         src.forget();
-        for _ in 0..45 {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !checked(c) && Instant::now() < deadline {
             pump();
             std::thread::sleep(Duration::from_millis(3));
         }
-        let cancelled = !checked(b) && !checked(d);
+        pump();
+        let cancelled = !checked(b) && checked(c) && checked(d);
+        other.forget();
+        RemovePropW(cover, mark.as_ptr());
         RemovePropW(top, mark.as_ptr());
         DestroyWindow(top);
         DestroyWindow(cover);
         SetThreadDpiAwarenessContext(prior);
         assert!(
             matched,
-            "expected only the checkbox of our first fixture to change, fallback={fallback}"
+            "expected both fixtures to receive only their own clicks, fallback={fallback:?}"
         );
-        assert_eq!(fallback, 0, "the provider must have handled the click");
+        assert_eq!(
+            fallback,
+            (0, 0),
+            "both providers must have handled their clicks"
+        );
         assert!(cancelled);
     }
 }

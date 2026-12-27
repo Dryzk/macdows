@@ -11,6 +11,7 @@
 #include <unordered_set>
 #include <unordered_map>
 #include "owned_windows.hpp"
+#include "parking.hpp"
 #include <string>
 #include <cwchar>
 #include <vector>
@@ -78,33 +79,6 @@ HWND child(HWND root, POINT screen) {
         target = next;
     }
     return target;
-}
-
-struct Route {
-    HWND root{}, lastClick{}, grab{}, hover{};
-    HWND keyboard{}, keyboardRoot{};
-    bool projected = false;
-    DWORD lastTime{};
-    MdPoint down{};
-    int lastButton{-1};
-};
-
-thread_local Route route;
-thread_local uint64_t activeRoute{};
-thread_local std::unordered_map<uint64_t, Route> savedRoutes;
-
-// Hover can visit another exported HWND while a text field is editing.
-// Preserve each window's verified keyboard target across these visits.
-void selectRoute(MdSource s, HWND root) {
-    auto key = identity(s);
-    if (key == activeRoute && route.root == root)
-        return;
-    if (activeRoute && route.root && savedRoutes.size() < 6)
-        savedRoutes[activeRoute] = route;
-    activeRoute = key;
-    auto prior = savedRoutes.extract(key);
-    route = (!prior.empty() && prior.mapped().root == root) ? prior.mapped() : Route{};
-    route.root = root;
 }
 
 UINT winKey(int v) {
@@ -249,6 +223,19 @@ int md_close_source(MdSource s) {
     return PostMessageW(w, WM_SYSCOMMAND, SC_CLOSE, 0) != FALSE;
 }
 
+// Packaged apps may keep the original frame object after accepting Close.
+// Only an explicit close request can treat a hidden frame as retired.
+int md_closed_frame(MdSource s) {
+    auto h = checked(s);
+    if (!h || IsIconic(h) || !IsWindowEnabled(h))
+        return 0;
+    if (!IsWindowVisible(h))
+        return 1;
+    DWORD cloak{};
+    return SUCCEEDED(DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloak, sizeof cloak)) &&
+           (cloak & DWM_CLOAKED_APP);
+}
+
 int md_reopen_source(MdSource s) {
     HWND w = checked(s);
     if (!w)
@@ -310,7 +297,9 @@ static bool restoreWindow(HWND h, MdRect r, bool background = false) {
     wp.flags = WPF_ASYNCWINDOWPLACEMENT;
     if (!SetWindowPlacement(h, &wp))
         return false;
-    SetWindowPos(h, HWND_TOP, x, y, w, height, SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+    SetWindowPos(h, HWND_TOP, x, y, w, height,
+                 SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS |
+                     (background ? SWP_NOZORDER : 0));
     if (!background && !(GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_NOACTIVATE))
         SetForegroundWindow(h);
     return true;
@@ -327,6 +316,28 @@ static void setPlaced(MdSource s, bool present) {
         placedSources.insert(identity(s));
     else
         placedSources.erase(identity(s));
+}
+
+static std::vector<MdRect> occupiedByPeers(MdSource current, MdRect work) {
+    std::vector<MdSource> peers;
+    {
+        // Do not hold the capture membership lock across window-server calls.
+        std::lock_guard lock(placedLock);
+        for (auto key : placedSources) {
+            if (key != identity(current))
+                peers.push_back({uint32_t(key), uint32_t(key >> 32)});
+        }
+    }
+    std::vector<MdRect> taken;
+    for (auto source : peers) {
+        HWND h = checked(source);
+        if (!h || IsIconic(h) || !IsWindowVisible(h))
+            continue;
+        auto frame = rect(bounds(h));
+        if (parking::overlap(frame, work))
+            taken.push_back(frame);
+    }
+    return taken;
 }
 
 int md_place(MdSource s, MdRect r, int mode) {
@@ -363,10 +374,13 @@ int md_place(MdSource s, MdRect r, int mode) {
         auto work = rect(info.rcWork);
         if (work.w < 300 || work.h < 200)
             return 0;
-        r.w = std::min(r.w, work.w);
-        r.h = std::min(r.h, work.h);
-        x = work.x + (work.w - r.w) / 2;
-        y = work.y + (work.h - r.h) / 2;
+        if (mode == MD_PARK) {
+            r.x = work.x;
+            r.y = work.y;
+        }
+        r = parking::choose(work, r, occupiedByPeers(s, work));
+        x = r.x;
+        y = r.y;
     } else if (mode == MD_PARK) {
         // Compatibility mode if the user declined the optional driver.
         x = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN) + 48;
@@ -394,32 +408,66 @@ int md_place(MdSource s, MdRect r, int mode) {
     return 1;
 }
 
-// On the leased display, bring forward only a source covered by another
-// transferred window. Never displace an unrelated app or its dialog.
-static void exposeSource(MdSource s, POINT at, MdRect slot) {
-    if (!md_display_source(s) || at.x < slot.x || at.y < slot.y || at.x >= slot.x + slot.w ||
-        at.y >= slot.y + slot.h)
-        return;
-    HWND root = checked(s), top = GetAncestor(WindowFromPoint(at), GA_ROOT);
-    if (!root || !top || top == root || IsIconic(root))
-        return;
-    DWORD pid{};
-    GetWindowThreadProcessId(top, &pid);
-    auto r = bounds(root);
-    if (md_display_source({(uint32_t)(uintptr_t)top, pid}) && PtInRect(&r, at) && md_unlocked())
-        SetWindowPos(root, HWND_TOP, 0, 0, 0, 0,
-                     SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
-}
-
+#include "stacking.hpp"
 #include "controls.hpp"
 #include "pointer.hpp"
 #include "edit_focus.hpp"
+
+namespace {
+// A viewer can keep its caret while the pointer hovers over a sibling.
+// The fallback worker, mouse grab and keyboard must all share one lifetime.
+struct Route {
+    HWND root{}, lastClick{}, grab{}, hover{};
+    HWND keyboard{}, keyboardRoot{};
+    bool projected = false;
+    DWORD lastTime{};
+    MdPoint down{};
+    int lastButton{-1};
+    controls::Controller bridge;
+};
+
+thread_local std::unordered_map<uint64_t, Route> routes;
+
+Route *findRoute(MdSource source) {
+    auto i = routes.find(identity(source));
+    return i == routes.end() ? nullptr : &i->second;
+}
+
+Route &routeFor(MdSource source, HWND root) {
+    auto &route = routes[identity(source)];
+    route.root = root;
+    return route;
+}
+} // namespace
+
 #include "controller.hpp"
+
+#ifdef MD_DESKTOP_TEST
+extern "C" int md_test_control_fallbacks(MdSource s) {
+    auto *route = findRoute(s);
+    return route && route->bridge.pending ? route->bridge.pending->fallbackCount.load() : -1;
+}
+
+// Inspect the real Win32 stack only for this test process's own blank panels.
+// No display configuration, input injection or focus changes are required.
+extern "C" int md_test_stack_target(MdSource s, MdRect slot, MdPoint point, int urgent) {
+    HWND root = checked(s);
+    if (!root || s.pid != GetCurrentProcessId() || !md_is_zako(point.x, point.y) ||
+        !(GetWindowLongPtrW(root, GWL_EXSTYLE) & WS_EX_NOACTIVATE))
+        return -1;
+    setPlaced(s, true);
+    POINT p{point.x, point.y};
+    auto testDisplay = [](MdRect r) { return md_is_zako(r.x + 1, r.y + 1); };
+    if (urgent >= 0 && !stacking::reveal(s, root, p, slot, urgent != 0, testDisplay))
+        return 0;
+    return extension::atRoot(root, p, slot);
+}
+#endif
 
 void md_end_edit(MdSource s) {
     edit::browser.end(s);
-    if (route.projected && route.root && route.root == checked(s))
-        controller::cancel(route.root);
+    if (auto *route = findRoute(s); route && route->projected && route->root == checked(s))
+        controller::cancel(*route);
 }
 
 // Runs on the geometry worker, never on the input pump. GetGUIThreadInfo
@@ -512,8 +560,9 @@ void md_remember_focus(MdSource s) {
     if (!root || GetForegroundWindow() != root)
         return;
     edit::browser.acquired(s);
-    selectRoute(s, root);
-    HWND content = controls::bridge.keyboardRoot(root);
+    auto &route = routeFor(s, root);
+    route.bridge.bind(s, root);
+    HWND content = route.bridge.keyboardRoot(root);
     GUITHREADINFO g{sizeof(g)};
     route.keyboardRoot = content;
     route.keyboard = nullptr;
@@ -527,34 +576,38 @@ void md_remember_focus(MdSource s) {
 // focus from that handoff is eligible. The desktop focus stays on the pad.
 void md_resume_edit(MdSource s) {
     auto root = checked(s);
-    if (root)
-        selectRoute(s, root);
-    if (root && route.root == root && route.keyboardRoot == root && route.keyboard &&
+    auto *saved = findRoute(s);
+    if (root && saved && saved->root == root && saved->keyboardRoot == root && saved->keyboard &&
         md_pad_owns_source(s))
-        edit::browser.ready(s, root, route.keyboard);
+        edit::browser.ready(s, root, saved->keyboard);
 }
 
 int md_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, const char *utf8) {
     HWND root = checked(s);
     if (!root || !IsWindowVisible(root) || IsIconic(root))
         return 0;
-    selectRoute(s, root);
+    auto &route = routeFor(s, root);
     RECT r = bounds(root);
     const bool pointer = kind == MD_MOVE || kind == MD_BUTTON || kind == MD_SCROLL;
     if (pointer && (pos.x < 0 || pos.y < 0 || pos.x >= r.right - r.left || pos.y >= r.bottom - r.top))
         return 0;
     POINT p{r.left + pos.x, r.top + pos.y};
-    if (kind != MD_MOVE && md_pad_active())
-        md_interacting(s);
     MdRect aux{};
     bool live = md_windows_slot(&aux) != 0;
-    if (live && pointer && !route.grab)
-        exposeSource(s, p, aux);
+    if (live && pointer) {
+        if (extension::busyOther(s))
+            return 0;
+        if (!route.grab && !extension::contact() && !exposeSource(s, p, aux, kind != MD_MOVE))
+            return 0;
+    }
+    if (kind != MD_MOVE && kind != MD_SCROLL && md_pad_active())
+        md_interacting(s);
     int handled = -1;
     bool projected = route.projected && route.grab && pointer;
+    bool hosted = false;
     if (projected &&
         (!live || !owned(root, route.grab) || !md_display_source(s) || !extension::inside(aux, p))) {
-        controller::cancel(root);
+        controller::cancel(route);
         return 0;
     }
     // A projected drag stays with its original child, even if the cursor
@@ -574,21 +627,23 @@ int md_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, const c
                     auto path = controller::path(s, root, p, aux, kind, a, b);
                     if (path == controller::Path::Reject)
                         return 0;
-                    projected = path == controller::Path::Window;
+                    hosted = path == controller::Path::Hosted;
+                    projected = path == controller::Path::Window || hosted;
                 }
                 if (!projected)
                     handled = extension::pen.route(s, root, p, aux, kind, a, b);
             }
         }
     } else if (!live) {
-        handled = controls::bridge.route(s, root, p, kind, a, b);
+        handled = route.bridge.route(s, root, p, kind, a, b);
     }
     if (handled >= 0)
         return handled;
     if (kind == MD_KEY || kind == MD_TEXT) {
         // Hover and scrolling do not move the caret. Do not use the child at
         // the pointer as a keyboard fallback, even when the original lost focus.
-        HWND content = controls::bridge.keyboardRoot(root);
+        route.bridge.bind(s, root);
+        HWND content = route.bridge.keyboardRoot(root);
         HWND target = nullptr;
         GUITHREADINFO info{sizeof(info)};
         if (GetGUIThreadInfo(GetWindowThreadProcessId(content, nullptr), &info) &&
@@ -650,10 +705,12 @@ int md_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, const c
                PostMessageW(target, WM_KEYUP, key, params | 0xc0000000);
     }
     const bool browser = projected && edit::BrowserFocus::supported(root);
-    HWND target = owned(root, route.grab) ? route.grab : (browser ? root : child(root, p));
+    HWND target = hosted                    ? WindowFromPoint(p)
+                  : owned(root, route.grab) ? route.grab
+                                            : (browser ? root : child(root, p));
     int flags = ((held & MD_LEFT) ? MK_LBUTTON : 0) | ((held & MD_RIGHT) ? MK_RBUTTON : 0) |
                 ((held & MD_MIDDLE) ? MK_MBUTTON : 0);
-    if (!owned(root, target) || !IsWindowEnabled(target))
+    if (!(hosted ? controller::hosted(root, target) : owned(root, target)) || !IsWindowEnabled(target))
         return 0;
     // The captured frame uses DWM physical pixels. lParam is expressed in
     // the receiving window's DPI context, including on a 125% display.
@@ -676,8 +733,8 @@ int md_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, const c
     POINT client{logical.x - origin.x, logical.y - origin.y};
     auto xy = MAKELPARAM(client.x, client.y);
     if (kind == MD_MOVE) {
-        if (route.hover != target && owned(root, route.hover))
-            PostMessageW(route.hover, WM_MOUSELEAVE, 0, 0);
+        if (route.hover != target)
+            controller::leave(route);
         route.hover = target;
         return PostMessageW(target, WM_MOUSEMOVE, flags, xy);
     }
@@ -693,8 +750,8 @@ int md_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, const c
         if (browser && a == 0 && !edit::browser.ready(s, root, root))
             return 0;
         // Some custom-drawn controls build their hover state before down.
-        if (route.hover != target && owned(root, route.hover))
-            PostMessageW(route.hover, WM_MOUSELEAVE, 0, 0);
+        if (route.hover != target)
+            controller::leave(route);
         route.hover = target;
         const int mask = a == 0 ? MK_LBUTTON : a == 1 ? MK_RBUTTON : MK_MBUTTON;
         if (!PostMessageW(target, WM_MOUSEMOVE, flags & ~mask, xy))
@@ -720,7 +777,7 @@ int md_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, const c
     if (PostMessageW(target, msg, flags, xy))
         return 1;
     if (projected)
-        controller::cancel(root);
+        controller::cancel(route);
     return 0;
 }
 
@@ -728,16 +785,11 @@ void md_forget(MdSource s) {
     md_end_edit(s);
     if (md_display_source(s))
         setPlaced(s, false);
-    savedRoutes.erase(identity(s));
-    if (activeRoute == identity(s)) {
-        activeRoute = 0;
-        extension::cancel();
-        md_interacting({});
-        controls::bridge.clear();
-        if (owned(route.root, route.grab))
-            PostMessageW(route.grab, WM_CANCELMODE, 0, 0);
-        route = {};
-    }
+    extension::cancelSource(s);
+    md_end_interaction(s);
+    if (auto *route = findRoute(s); route && route->root == checked(s))
+        controller::cancel(*route);
+    routes.erase(identity(s));
 }
 
 int md_unlocked() {
@@ -786,158 +838,7 @@ void md_shortcut(int key, int mods) {
         SendInput((UINT)list.size(), list.data(), sizeof(INPUT));
 }
 
-// Local repair for windows parked by an older client. No titles, pixels,
-// keystrokes or executable paths are exported. Moves require an explicit
-// per-window selection, then owner and location are checked again.
-namespace {
-struct LostWindow {
-    MdSource src;
-    MdRect r;
-    wchar_t program[96];
-};
-
-struct Candidates {
-    LostWindow *list;
-    int count, limit;
-};
-
-constexpr auto ticketName = L"Macdows.Transfer.Home.v1";
-
-bool hasGuard(HWND h) {
-    DWORD pid = (DWORD)(uintptr_t)GetPropW(h, ticketName);
-    if (!pid)
-        return false;
-    HANDLE proc = OpenProcess(SYNCHRONIZE, FALSE, pid);
-    if (!proc)
-        return GetLastError() != ERROR_INVALID_PARAMETER;
-    bool live = WaitForSingleObject(proc, 0) == WAIT_TIMEOUT;
-    CloseHandle(proc);
-    return live;
-}
-
-bool outside(HWND h, LostWindow &out) {
-    DWORD pid = 0;
-    if (!GetWindowThreadProcessId(h, &pid) || pid == GetCurrentProcessId() ||
-        GetAncestor(h, GA_ROOT) != h || hasGuard(h))
-        return false;
-    auto style = GetWindowLongPtrW(h, GWL_STYLE);
-    if ((style & WS_CHILD) || !(style & (WS_CAPTION | WS_THICKFRAME)) ||
-        (GetWindowLongPtrW(h, GWL_EXSTYLE) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)))
-        return false;
-    RECT r = bounds(h);
-    if (IsIconic(h)) {
-        WINDOWPLACEMENT wp{sizeof(wp)};
-        if (!GetWindowPlacement(h, &wp))
-            return false;
-        r = wp.rcNormalPosition;
-        MONITORINFO mi{sizeof(mi)};
-        if (GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mi))
-            OffsetRect(&r, mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
-    }
-    if (r.right - r.left < 120 || r.bottom - r.top < 64 || MonitorFromRect(&r, MONITOR_DEFAULTTONULL))
-        return false;
-    if (!IsWindowVisible(h) && abs(r.left - GetSystemMetrics(SM_XVIRTUALSCREEN) -
-                                   GetSystemMetrics(SM_CXVIRTUALSCREEN) - 48) > 20)
-        return false;
-    DWORD cloaked = 0;
-    DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof cloaked);
-    if (cloaked)
-        return false;
-    out.src = {(uint32_t)(uintptr_t)h, pid};
-    out.r = rect(r);
-    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (!process)
-        return false;
-    wchar_t path[1024]{};
-    DWORD size = 1024;
-    bool ok = QueryFullProcessImageNameW(process, 0, path, &size) != 0;
-    CloseHandle(process);
-    if (!ok)
-        return false;
-    auto name = wcsrchr(path, L'\\');
-    wcsncpy_s(out.program, name ? name + 1 : path, _TRUNCATE);
-    return true;
-}
-
-BOOL CALLBACK candidate(HWND h, LPARAM data) {
-    auto &c = *(Candidates *)data;
-    if (outside(h, c.list[c.count]))
-        c.count++;
-    return c.count < c.limit;
-}
-} // namespace
-
-extern "C" int md_offscreen(LostWindow *items, int limit) {
-    if (!items || limit <= 0)
-        return 0;
-    Candidates c{items, 0, limit};
-    EnumWindows(candidate, (LPARAM)&c);
-    return c.count;
-}
-
-extern "C" int md_recover(const LostWindow *saved) {
-    if (!saved)
-        return 0;
-    HWND h = checked(saved->src);
-    LostWindow item{};
-    if (!h || !outside(h, item) || wcscmp(item.program, saved->program) != 0)
-        return 0;
-    auto r = item.r, work = md_display().work;
-    r.w = std::min(r.w, work.w);
-    r.h = std::min(r.h, work.h);
-    r.x = work.x + (work.w - r.w) / 2;
-    r.y = work.y + (work.h - r.h) / 2;
-    return restoreWindow(h, r);
-}
-
-// Only the short-lived helper named on this exact HWND can recover it.
-// Properties disappear when the window is destroyed, unlike a reused HWND.
-extern "C" int md_guard_start(MdSource s, uint32_t guard) {
-    HWND h = checked(s);
-    if (!h || !guard || hasGuard(h))
-        return 0;
-    return SetPropW(h, ticketName, (HANDLE)(uintptr_t)guard);
-}
-
-extern "C" void md_guard_clear(MdSource s, uint32_t guard) {
-    HWND h = checked(s);
-    if (h && GetPropW(h, ticketName) == (HANDLE)(uintptr_t)guard)
-        RemovePropW(h, ticketName);
-}
-
-static bool accessible(RECT r) {
-    r.bottom = std::min<LONG>(r.bottom, r.top + 36);
-    if (r.right - r.left > 120) {
-        r.left += 48;
-        r.right -= 48;
-    }
-    return r.bottom > r.top && MonitorFromRect(&r, MONITOR_DEFAULTTONULL) != nullptr &&
-           !md_is_zako(r.left + (r.right - r.left) / 2, r.top + (r.bottom - r.top) / 2);
-}
-
-extern "C" int md_guard_check(MdSource s, MdRect home) {
-    SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    HWND h = checked(s);
-    if (!h || GetPropW(h, ticketName) != (HANDLE)(uintptr_t)GetCurrentProcessId())
-        return 0;
-    WINDOWPLACEMENT wp{sizeof(wp)};
-    if (!GetWindowPlacement(h, &wp))
-        return 0;
-    auto normal = wp.rcNormalPosition;
-    MONITORINFO mi{sizeof(mi)};
-    if (GetMonitorInfoW(MonitorFromRect(&normal, MONITOR_DEFAULTTONEAREST), &mi))
-        OffsetRect(&normal, mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
-    if (accessible(normal) && (IsIconic(h) || accessible(bounds(h))))
-        return 1;
-    auto w = md_display().work;
-    home.w = std::min(home.w, w.w);
-    home.h = std::min(home.h, w.h);
-    home.x = std::clamp(home.x, w.x, w.x + w.w - home.w);
-    home.y = std::clamp(home.y, w.y, w.y + w.h - home.h);
-    if (checked(s) == h)
-        restoreWindow(h, home, true);
-    return 2;
-}
+#include "recovery.hpp"
 
 // Send scan codes to the active input desktop. Let Windows choose the
 // foreground application's keyboard layout, IME, candidate window and repeat.

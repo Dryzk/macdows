@@ -409,6 +409,10 @@ impl<D: Desktop> Session<D> {
         }
         o.state.checked = Some(Instant::now());
         let id = o.id;
+        if o.state.closing.is_some() && self.d.retired_after_close(o.src) {
+            self.source_closed(id);
+            return false;
+        }
         if o.state
             .closing
             .is_some_and(|t| t.elapsed() > Duration::from_millis(1100))

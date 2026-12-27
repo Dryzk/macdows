@@ -22,6 +22,7 @@ function Build-MacdowsTest([string] $Source, [string] $Name, [string[]] $Options
 }
 
 Build-MacdowsTest 'display_model.cpp' 'Macdows-DisplayModel' @('ole32.lib')
+Build-MacdowsTest 'placement_model.cpp' 'Macdows-PlacementModel' @()
 Build-MacdowsTest 'pointer_model.cpp' 'Macdows-PointerModel' @()
 Build-MacdowsTest 'wheel_model.cpp' 'Macdows-WheelModel' @()
 Build-MacdowsTest 'surface_model.cpp' 'Macdows-SurfaceModel' @('gdi32.lib','imm32.lib','d2d1.lib','dwmapi.lib','winmm.lib')

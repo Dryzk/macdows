@@ -4,20 +4,30 @@
 #pragma once
 
 namespace controller {
-enum class Path { Reject, Window, Pointer };
+enum class Path { Reject, Window, Pointer, Hosted };
 
-inline void leave(HWND root) {
-    if (owned(root, route.hover))
+// An ApplicationFrameWindow and its CoreWindow can belong to different
+// processes. Only the exact child hit inside that frame can receive a
+// projected hover or wheel. Its buttons still go through a native pointer.
+inline bool hosted(HWND root, HWND childWindow) {
+    return childWindow && GetAncestor(childWindow, GA_ROOT) == root && IsChild(root, childWindow) &&
+           controls::modern(childWindow);
+}
+
+inline void leave(Route &route) {
+    HWND root = route.root;
+    if (owned(root, route.hover) || hosted(root, route.hover))
         PostMessageW(route.hover, WM_MOUSELEAVE, 0, 0);
     route.hover = nullptr;
 }
 
-inline void cancel(HWND root) {
+inline void cancel(Route &route) {
+    HWND root = route.root;
     if (owned(root, route.grab))
         PostMessageW(route.grab, WM_CANCELMODE, 0, 0);
     route.grab = nullptr;
     route.projected = false;
-    leave(root);
+    leave(route);
 }
 
 inline Path path(MdSource s, HWND root, POINT p, MdRect slot, int kind, int button, int down) {
@@ -37,12 +47,15 @@ inline Path path(MdSource s, HWND root, POINT p, MdRect slot, int kind, int butt
         if (button == 1 || controls::modern(hit) || controls::modern(root))
             return Path::Pointer;
     }
-    return owned(root, hit) ? Path::Window : Path::Reject;
+    if (owned(root, hit))
+        return Path::Window;
+    return (kind == MD_SCROLL || kind == MD_MOVE) && hosted(root, hit) ? Path::Hosted : Path::Reject;
 }
 } // namespace controller
 
 void md_hover_state(MdSource s, int keep) {
     extension::mouse.hover(s, keep != 0);
-    if (!keep && route.root && route.root == checked(s) && !route.grab)
-        controller::leave(route.root);
+    auto *route = findRoute(s);
+    if (!keep && route && route->root == checked(s) && !route->grab)
+        controller::leave(*route);
 }

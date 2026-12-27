@@ -25,7 +25,7 @@ struct Host {
 inline bool modern(HWND h) {
     wchar_t cls[128]{};
     GetClassNameW(h, cls, 128);
-    return !_wcsicmp(cls, L"Windows.UI.Core.CoreWindow") ||
+    return !_wcsicmp(cls, L"ApplicationFrameWindow") || !_wcsicmp(cls, L"Windows.UI.Core.CoreWindow") ||
            !_wcsicmp(cls, L"WinUIDesktopWin32WindowClass") ||
            !_wcsicmp(cls, L"Microsoft.UI.Content.DesktopChildSiteBridge") ||
            !_wcsicmp(cls, L"Windows.UI.Input.InputSite.WindowClass") ||
@@ -55,8 +55,7 @@ inline Host identify(MdSource s, HWND root) {
     GetClassNameW(root, cls, 128);
     if (!_wcsnicmp(cls, L"Chrome_WidgetWin_", 17) || !_wcsicmp(cls, L"MozillaWindowClass"))
         return host;
-    if (modern(root) || !_wcsicmp(cls, L"ApplicationFrameWindow") || !_wcsicmp(cls, L"CabinetWClass") ||
-        !_wcsicmp(cls, L"ExploreWClass"))
+    if (modern(root) || !_wcsicmp(cls, L"CabinetWClass") || !_wcsicmp(cls, L"ExploreWClass"))
         host.content = s.pid;
     EnumChildWindows(root, checkChild, reinterpret_cast<LPARAM>(&host));
 #ifdef MD_DESKTOP_TEST
@@ -121,6 +120,10 @@ struct Controls {
     ComPtr<IUIAutomationCondition> all;
 
     bool init() {
+        // The first two workers can start together. Serialize only COM
+        // provider creation; a slow app must not stall another app's actions.
+        static std::mutex startup;
+        std::lock_guard lock(startup);
         ComPtr<IUIAutomation2> api;
         if (FAILED(CoCreateInstance(__uuidof(CUIAutomation8), nullptr, CLSCTX_INPROC_SERVER,
                                     IID_PPV_ARGS(api.GetAddressOf()))))
@@ -377,7 +380,19 @@ struct Controller {
         pressed = false;
     }
 
+    Controller() = default;
+    Controller(const Controller &) = delete;
+    Controller &operator=(const Controller &) = delete;
+
     ~Controller() { clear(); }
+
+    void bind(MdSource source, HWND root) {
+        if (host.source.window == source.window && host.source.pid == source.pid &&
+            (!host.island || keyboardRoot(root) == host.island))
+            return;
+        clear();
+        host = identify(source, root);
+    }
 
     HWND keyboardRoot(HWND root) const {
         DWORD pid{};
@@ -390,10 +405,7 @@ struct Controller {
     int route(MdSource source, HWND root, POINT p, int kind, int a, int b) {
         if (kind != MD_SCROLL && kind != MD_BUTTON && kind != MD_MOVE)
             return -1;
-        if (host.source.window != source.window || host.source.pid != source.pid) {
-            clear();
-            host = identify(source, root);
-        }
+        bind(source, root);
         if (!host.content)
             return -1;
         if (kind == MD_MOVE)
@@ -443,11 +455,4 @@ struct Controller {
     }
 };
 
-static thread_local Controller bridge;
 } // namespace controls
-#ifdef MD_DESKTOP_TEST
-extern "C" int md_test_control_fallbacks() {
-    auto q = controls::bridge.pending;
-    return q ? q->fallbackCount.load() : -1;
-}
-#endif

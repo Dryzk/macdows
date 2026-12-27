@@ -96,6 +96,7 @@ void md_close_slot(void);
 int md_over_source(MdSource s, MdPoint point);
 #ifdef _WIN32
 int md_frame_hit(MdSource s, MdPoint local);
+int md_closed_frame(MdSource s);
 #endif
 int md_direct_begin(MdSource s, MdPoint point);
 int md_direct_end(void);
@@ -109,12 +110,14 @@ int md_read_caret(MdSource s, MdRect *out);
 void md_view_caret(MdRect r);
 #ifdef _WIN32
 void md_interacting(MdSource s);
+void md_end_interaction(MdSource s);
 void md_remember_focus(MdSource s);
 void md_resume_edit(MdSource s);
 int md_pad_owns_source(MdSource s);
 void md_end_edit(MdSource s);
 void md_shortcut(int key, int modifiers);
 int md_windows_slot(MdRect *out);
+int md_recovery_slot(MdRect *out);
 int md_is_zako(int x, int y);
 int md_pad_active(void);
 int md_view_motion(uint32_t since_ms);
@@ -140,9 +143,9 @@ uint32_t md_linked_display(void);
 void md_recovery_prepare(uint32_t onlyPID);
 void md_recovery_watch(MdSource source, MdRect home);
 void md_recovery_release(MdSource source);
+#endif
 void md_recovery_poll(void);
 void md_recovery_stop(void);
-#endif
 void *md_camera(MdSource s);
 int md_next_frame(void *camera, MdPixels *frame);
 void md_close_camera(void *camera);

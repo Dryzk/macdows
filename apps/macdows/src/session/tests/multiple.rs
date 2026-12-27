@@ -89,6 +89,98 @@ fn minimizing_and_restoring_one_window_preserves_the_other() {
     }
 }
 
+fn clicks(p: &Pair) -> Vec<(Source, bool)> {
+    p.a.d
+        .target_windows
+        .iter()
+        .zip(&p.a.d.targets)
+        .filter_map(|(&src, (_, _, input))| match input {
+            Some(Input::Button(0, down)) => Some((src, *down)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn both_mice_can_alternate_between_live_windows_without_losing_the_first_click() {
+    let (mut p, first, second) = two(false);
+    // Split the imported surfaces. Their native backing rectangles overlap.
+    let pos = [(first, WINDOW, 80), (second, SECOND, 800)];
+    for (id, _, x) in pos {
+        p.b.visit(id, |side| {
+            let view = side.view.as_mut().unwrap();
+            view.rect = view.rect.at(x, 160);
+            side.d.show(view.rect, ViewState::Window, "");
+        });
+    }
+    let mut expected = vec![];
+    for crossed in [false, true, false] {
+        if crossed {
+            p.a.d.controller = true;
+            p.enter();
+        }
+        for index in [0, 1, 0, 1, 0] {
+            let (id, source, x) = pos[index];
+            let at = Point::new(x + 180, 310);
+            if crossed {
+                p.steer(at);
+                p.hold(true);
+                p.hold(false);
+            } else {
+                p.b.d.hardware = at;
+                for down in [1, 0] {
+                    let mut button = event(true, native::BUTTON, 0, down, at, "");
+                    button.transfer = Some(id);
+                    p.b.event(button);
+                }
+            }
+            expected.extend([(source, true), (source, false)]);
+            p.until(|p| clicks(p).len() >= expected.len());
+            assert_eq!(clicks(&p), expected);
+            assert_eq!(p.b.view.as_ref().unwrap().id, id);
+            assert_eq!(p.a.window_list().len(), 2);
+        }
+        if crossed {
+            p.back();
+        }
+    }
+}
+
+#[test]
+fn a_rejected_down_does_not_create_a_stray_release_or_block_the_next_window() {
+    let (mut p, first, second) = two(false);
+    p.a.d.refuse_down = Some(WINDOW);
+    let point = |id, down| Msg::Point(id, 20000, 30000, Some(Input::Button(0, down)));
+    assert!(p.a.receive(point(first, true)));
+    assert!(p.a.receive(point(second, true)));
+    assert!(p.a.receive(point(first, false)));
+    assert!(p.a.receive(point(second, false)));
+    assert_eq!(clicks(&p), [(SECOND, true), (SECOND, false)]);
+    p.a.d.refuse_down = None;
+    assert!(p.a.receive(point(first, true)));
+    assert!(p.a.receive(point(first, false)));
+    assert_eq!(&clicks(&p)[2..], [(WINDOW, true), (WINDOW, false)]);
+}
+
+#[test]
+fn a_reusable_hidden_frame_after_close_neither_reopens_nor_consumes_a_slot() {
+    let (mut p, first, second) = two(false);
+    p.a.d.hidden_close = Some(SECOND);
+    let mut close = event(true, native::DISMISS, 1, 0, ZERO, "");
+    close.transfer = Some(second);
+    p.b.event(close);
+    p.until(|p| p.b.window_list().len() == 1);
+    assert_eq!(p.a.d.close_attempts, 1);
+    assert_eq!(p.a.d.reopenings, 0);
+    assert_eq!(p.b.view.as_ref().unwrap().id, first);
+    assert!(p.b.view.as_ref().unwrap().interactive());
+    assert!(!p.a.has_source(second));
+    assert!(p.a.has_source(first));
+    assert!(p.a.can_export());
+    assert!(p.a.receive(Msg::RestoreSource(second)));
+    assert_eq!(p.a.d.reopenings, 0);
+}
+
 #[test]
 fn disconnect_recovers_every_window() {
     for mac in [false, true] {

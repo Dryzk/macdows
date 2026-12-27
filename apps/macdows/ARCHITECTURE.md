@@ -31,6 +31,12 @@ The [settings page](src/app/ui/settings.rs) stores the [language](src/app/langua
 4. [state.rs](src/session/transfer/state.rs) coordinates source and viewer state. A minimize pauses capture and preserves the transfer. A close requests normal application shutdown, which the application can veto.
 5. [lifecycle.rs](src/session/transfer/lifecycle.rs) ends the transfer. A temporary conceal during a drag keeps the panel alive. A final hide retires its AppKit panel and invalidates pending images. A new transfer starts with a fresh panel even if the previous one was in the Dock.
 
+## Windows backing windows
+
+[Parking](src/native/windows/parking.hpp) uses the work area of the leased display to minimize source overlap without changing viewer coordinates. [Stacking](src/native/windows/stacking.hpp) can lower a covering transferred sibling behind the requested source. A successful queue operation does not guarantee a hit. The next check must confirm the actual window under the pointer before dispatch. A held gesture belongs to its original source.
+
+The Windows adapter keeps one input route and compatibility worker per process and window pair. An explicit close can retire a hidden frame without restoring it. A minimize keeps the transfer alive. [Recovery](src/native/windows/recovery.hpp) checks both the active transfer set and the crash guard before it moves any stable, untracked replacement. Manual recovery revalidates the private display identity on the dashboard thread. [Native integration tests](src/native/stack_windows.rs) use blank fixture windows and do not inject input.
+
 ## Following a frame
 
 The [capture worker](src/platform/capture.rs) waits for a free slot before sampling. The [encoder](src/media/encoder.rs) can reuse verified rows from a lossless base. It sends new pixels for any row that cannot be reused. A busy link can lower the quality of detailed motion previews. During idle time the encoder restores full detail in bands.

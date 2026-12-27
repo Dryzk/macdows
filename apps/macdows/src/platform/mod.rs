@@ -151,6 +151,10 @@ pub trait Desktop {
         false
     }
 
+    fn retired_after_close(&self, _src: Source) -> bool {
+        false
+    }
+
     fn reopen(&mut self, _src: Source) -> bool {
         false
     }
@@ -394,6 +398,11 @@ impl Desktop for System {
 
     fn close_source(&mut self, src: Source) -> bool {
         src.close()
+    }
+
+    #[cfg(windows)]
+    fn retired_after_close(&self, src: Source) -> bool {
+        src.closed_frame()
     }
 
     fn reopen(&mut self, src: Source) -> bool {

@@ -10,11 +10,13 @@
 #include "../../src/native/native.h"
 
 namespace {
-constexpr MdSource fixture{10, 101};
+constexpr MdSource fixture{10, 101}, sibling{11, 202};
+HWND siblingRoot = (HWND)(uintptr_t)sibling.window;
 constexpr MdRect desktop{-2560, 0, 2560, 1440};
 constexpr RECT rectangle{-2050, 200, -1050, 1000};
 HWND fixtureRoot = (HWND)(uintptr_t)fixture.window;
 HWND other = (HWND)(uintptr_t)12;
+HWND hostedControl = (HWND)(uintptr_t)13;
 HWND front = fixtureRoot, top = fixtureRoot;
 bool desktopVisible = true, live = true, driving = false;
 RECT clip{-2560, 0, 2560, 1440};
@@ -61,6 +63,8 @@ std::vector<INPUT> mouseEvents;
 std::vector<POINTER_TYPE_INFO> penEvents;
 
 HWND checked(MdSource src) {
+    if (src.window == sibling.window && src.pid == sibling.pid)
+        return siblingRoot;
     return src.window == fixture.window && src.pid == fixture.pid ? fixtureRoot : nullptr;
 }
 
@@ -171,7 +175,8 @@ void md_shortcut(int, int) {
 #define PostMessageW(...) (++post)
 #define GetSystemMetrics metric
 #define WindowFromPoint(...) top
-#define GetAncestor(window, ...) (window)
+#define GetAncestor(window, ...) ((window) == hostedControl ? fixtureRoot : (window))
+#define IsChild(root, h) ((root) == fixtureRoot && (h) == hostedControl)
 #define IsWindowVisible(...) TRUE
 #define IsIconic(...) FALSE
 #define IsWindowEnabled(...) TRUE
@@ -190,7 +195,8 @@ void md_shortcut(int, int) {
 #define DestroySyntheticPointerDevice(...) ((void)0)
 #define InjectSyntheticPointerInput touch
 
-void exposeSource(MdSource, POINT, MdRect) {
+bool exposeSource(MdSource, POINT, MdRect, bool) {
+    return true;
 }
 
 #include "../../src/native/windows/pointer.hpp"
@@ -215,10 +221,14 @@ int testClass(HWND h, wchar_t *buf, int n) {
 #define GetClassNameW testClass
 #include "../../src/native/windows/edit_focus.hpp"
 
-struct {
+struct Route {
     HWND root{}, hover{}, grab{};
     bool projected{};
 } route;
+
+Route *findRoute(MdSource s) {
+    return checked(s) == route.root ? &route : nullptr;
+}
 
 namespace controls {
 bool island = false;
@@ -246,7 +256,12 @@ static void testController() {
     }
     controls::island = true;
     assert(click() == Path::Pointer);
+    top = hostedControl;
+    assert(click() == Path::Pointer);
+    auto wheel = [&] { return controller::path(fixture, fixtureRoot, p, desktop, MD_SCROLL, 120, 0); };
+    assert(wheel() == Path::Hosted);
     controls::island = false;
+    assert(wheel() == Path::Reject);
     top = other;
     assert(click() == Path::Reject);
     top = fixtureRoot;
@@ -262,7 +277,7 @@ static void testController() {
     auto messages = post;
     md_hover_state(fixture, 0);
     assert(post == messages);
-    controller::cancel(fixtureRoot);
+    controller::cancel(route);
     assert(!route.grab && !route.hover && !route.projected && post == messages + 2);
     puts("Controller: generic and web clicks preserve focus, native menus, cancellation and unrelated "
          "targets passed");
@@ -371,6 +386,49 @@ static void testHeader() {
     assert(header.button < 0 && starts == finishes && mouseEvents.size() == count + 2);
     puts("Header: 128 deferred left/right clicks, no pen, exact returns, occlusion, cancellation and "
          "partial sends passed");
+}
+
+static void testMultipleSources() {
+    driving = false;
+    top = front = fixtureRoot;
+    cursor = {200, 320};
+    const int initialDown = clicks, initialUp = seenUps;
+    auto send = [](MdSource s, int kind, int a, int b) {
+        return md_local_target(s, {231, 185}, kind, a, b, 0, "");
+    };
+    for (int i = 0; i < 80; ++i) {
+        top = fixtureRoot;
+        assert(send(fixture, MD_MOVE, 0, 0));
+        top = siblingRoot;
+        // B's first event can be a click or a wheel before A's late leave.
+        if (i % 2)
+            assert(send(sibling, MD_SCROLL, 120, 0));
+        assert(send(sibling, MD_BUTTON, 0, 1));
+        md_hover_state(fixture, 0);
+        extension::cancelSource(fixture);
+        assert(extension::mouse.buttons == 1 && extension::same(extension::mouse.source, sibling));
+        assert(!send(fixture, MD_BUTTON, 1, 1));
+        assert(send(sibling, MD_BUTTON, 0, 0));
+        extension::cancelSource(sibling);
+        assert(!md_borrowing_pointer() && cursor.x == 200 && cursor.y == 320);
+        tick += 4;
+    }
+    assert(clicks == initialDown + 80 && seenUps == initialUp + 80);
+    top = fixtureRoot;
+    assert(send(fixture, MD_MOVE, 0, 0));
+    cursor.x += 50;
+    top = siblingRoot;
+    assert(!send(sibling, MD_BUTTON, 0, 1));
+    extension::cancelSource(fixture);
+    assert(clicks == initialDown + 80);
+    top = fixtureRoot;
+    driving = true;
+    assert(extension::pen.route(fixture, fixtureRoot, {-1600, 320}, desktop, MD_BUTTON, 0, 1) == 1);
+    extension::cancelSource(sibling);
+    assert(extension::busyOther(sibling) && !extension::busyOther(fixture));
+    extension::cancelSource(fixture);
+    assert(!extension::contact());
+    puts("Two source windows: first press, wheel, drag, late leave and scoped teardown passed");
 }
 
 int main() {
@@ -499,4 +557,5 @@ int main() {
     testHeader();
     testEditing();
     testController();
+    testMultipleSources();
 }

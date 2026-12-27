@@ -112,6 +112,8 @@ struct Mouse {
     }
 
     int send(MdSource s, HWND root, POINT p, MdRect screen, int kind, int a, int b) {
+        if (buttons && !same(s, source))
+            return 0;
         bool active = same(s, source) && buttons;
         bool hoverMove = !active && kind == MD_MOVE;
         if (!active && kind == MD_BUTTON && !b)
@@ -138,7 +140,14 @@ struct Mouse {
         POINT here{};
         if (!GetCursorPos(&here))
             return 0;
-        if (!active && (!same(s, source) || !inside(screen, here))) {
+        if (!active && !same(s, source) && inside(screen, here)) {
+            // A press on B can outrun the leave notification from A. Transfer
+            // only an idle borrow, and keep its original physical return point.
+            const auto now = GetTickCount64();
+            if (!source.window || !primary(home) || (now >= hoverUntil && now - last >= 20) ||
+                abs(here.x - at.x) > 2 || abs(here.y - at.y) > 2)
+                return 0;
+        } else if (!active && !inside(screen, here)) {
             if (!primary(here))
                 return 0;
             home = here;
@@ -165,6 +174,8 @@ struct Mouse {
                 finish();
             return 0;
         }
+        if (!same(s, source))
+            hoverUntil = 0;
         source = s;
         at = p;
         last = GetTickCount64();
@@ -391,6 +402,24 @@ struct Pen {
 
 thread_local Pen pen;
 
+inline bool contact() {
+    return mouse.buttons || pen.button >= 0 || header.button >= 0;
+}
+
+inline bool busyOther(MdSource s) {
+    return (mouse.buttons && !same(s, mouse.source)) || (pen.button >= 0 && !same(s, pen.source)) ||
+           (header.button >= 0 && !same(s, header.source));
+}
+
+inline void cancelSource(MdSource s) {
+    if (same(s, header.source))
+        header.clear();
+    if (same(s, mouse.source))
+        mouse.finish();
+    if (same(s, pen.source))
+        pen.finish();
+}
+
 void cancel() {
     header.clear();
     mouse.finish();
@@ -406,7 +435,8 @@ int md_over_source(MdSource s, MdPoint p) {
     MdRect slot{};
     if (!md_windows_slot(&slot))
         return 0;
-    exposeSource(s, {p.x, p.y}, slot);
+    if (extension::busyOther(s) || (!extension::contact() && !exposeSource(s, {p.x, p.y}, slot, false)))
+        return 0;
     return extension::atRoot(checked(s), {p.x, p.y}, slot);
 }
 
@@ -461,8 +491,9 @@ int md_local_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, c
             POINT p{r.left + pos.x, r.top + pos.y};
             if (!PtInRect(&r, p))
                 return 0;
-            if (!extension::mouse.buttons)
-                exposeSource(s, p, slot);
+            if (extension::busyOther(s) ||
+                (!extension::contact() && !exposeSource(s, p, slot, kind != MD_MOVE)))
+                return 0;
             int ret = extension::mouse.send(s, root, p, slot, kind, a, b);
             if (ret >= 0)
                 return ret;

@@ -62,6 +62,7 @@ struct Mock {
     foreground: Option<Rect>,
     previous: Option<Rect>,
     target_windows: Vec<Source>,
+    refuse_down: Option<Source>,
     selected: u64,
     surfaces: std::collections::HashMap<u64, (Rect, ViewState, usize)>,
     motion: Option<Grab>,
@@ -90,6 +91,7 @@ struct Mock {
     native_move: bool,
     source_mini: bool,
     close_attempts: usize,
+    hidden_close: Option<Source>,
     veto: bool,
     minimizations: usize,
     defer_minimize: bool,
@@ -123,6 +125,7 @@ impl Mock {
             foreground: Some(EDITOR),
             previous: None,
             target_windows: vec![],
+            refuse_down: None,
             selected: 0,
             surfaces: Default::default(),
             motion: None,
@@ -151,6 +154,7 @@ impl Mock {
             native_move: false,
             source_mini: false,
             close_attempts: 0,
+            hidden_close: None,
             veto: false,
             minimizations: 0,
             defer_minimize: false,
@@ -270,10 +274,7 @@ impl Desktop for Mock {
     }
 
     fn over_source(&self, src: Source, p: Point) -> bool {
-        self.attached
-            && !self.covered
-            && src == WINDOW
-            && self.foreground.is_some_and(|r| r.contains(p))
+        self.attached && !self.covered && self.geometry(src).is_some_and(|r| r.contains(p))
     }
 
     fn frame_hit(&self, src: Source, p: Point) -> bool {
@@ -354,11 +355,17 @@ impl Desktop for Mock {
     fn close_source(&mut self, src: Source) -> bool {
         assert!(src == WINDOW || (self.previous.is_some() && src == SECOND));
         self.close_attempts += 1;
-        if !self.veto {
+        if self.hidden_close == Some(src) {
+            self.source_mini = true;
+        } else if !self.veto {
             self.foreground = None;
             self.live.store(false, Ordering::Release);
         }
         true
+    }
+
+    fn retired_after_close(&self, src: Source) -> bool {
+        self.hidden_close == Some(src) && self.source_mini
     }
 
     fn minimize_source(&mut self, src: Source) -> bool {
@@ -467,6 +474,9 @@ impl Desktop for Mock {
     fn target(&mut self, src: Source, p: Point, held: u8, i: Option<&Input>) -> bool {
         assert!(src == WINDOW || (self.previous.is_some() && src == SECOND));
         assert!(self.foreground.is_some_and(|r| r.at(0, 0).contains(p)));
+        if self.refuse_down == Some(src) && matches!(i, Some(Input::Button(_, true))) {
+            return false;
+        }
         self.target_windows.push(src);
         self.targets.push((p, held, i.cloned()));
         true

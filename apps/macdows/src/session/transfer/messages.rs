@@ -266,6 +266,11 @@ impl<D: Desktop> Session<D> {
                 } else {
                     self.d.target(o.src, pt, o.held, input.as_ref())
                 };
+                // Only a delivered down owns a release. A rejected down may
+                // have been covered by another application during handoff.
+                if !sent && let Some(Input::Button(n, true)) = &input {
+                    o.held &= !(1 << n);
+                }
                 if sent && input.is_some() {
                     o.caret.refresh();
                 }

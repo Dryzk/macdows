@@ -6,6 +6,7 @@
 #include <shellapi.h>
 #include <algorithm>
 #include <memory>
+#include <mutex>
 #include <string>
 
 namespace {
@@ -29,6 +30,16 @@ struct Broker {
 
 std::unique_ptr<Broker> broker;
 thread_local Layout slot;
+
+// The manual recovery panel runs on the UI thread. It can inspect a copy
+// of our own display identity but cannot borrow another thread's broker.
+std::mutex leaseLock;
+Layout recoveryDisplay;
+
+void publishDisplay(Layout current) {
+    std::lock_guard lock(leaseLock);
+    recoveryDisplay = current;
+}
 
 bool pathOf(HANDLE process, std::wstring &name) {
     name.resize(32768);
@@ -201,6 +212,7 @@ extern "C" int md_display_supported() {
 }
 
 extern "C" void md_lease_stop() {
+    publishDisplay({});
     broker.reset();
 }
 
@@ -318,6 +330,7 @@ int md_arrange(int edge, int width, int height, MdRect *out) {
     if (s.valid && s.active == 2 && s.present == 1 && s.zako == 1 && s.id[0] &&
         arrange(s, edge, width, height)) {
         slot = s;
+        publishDisplay(s);
         *out = area(s);
         return 1;
     }
@@ -351,6 +364,16 @@ int md_slot_active(MdRect expected) {
            r.h == expected.h;
 }
 
+#ifdef MD_DESKTOP_TEST
+extern "C" int md_test_extension(MdRect *out) {
+    auto current = read();
+    if (!out || !current.valid || current.active != 2 || current.zako != 1 || current.present != 1)
+        return 0;
+    *out = area(current);
+    return 1;
+}
+#endif
+
 int md_windows_slot(MdRect *out) {
     if (!slot.valid || !out)
         return 0;
@@ -358,7 +381,23 @@ int md_windows_slot(MdRect *out) {
     return 1;
 }
 
+int md_recovery_slot(MdRect *out) {
+    Layout leased;
+    {
+        std::lock_guard lock(leaseLock);
+        leased = recoveryDisplay;
+    }
+    if (!leased.valid || !out)
+        return 0;
+    auto current = read();
+    if (!sameScreen(leased, current) || !EqualRect(&leased.temporary, &current.temporary))
+        return 0;
+    *out = area(leased);
+    return 1;
+}
+
 void md_close_slot() {
+    publishDisplay({});
     slot = {};
 }
 

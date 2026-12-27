@@ -75,6 +75,8 @@ unsafe extern "C" {
     fn md_reopen_source(src: Source) -> i32;
     fn md_minimize_source(src: Source) -> i32;
     fn md_close_source(src: Source) -> i32;
+    #[cfg(windows)]
+    fn md_closed_frame(src: Source) -> i32;
     fn md_caption(src: Source, out: *mut c_char, n: i32) -> i32;
     fn md_end_drag(src: Source);
     fn md_moving(src: Source) -> i32;
@@ -86,9 +88,7 @@ unsafe extern "C" {
     fn md_recovery_watch(src: Source, home: Rect);
     #[cfg(target_os = "macos")]
     fn md_recovery_release(src: Source);
-    #[cfg(target_os = "macos")]
     fn md_recovery_poll();
-    #[cfg(target_os = "macos")]
     fn md_recovery_stop();
     fn md_hover_state(src: Source, keep: i32);
     fn md_target(
@@ -237,10 +237,7 @@ pub fn return_cursor(p: Point) {
 }
 
 pub fn close_slot() {
-    #[cfg(target_os = "macos")]
-    unsafe {
-        md_recovery_stop()
-    }
+    unsafe { md_recovery_stop() }
     unsafe { md_close_slot() }
 }
 
@@ -296,6 +293,11 @@ impl Source {
 
     pub fn close(self) -> bool {
         unsafe { md_close_source(self) != 0 }
+    }
+
+    #[cfg(windows)]
+    pub fn closed_frame(self) -> bool {
+        unsafe { md_closed_frame(self) != 0 }
     }
 
     pub fn reopen(self) -> bool {
@@ -493,10 +495,7 @@ pub fn init() {
 }
 
 pub fn poll() {
-    #[cfg(target_os = "macos")]
-    unsafe {
-        md_recovery_poll()
-    }
+    unsafe { md_recovery_poll() }
     unsafe { md_poll() }
 }
 

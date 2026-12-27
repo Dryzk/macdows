@@ -604,6 +604,11 @@ void md_interacting(MdSource s) {
     st.interacted = s.window ? GetTickCount64() : 0;
 }
 
+void md_end_interaction(MdSource s) {
+    if (s.window == st.source.window && s.pid == st.source.pid)
+        md_interacting({});
+}
+
 int md_pad_active() {
     return st.active;
 }
