@@ -63,12 +63,12 @@ int main(void){
        styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskClosable|NSWindowStyleMaskResizable
        backing:NSBackingStoreBuffered defer:NO];
     w.releasedWhenClosed=NO;w.animationBehavior=NSWindowAnimationBehaviorNone;
-    w.title=@"Macdows · 窗口测试";
+    w.title=@"A · Mac 窗口测试";
     w.contentMinSize=NSMakeSize(530,310);
     MDTracker *box=[[MDTracker alloc]initWithFrame:NSMakeRect(24,101,527,124)];
     box.autoresizingMask=NSViewWidthSizable|NSViewHeightSizable;
     [w.contentView addSubview:box];
-    NSTextField *prompt=[NSTextField labelWithString:@"拖到 Windows 后，试试下方三项"];
+    NSTextField *prompt=[NSTextField labelWithString:@"A · Mac 窗口"];
     prompt.frame=NSMakeRect(23,250,523,37);
     prompt.autoresizingMask=NSViewWidthSizable|NSViewMinYMargin;
     prompt.font=[NSFont systemFontOfSize:23 weight:NSFontWeightSemibold];[w.contentView addSubview:prompt];

@@ -80,7 +80,7 @@ void paint(HWND h){
     auto frame=canvas(h);
     auto blue=CreateSolidBrush(counts.hover?RGB(5,123,102):RGB(39,79,206));
     FillRect(dc,&frame,blue);DeleteObject(blue);
-    draw(dc,box(20,10,490,48),L"拖到 Mac 后，用鼠标或触控板操作",titleFont,RGB(19,37,71));
+    draw(dc,box(20,10,490,48),L"B · Windows 窗口",titleFont,RGB(19,37,71));
     draw(dc,box(39,78,438,35),counts.hover?L"已收到悬浮　试试点击、双击、拖动或滚动":L"将鼠标移入蓝色区域，悬浮时会变绿",textFont,RGB(255,255,255));
     wchar_t s[128]{};
     swprintf_s(s,L"按下 %u　松开 %u　双击 %u　右键 %u",counts.down,counts.up,counts.doubles,counts.right);
@@ -173,8 +173,15 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int){
     WNDCLASSW c{};c.hInstance=instance;c.lpfnWndProc=handler;c.style=CS_DBLCLKS;
     c.hCursor=LoadCursorW(nullptr,IDC_ARROW);c.lpszClassName=L"MacdowsBlankWindow";
     if(!RegisterClassW(&c))return 1;
-    HWND h=CreateWindowExW(0,c.lpszClassName,L"Macdows · 窗口测试",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
-        CW_USEDEFAULT,CW_USEDEFAULT,px(590),px(390),nullptr,nullptr,instance,nullptr);
+    RECT work{};
+    int x=CW_USEDEFAULT,y=CW_USEDEFAULT;
+    if(SystemParametersInfoW(SPI_GETWORKAREA,0,&work,0) &&
+       work.right-work.left>px(1200) && work.bottom-work.top>px(440)){
+        x=work.right-px(625);
+        y=work.top+(work.bottom-work.top-px(390))/2;
+    }
+    HWND h=CreateWindowExW(0,c.lpszClassName,L"B · Windows 窗口测试",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,
+        x,y,px(590),px(390),nullptr,nullptr,instance,nullptr);
     if(!h)return 2;
     ShowWindow(h,SW_SHOWNORMAL);
     if(args && wcscmp(args,L"--report")==0){
