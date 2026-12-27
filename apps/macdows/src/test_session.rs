@@ -1119,6 +1119,61 @@ fn physical_hardware_goes_to_the_original_without_duplicate_clicks() {
     }
 }
 #[test]
+fn both_windows_can_stay_across_the_seam_while_the_two_mice_trade_control() {
+    let mut p = Pair::new(true, Edge::Right);
+    p.a.d.continuous = true;
+    let (_, a) = point_at_original(&mut p);
+    p.hold(true);
+    p.hold(false);
+    p.until(|p| p.a.d.targets.len() == 2);
+    p.back();
+    std::mem::swap(&mut p.a, &mut p.b);
+    p.a.d.native_caption = true;
+    let (source, b) = point_at_original(&mut p);
+    p.until(|p| p.a.d.direct);
+    let caption = Point::new(source.x + 135, source.y + 22);
+    p.a.d.hardware = caption;
+    p.until(|p| !p.a.d.direct && p.b.d.hardware.distance(source.map(caption, b)) <= 2);
+    p.hold(true);
+    p.hold(false);
+    p.steer(Point::new(b.x + 152, b.y + 133));
+    p.until(|p| p.a.d.direct);
+    assert!(p.a.d.targets.is_empty());
+    // A real Mac press on B reclaims this viewer only. It must not send
+    // either window home or lose the next Mac -> Windows touchpad gesture.
+    let on_b = p.b.d.hardware;
+    for down in [1, 0] {
+        p.b.event(event(true, native::BUTTON, 0, down, on_b, ""));
+    }
+    p.until(|p| p.a.d.targets.len() == 2 && !p.a.d.captured);
+    p.settled();
+    std::mem::swap(&mut p.a, &mut p.b);
+    p.a.d.hardware = p.at(70);
+    p.a.step();
+    p.enter();
+    let on_a = Point::new(a.x + 224, a.y + 180);
+    p.steer(on_a);
+    p.hold(true);
+    p.hold(false);
+    p.a.event(event(false, native::SCROLL, -120, 0, ZERO, ""));
+    p.until(|p| p.a.d.targets.len() == 5);
+    p.steer(Point::new(on_a.x + 3, on_a.y + 4));
+    assert!(p.a.d.captured && !p.a.d.direct && p.a.d.continuous_pointer());
+    assert_eq!(p.a.d.targets[4].2, Some(Input::Scroll(-120, 0)));
+    for side in [&p.a, &p.b] {
+        assert!(side.view.as_ref().unwrap().interactive());
+        assert!(side.out.as_ref().is_some_and(|o| o.parked && o.held == 0));
+    }
+    p.back();
+    p.a.command(Command::Recall);
+    p.b.command(Command::Recall);
+    p.until(|p| p.a.view.is_none() && p.b.view.is_none());
+    for side in [&p.a, &p.b] {
+        assert!(side.out.is_none());
+        assert!(side.d.s.work.contains(side.d.foreground.unwrap().origin()));
+    }
+}
+#[test]
 fn windows_mouse_can_click_title_and_tab_on_mac_then_move_back_into_content() {
     for edge in Edge::ALL {
         let mut p = Pair::new(false, edge);
