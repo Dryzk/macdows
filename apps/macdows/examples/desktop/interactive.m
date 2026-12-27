@@ -3,6 +3,8 @@
 #import <AppKit/AppKit.h>
 @interface MDTracker : NSView
 @property unsigned left,right,drag,scroll,up;
+@property unsigned idleWheel,phasedWheel;
+@property double wheelTravel;
 @property BOOL hover;
 @property(strong) NSTrackingArea *area;
 @end
@@ -22,7 +24,16 @@
 - (void)mouseDragged:(NSEvent *)e{self.drag++;[self setNeedsDisplay:YES];}
 - (void)mouseUp:(NSEvent *)e{self.up++;[self setNeedsDisplay:YES];}
 - (void)rightMouseDown:(NSEvent *)e{self.right++;[self setNeedsDisplay:YES];}
-- (void)scrollWheel:(NSEvent *)e{self.scroll++;[self setNeedsDisplay:YES];}
+- (void)scrollWheel:(NSEvent *)e{
+    double distance=fabs(e.scrollingDeltaX)+fabs(e.scrollingDeltaY);
+    if(!distance)self.idleWheel++;
+    else{
+        self.scroll++;
+        self.wheelTravel+=distance*(e.hasPreciseScrollingDeltas?1.:40.);
+    }
+    if(e.phase || e.momentumPhase)self.phasedWheel++;
+    [self setNeedsDisplay:YES];
+}
 - (void)drawRect:(NSRect)rect{
     [(self.hover?[NSColor colorWithRed:.02 green:.48 blue:.40 alpha:1.]:
          [NSColor colorWithRed:.15 green:.32 blue:.85 alpha:1.]) setFill];
@@ -81,12 +92,13 @@ int main(void){
             next=CFAbsoluteTimeGetCurrent()+.35;
             BOOL elsewhere=w.screen&&w.screen!=NSScreen.screens.firstObject;
             BOOL typed=field.stringValue.length>0;
-            int64_t now=elsewhere+2*typed+4*w.miniaturized+8*NSApp.active+16*(box.left+box.right+box.up+box.drag+box.scroll+target.times);
+            int64_t now=elsewhere+2*typed+4*w.miniaturized+8*NSApp.active+16*(box.left+box.right+box.up+box.drag+box.scroll+box.idleWheel+target.times);
             now=now*2+box.hover;
             NSSize size=w.contentView.bounds.size;
             if(now!=last || !NSEqualSizes(previous,size)){
-                printf("secondary=%d active=%d mini=%d hover=%d content=%.0fx%.0f down=%u up=%u right=%u drag=%u scroll=%u button=%u textChanged=%d\n",
-                    elsewhere,NSApp.active,w.miniaturized,box.hover,size.width,size.height,box.left,box.up,box.right,box.drag,box.scroll,target.times,typed);
+                printf("secondary=%d active=%d mini=%d hover=%d content=%.0fx%.0f down=%u up=%u right=%u drag=%u scroll=%u button=%u textChanged=%d empty=%u phased=%u travel=%.0f\n",
+                    elsewhere,NSApp.active,w.miniaturized,box.hover,size.width,size.height,box.left,box.up,box.right,box.drag,box.scroll,target.times,typed,
+                    box.idleWheel,box.phasedWheel,box.wheelTravel);
                 fflush(stdout);last=now;previous=size;
             }
         }

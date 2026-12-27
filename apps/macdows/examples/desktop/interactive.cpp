@@ -4,6 +4,8 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <cwchar>
+#include <cstdio>
+#include <cstring>
 #include <algorithm>
 #include <initializer_list>
 namespace {
@@ -14,6 +16,26 @@ struct Totals {
 HWND edit{},button{};
 HFONT titleFont{},textFont{};
 int scale=96;
+// Optional test output goes only to an explicitly redirected stdout.
+// Never inspect text or report pointer positions, input events or key codes.
+static HANDLE report{};
+void reportChanges(HWND h){
+    if(!report)return;
+    MONITORINFO monitor{sizeof(monitor)};
+    RECT client{};
+    if(!GetMonitorInfoW(MonitorFromWindow(h,MONITOR_DEFAULTTONEAREST),&monitor)
+        || !GetClientRect(h,&client))return;
+    static char previous[320]{};
+    char line[320]{};
+    int n=sprintf_s(line,"secondary=%d active=%d mini=%d hover=%d content=%ldx%ld dpi=%d down=%u up=%u right=%u drag=%u scroll=%u button=%u textChanged=%d\n",
+        (monitor.dwFlags&MONITORINFOF_PRIMARY)==0,GetForegroundWindow()==h,IsIconic(h)!=0,
+        counts.hover,client.right,client.bottom,scale,counts.down,counts.up,counts.right,
+        counts.moves,counts.wheels,counts.clicks,counts.typing);
+    if(n<=0 || strcmp(previous,line)==0)return;
+    DWORD written=0;
+    if(!WriteFile(report,line,(DWORD)n,&written,nullptr)||written!=(DWORD)n)report=nullptr;
+    else strcpy_s(previous,line);
+}
 int px(int n){return MulDiv(n,scale,96);}
 RECT box(int x,int y,int w,int h){return {px(x),px(y),px(x+w),px(y+h)};}
 RECT canvas(HWND root){
@@ -97,6 +119,7 @@ LRESULT CALLBACK handler(HWND h,UINT m,WPARAM w,LPARAM l){
             if(LOWORD(w)==101 && HIWORD(w)==EN_CHANGE)counts.typing=true;
             InvalidateRect(h,nullptr,FALSE);return 0;
         case WM_PAINT:paint(h);return 0;
+        case WM_TIMER:if(w==1){reportChanges(h);return 0;}break;
         case WM_MOUSELEAVE:{
             if(counts.hover){counts.hover=false;auto r=canvas(h);InvalidateRect(h,&r,FALSE);}
             return 0;
@@ -137,7 +160,7 @@ LRESULT CALLBACK handler(HWND h,UINT m,WPARAM w,LPARAM l){
     return DefWindowProcW(h,m,w,l);
 }
 }
-int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int){
+int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR args,int){
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     scale=GetDpiForSystem();
     WNDCLASSW c{};c.hInstance=instance;c.lpfnWndProc=handler;c.style=CS_DBLCLKS;
@@ -147,6 +170,14 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int){
         CW_USEDEFAULT,CW_USEDEFAULT,px(590),px(390),nullptr,nullptr,instance,nullptr);
     if(!h)return 2;
     ShowWindow(h,SW_SHOWNORMAL);
+    if(args && wcscmp(args,L"--report")==0){
+        HANDLE out=GetStdHandle(STD_OUTPUT_HANDLE);
+        if(out && out!=INVALID_HANDLE_VALUE && GetFileType(out)==FILE_TYPE_DISK){
+            report=out;
+            reportChanges(h);
+            SetTimer(h,1,350,nullptr);
+        }
+    }
     MSG msg{};
     while(GetMessageW(&msg,nullptr,0,0)>0){
         if(!IsDialogMessageW(h,&msg)){TranslateMessage(&msg);DispatchMessageW(&msg);}
