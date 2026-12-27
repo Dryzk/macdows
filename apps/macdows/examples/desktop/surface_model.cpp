@@ -10,14 +10,23 @@
 #include <cassert>
 #include <cstdio>
 #include <string>
+#include <cwchar>
 #include <vector>
 #include "../../src/native.h"
 namespace model {
 const HWND viewer=reinterpret_cast<HWND>(uintptr_t(0x5050));
 const HWND pad=reinterpret_cast<HWND>(uintptr_t(0x6060));
 const HWND origin=reinterpret_cast<HWND>(uintptr_t(0x7070));
+const HWND menuPopup=reinterpret_cast<HWND>(uintptr_t(0x7071));
+const HWND sibling=reinterpret_cast<HWND>(uintptr_t(0x7072));
 HWND foreground=pad;
 HWND captured{};
+bool menu=false;
+BOOL guiInfo(DWORD thread,LPGUITHREADINFO info){
+    assert(thread==1&&info);
+    if(menu){info->flags=GUI_INMENUMODE;info->hwndMenuOwner=origin;}
+    return TRUE;
+}
 LPARAM extra{};
 POINT position{};
 ULONGLONG tick=4000;
@@ -32,8 +41,11 @@ BOOL clip(const RECT *r){
     }
     return TRUE;
 }
+LONG_PTR styleOf(HWND w,int index){
+    return (w==menuPopup&&index==GWL_STYLE)?WS_POPUP:0;
+}
 DWORD owner(HWND w,LPDWORD pid){
-    if(pid)*pid=w==origin?23:54;
+    if(pid)*pid=(w==origin||w==menuPopup||w==sibling)?23:54;
     return 1;
 }
 bool visible=false,minimized=false,topmost=false;
@@ -69,7 +81,11 @@ BOOL show(HWND h,int how){
     return TRUE;
 }
 BOOL bring(HWND h){assert(h==viewer);raised++;return TRUE;}
-BOOL activate(HWND h){assert(h==viewer);front++;return TRUE;}
+unsigned restoredPad=0;
+BOOL activate(HWND h){
+    if(h==pad){restoredPad++;foreground=pad;return TRUE;}
+    assert(h==viewer);front++;return TRUE;
+}
 LRESULT fallback(HWND,UINT,WPARAM,LPARAM){return 32;}
 BOOL toScreen(HWND,LPPOINT){return TRUE;}
 }
@@ -100,6 +116,10 @@ MdScreen md_display(){return {2560,1440,1250,{0,0,2560,1380}};}
 #define GetMessageExtraInfo() model::extra
 #define GetForegroundWindow() model::foreground
 #define GetWindowThreadProcessId model::owner
+#define GetGUIThreadInfo model::guiInfo
+#define GetWindowLongPtrW model::styleOf
+#define GetWindow(w,f) ((w)==model::menuPopup?model::origin:nullptr)
+#define GetClassNameW(w,n,k) (assert(false),0)
 #define GetAncestor(w,kind) (w)
 #define GetTickCount64() model::tick
 #define GetCursorPos(p) (*(p)=model::position,TRUE)
@@ -158,6 +178,30 @@ static void testFocusReturn(){
     }
     assert(rebases==16);
     puts("Win control focus: four virtual display directions, zero false travel, eight exact following moves");
+    assert(original(origin)&&original(menuPopup)&&!original(sibling));
+    foreground=menuPopup;
+    st.focused=false;
+    st.clipped=false;
+    st.interacted=st.lost=tick;
+    st.requested=false;
+    menu=true;
+    for(int i=0;i<40;i++){
+        tick+=35;
+        auto d=md_delta();
+        assert(!d.x&&!d.y&&!restoredPad&&st.active&&!st.focused);
+    }
+    menu=false;
+    foreground=origin;
+    md_delta();
+    assert(restoredPad==1&&foreground==pad);
+    md_delta();
+    assert(st.focused&&st.clipped&&!st.lost);
+    extra=MD_OWN_POINTER;
+    for(auto msg:{WM_LBUTTONDOWN,WM_LBUTTONUP,WM_RBUTTONDOWN,WM_RBUTTONUP}){
+        assert(windowProc(pad,msg,0,0)==0);
+    }
+    extra=0;
+    puts("Win source: verified owner popups keep focus, unrelated siblings excluded, no duplicate button events");
 }
 int main(){
     using namespace model;

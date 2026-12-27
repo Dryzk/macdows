@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 #include "windows_wheel.hpp"
+#include "windows_owned.hpp"
 
 namespace {
 template<typename T> void release(T*& p){if(p){p->Release();p=nullptr;}}
@@ -105,7 +106,15 @@ bool original(HWND h){
     HWND expected=(HWND)(uintptr_t)st.source.window;
     DWORD pid=0;
     return GetWindowThreadProcessId(expected,&pid) && pid==st.source.pid &&
-        (GetAncestor(h,GA_ROOT)==expected || GetAncestor(h,GA_ROOTOWNER)==expected);
+        (GetAncestor(h,GA_ROOT)==expected || GetAncestor(h,GA_ROOTOWNER)==expected ||
+         attached::secondary(expected,h));
+}
+bool sourceMenu(){
+    auto h=(HWND)(uintptr_t)st.source.window;
+    if(!original(h))return false;
+    GUITHREADINFO g{sizeof(g)};
+    return GetGUIThreadInfo(GetWindowThreadProcessId(h,nullptr),&g)&&
+           (g.flags&GUI_INMENUMODE)&&g.hwndMenuOwner&&original(g.hwndMenuOwner);
 }
 void releaseClip(){
     RECT active{};
@@ -285,6 +294,7 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         return 0;
     }
     if(pad && msg>=WM_LBUTTONDOWN&&msg<=WM_MBUTTONDBLCLK){
+        if(GetMessageExtraInfo()==static_cast<LPARAM>(MD_OWN_POINTER))return 0;
         const int index=(msg-WM_LBUTTONDOWN)/3;
         const bool pressed=(msg-WM_LBUTTONDOWN)%3!=1;
         md_emit(MD_PAD,MD_BUTTON,index,pressed?1:0,0,0,nullptr);
@@ -385,11 +395,12 @@ int md_direct_end(){
     if(st.source.window)st.interacted=st.started;
     if(!md_unlocked()||!SetCursorPos(st.anchor.x,st.anchor.y))return 0;
     auto foreground=GetForegroundWindow();
-    if(original(foreground)||foreground==st.pad||!foreground){
+    if((original(foreground)||foreground==st.pad||!foreground)&&!sourceMenu()){
         SetForegroundWindow(st.pad);
         if(GetForegroundWindow()==st.pad)SetFocus(st.pad);
     }
     st.focused=GetForegroundWindow()==st.pad;
+    if(!st.focused)st.lost=st.started;
     SetCursor(nullptr);
     InvalidateRect(st.pad,nullptr,FALSE);
     return 1;
@@ -480,7 +491,7 @@ MdPoint md_delta(){
         returning|=self;
         bool starting=foreground==st.prev && now-st.started<180;
         if(self || starting) {
-            if(now-st.lost>=30 && !st.requested){
+            if(now-st.lost>=30 && !st.requested && !sourceMenu()){
                 st.requested=true;
                 SetForegroundWindow(st.pad);
             }

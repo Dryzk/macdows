@@ -36,7 +36,9 @@ BOOL windowDetails(HWND h,PWINDOWINFO info){
     info->rcClient.top+=38;
     return TRUE;
 }
-POINT cursor{200,320};
+POINT cursor{200,320},home{};
+int starts=0,finishes=0;
+bool interrupted=false;
 std::vector<INPUT> mouseEvents;
 std::vector<POINTER_TYPE_INFO> penEvents;
 HWND checked(MdSource src){return src.window==fixture.window && src.pid==fixture.pid ? fixtureRoot : nullptr;}
@@ -53,6 +55,7 @@ int metric(int n){
     return 0;
 }
 UINT fakeBatch(UINT n,INPUT *events,int){
+    if(interrupted&&n==2)n=1;
     for(unsigned i=0;i<n;i++){
         auto &event=events[i];
         assert(event.type==INPUT_MOUSE);
@@ -82,6 +85,16 @@ int md_pad_active(){return driving;}
 int md_windows_slot(MdRect *out){*out=desktop;return live;}
 int md_slot_active(MdRect){return live;}
 int md_buttons(){return pressed;}
+int md_direct_begin(MdSource src,MdPoint at){
+    if(!driving||pressed||!checked(src)||!desktopVisible||!live||top!=fixtureRoot)return 0;
+    home=cursor;
+    cursor={at.x,at.y};starts++;
+    return 1;
+}
+int md_direct_end(){
+    cursor=home;finishes++;
+    return 1;
+}
 int md_target(MdSource,MdPoint,int,int,int,int,const char*){++fallbacks;return 1;}
 void md_keyboard(int,int,const char*){++typed;}
 #undef PostMessageW
@@ -99,7 +112,7 @@ void md_keyboard(int,int,const char*){++typed;}
 #define GetClipCursor(p) (*(p)=clip,TRUE)
 #define SetCursorPos(x,y) (cursor=POINT{x,y},TRUE)
 #define GetTickCount64() (tick)
-#define GetDpiForWindow(h) (120u)
+#define GetDpiForWindow(h) ((void)(h),120u)
 #define SendMessageTimeoutW hitTest
 #define GetWindowInfo windowDetails
 #define SendInput fakeBatch
@@ -108,6 +121,64 @@ void md_keyboard(int,int,const char*){++typed;}
 #define InjectSyntheticPointerInput touch
 #include "../../src/windows_pointer.hpp"
 
+static void testHeader(){
+    auto &header=extension::header;
+    POINT at{rectangle.left+120,rectangle.top+21};
+    auto tap=[&](int b,int down){
+        return header.route(fixture,fixtureRoot,at,desktop,MD_BUTTON,b,down);
+    };
+    auto count=mouseEvents.size();
+    auto pens=penEvents.size();
+    assert(tap(0,1)==-1); // Local Mac touchpad still uses the existing path.
+    driving=true;
+    assert(header.route(fixture,fixtureRoot,{at.x,at.y+101},desktop,MD_BUTTON,0,1)==-1);
+    for(int i=0;i<128;i++){
+        int b=i%2;
+        pressed=1<<b;
+        assert(tap(b,1)==1&&header.button==b&&starts==i);
+        assert(header.route(fixture,fixtureRoot,at,desktop,MD_MOVE,0,0)==1);
+        assert(mouseEvents.size()==count && cursor.x==200 && cursor.y==320);
+        pressed=0;
+        assert(tap(b,0)==1 && header.button<0 && starts==finishes && finishes==i+1);
+        assert(mouseEvents.size()==count+2 && penEvents.size()==pens);
+        assert(mouseEvents[count].mi.dwFlags&extension::press[b]);
+        assert(mouseEvents[count+1].mi.dwFlags&extension::lift[b]);
+        assert(mouseEvents[count].mi.dwExtraInfo==MD_OWN_POINTER);
+        assert(mouseEvents[count+1].mi.dwExtraInfo==MD_OWN_POINTER);
+        assert(cursor.x==200 && cursor.y==320);
+        count+=2;
+    }
+    zone=HTCAPTION;
+    assert(tap(0,1)==1 && tap(0,0)==1 && mouseEvents.size()==count);
+    zone=HTCLIENT;
+    assert(tap(1,1)==1);
+    top=other;
+    assert(tap(1,0)==1 && mouseEvents.size()==count);
+    top=fixtureRoot;
+    assert(tap(1,1)==1);
+    assert(header.route(fixture,fixtureRoot,{at.x+21,at.y},desktop,MD_MOVE,0,0)==1);
+    assert(tap(1,0)==1 && mouseEvents.size()==count);
+    assert(tap(1,1)==1);
+    pressed=MD_RIGHT;
+    assert(tap(1,0)==0 && mouseEvents.size()==count);
+    pressed=0;
+    assert(tap(0,1)==1);
+    live=false;
+    assert(tap(0,0)==0 && mouseEvents.size()==count);
+    live=true;
+    assert(tap(1,1)==1);
+    tick+=16000;
+    assert(tap(1,0)==1 && mouseEvents.size()==count);
+    interrupted=true;
+    assert(tap(0,1)==1 && tap(0,0)==0);
+    interrupted=false;
+    assert(mouseEvents.size()==count+2 && clicks==seenUps && starts==finishes);
+    assert(cursor.x==200 && cursor.y==320 && header.button<0);
+    assert(tap(1,1)==1);
+    extension::cancel();
+    assert(header.button<0 && starts==finishes && mouseEvents.size()==count+2);
+    puts("Header: 128 deferred left/right clicks, no pen, exact returns, occlusion, cancellation and partial sends passed");
+}
 int main(){
     for(int hit:{HTCAPTION,HTTOPLEFT,HTTOP,HTTOPRIGHT,HTCLOSE,HTMAXBUTTON,HTMINBUTTON,HTERROR}){
         zone=static_cast<DWORD_PTR>(hit);
@@ -199,4 +270,5 @@ int main(){
     assert(!md_borrowing_pointer()&&clicks==4&&seenUps==4);
     puts("native hover, dwell, leave, physical takeover, occlusion, expiry and drag balance passed");
     printf("virtual mouse, wheel, text, pen, held-button cleanup, occlusion and rejected targets passed\n");
+    testHeader();
 }

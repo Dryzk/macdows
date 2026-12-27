@@ -275,7 +275,12 @@ int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *u
         if(extension::mouse.buttons){
             handled=extension::mouse.send(s,root,p,aux,kind,a,b);
         }else if(md_pad_active() || extension::pen.button>=0){
-            handled=extension::pen.route(s,root,p,aux,kind,a,b);
+            if(extension::pen.button<0){
+                bool finishing=extension::header.button>=0&&kind==MD_BUTTON&&!b;
+                handled=extension::header.route(s,root,p,aux,kind,a,b);
+                if(finishing)md_emit(MD_PAD,MD_HEADER_RESULT,handled,0,0,0,nullptr);
+            }
+            if(handled<0)handled=extension::pen.route(s,root,p,aux,kind,a,b);
         }
     }else if(!live){
         handled=controls::bridge.route(s,root,p,kind,a,b);

@@ -1193,6 +1193,15 @@ impl<D: Desktop> Session<D> {
         }
     }
     pub(crate) fn event(&mut self, e: NativeEvent) {
+        #[cfg(windows)]
+        if e.kind == native::HEADER_RESULT {
+            route_event(if e.a == 1 {
+                "header-finished"
+            } else {
+                "header-interrupted"
+            });
+            return;
+        }
         if e.kind == native::WATCHDOG || e.at.elapsed() > Duration::from_secs(1) {
             route_event(if e.kind != native::WATCHDOG {
                 "event-backlog"

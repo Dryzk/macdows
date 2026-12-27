@@ -127,6 +127,81 @@ struct Mouse {
 };
 thread_local Mouse mouse;
 
+// The top band has two owners. The viewer moves the window, but the
+// original still handles client tabs, buttons and its context menu. A pen
+// down here can activate a separate WinUI surface before the user releases
+// the mouse. Wait for the corresponding up, then click the verified source
+// with one balanced mouse batch while the control pad is detached.
+struct HeaderTap {
+    MdSource source{};
+    RECT frame{};
+    POINT start{};
+    int button=-1;
+    bool cancelled=false;
+    ULONGLONG began{};
+    void clear(){*this={};}
+    static int scaled(HWND root,int value){
+        auto dpi=GetDpiForWindow(root);
+        return MulDiv(value,dpi?int(dpi):96,96);
+    }
+    int click(MdSource s,HWND root,POINT p,MdRect slot,int which){
+        if(!md_pad_active()||md_buttons()||!md_unlocked()||!md_slot_active(slot)||
+           checked(s)!=root||!atRoot(root,p,slot))return 0;
+        GUITHREADINFO thread{sizeof(thread)};
+        if(GetGUIThreadInfo(0,&thread)&&thread.hwndCapture){
+            HWND capture=GetAncestor(thread.hwndCapture,GA_ROOT);
+            if(capture!=root&&!attached::secondary(root,capture))return 0;
+        }
+        RECT initial=bounds(root);
+        if(!md_direct_begin(s,{int(p.x),int(p.y)}))return 0;
+        int result=0;
+        // Hit-test again now that GetCursorPos also reflects this point.
+        // Some custom frames use the current cursor instead of lParam.
+        RECT r=bounds(root);
+        bool frameOnly=which==0&&md_frame_hit(s,{int(p.x-r.left),int(p.y-r.top)});
+        POINT actual{};
+        if(frameOnly)result=1;
+        else if(EqualRect(&initial,&r)&&checked(s)==root&&GetCursorPos(&actual)&&abs(actual.x-p.x)<=2&&abs(actual.y-p.y)<=2&&
+                !md_buttons()&&md_unlocked()&&atRoot(root,p,slot)){
+            INPUT pair[]={pointer(p,press[which]),pointer(p,lift[which])};
+            for(auto &e:pair)e.mi.dwExtraInfo=static_cast<ULONG_PTR>(MD_OWN_POINTER);
+            auto sent=SendInput(2,pair,sizeof(INPUT));
+            if(sent==1){
+                // Release only the button this batch actually put down.
+                pair[1].mi.dwFlags=lift[which];
+                SendInput(1,pair+1,sizeof(INPUT));
+            }
+            result=sent==2;
+        }
+        if(!md_direct_end())return 0;
+        return result;
+    }
+    int route(MdSource s,HWND root,POINT p,MdRect slot,int kind,int a,int b){
+        if(button<0){
+            if(kind!=MD_BUTTON||!b||a<0||a>1||!md_pad_active())return -1;
+            auto r=bounds(root);
+            if(p.y<r.top||p.y-r.top>=scaled(root,37))return -1;
+            if(!md_unlocked()||!atRoot(root,p,slot))return 0;
+            source=s;button=a;start=p;frame=r;began=GetTickCount64();
+            return 1;
+        }
+        if(!same(s,source)||!md_pad_active()){clear();return 0;}
+        auto now=bounds(root);
+        int slop=scaled(root,5);
+        if(!EqualRect(&now,&frame)||abs(p.x-start.x)>slop||abs(p.y-start.y)>slop||
+           !atRoot(root,p,slot)||GetTickCount64()-began>15000)cancelled=true;
+        if(kind==MD_MOVE)return 1;
+        if(kind==MD_SCROLL)return -1;
+        if(kind!=MD_BUTTON||a!=button||b){cancelled=true;return 0;}
+        bool dropped=cancelled;
+        POINT at=start;
+        clear();
+        if(dropped)return 1;
+        return click(s,root,at,slot,a);
+    }
+};
+thread_local HeaderTap header;
+
 // When the Windows mouse itself is controlling the Mac, it is already
 // occupied. A separate system pointer delivers a real pen contact instead
 // of recentering the mouse underneath a physical press.
@@ -191,6 +266,7 @@ struct Pen {
 };
 thread_local Pen pen;
 void cancel(){
+    header.clear();
     mouse.finish();
     pen.finish();
 }
@@ -214,6 +290,7 @@ int md_frame_hit(MdSource s,MdPoint local){
     int unit=dpi>0?dpi:96;
     int edge=MulDiv(10,unit,96);
     if(local.y>MulDiv(48,unit,96) && local.x>edge && r.right-p.x>edge && r.bottom-p.y>edge)return 0;
+    if(attached::secondary(root,GetAncestor(WindowFromPoint(p),GA_ROOT)))return 0;
     DWORD_PTR part=0;
     if(!SendMessageTimeoutW(root,WM_NCHITTEST,0,MAKELPARAM(p.x,p.y),
                             SMTO_BLOCK|SMTO_ABORTIFHUNG,15,&part)){
@@ -225,6 +302,8 @@ int md_frame_hit(MdSource s,MdPoint local){
 }
 void md_poll_pointer(){
     extension::mouse.poll();
+    auto &header=extension::header;
+    if(header.button>=0&&(!md_pad_active()||GetTickCount64()-header.began>15000))header.clear();
     auto &pen=extension::pen;
     if(pen.button>=0&&GetTickCount64()-pen.last>15000)pen.finish();
 }

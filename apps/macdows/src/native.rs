@@ -38,6 +38,8 @@ pub const MINIMIZED: i32 = 12;
 pub const PHYSICAL: i32 = 13;
 pub const PAUSE_KEYS: i32 = 14;
 pub const RELAY_BUTTON: i32 = 15;
+#[cfg(windows)]
+pub const HEADER_RESULT: i32 = 16;
 
 #[repr(i32)]
 #[derive(PartialEq, Debug, Clone, Copy)]

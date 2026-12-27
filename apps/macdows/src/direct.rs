@@ -124,6 +124,7 @@ impl<D: Desktop> Session<D> {
         a.last_button_event = Some(Instant::now());
         self.role = Role::Drive(a);
         if !self.d.direct_end() {
+            route_event("direct-return-failed");
             self.stop_motion(true);
         }
     }
