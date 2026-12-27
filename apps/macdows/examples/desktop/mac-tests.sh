@@ -1,6 +1,6 @@
 #!/bin/sh
-# The standalone models use synthetic input and frames. This script
-# does not launch the client or run the interactive desktop examples.
+# The default models use synthetic input and frames. Only the explicit
+# --dock test shows real AppKit windows.
 set -eu
 here=$(CDPATH= cd "$(dirname "$0")" && pwd)
 out="$here/../../../../target/mac-lab"
@@ -9,7 +9,12 @@ mkdir -p "$out"
 case "${1:-}" in
     "") set -- -O2 ;;
     --sanitize) set -- -O1 -g -fsanitize=address,undefined ;;
-    *) echo "Usage: $0 [--sanitize]" >&2; exit 2 ;;
+    --dock)
+        clang -mmacosx-version-min=14.0 -fobjc-arc -Wall -Werror -O2 \
+            -framework AppKit -framework QuartzCore -framework Carbon \
+            -framework ApplicationServices "$here/dock.m" -o "$out/dock"
+        exec "$out/dock" ;;
+    *) echo "Usage: $0 [--sanitize | --dock]" >&2; exit 2 ;;
 esac
 for model in ime_model motion stream_model drag_model camera_model scroll_model recovery_model; do
     clang -mmacosx-version-min=14.0 -fobjc-arc -Wall -Werror "$@" \

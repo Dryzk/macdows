@@ -1,0 +1,37 @@
+# Macdows client
+
+Start at [main.rs](src/main.rs). The dashboard and the desktop session run independently so a slow redraw cannot delay keyboard or pointer delivery. Shared geometry lives in [macdows-core](../../crates/macdows-core/src).
+
+## Finding a change
+
+| Area | Entry point | What it owns |
+| --- | --- | --- |
+| Startup and pairing | [app](src/app/mod.rs) | Device discovery, consent, layout and the dashboard |
+| Device control | [session](src/session/mod.rs) | Pointer ownership, pressed keys, focus and disconnect handling |
+| Window transfer | [session/transfer](src/session/transfer/mod.rs) | Source, viewer, drag, resize, minimize and recovery |
+| Peer connection | [wire](src/wire/mod.rs) | Discovery, pairing, ordered control messages, video and acknowledgements |
+| Image updates | [media](src/media/mod.rs) | Pixel comparisons, encoding, reconstruction and bounds checks |
+| Desktop adapter | [platform](src/platform/mod.rs) | The Desktop interface, capture workers and recovery |
+| Native interface | [native](src/native/mod.rs) | Rust bindings and the [shared C header](src/native/native.h) |
+| Operating systems | [Windows](src/native/windows) and [macOS](src/native/macos) | Window placement, display leases, capture, rendering and input |
+
+## Following a window across screens
+
+1. [driver.rs](src/session/driver.rs) handles the local pointer crossing an edge. [guest.rs](src/session/guest.rs) applies incoming motion and detects when a local device takes over. [direct.rs](src/session/direct.rs) deals with a pointer returning to a window that originated on its own machine.
+2. [drag.rs](src/session/transfer/drag.rs) checks for a real title drag. The source keeps the application and its local operating system identifiers. The peer gets an opaque transfer ID. The viewer shows the first frame before the source is parked.
+3. [viewer.rs](src/session/transfer/viewer.rs) handles interaction on the receiving screen. [ime.rs](src/session/ime.rs) makes the displaying machine responsible for composition. [caret.rs](src/session/transfer/caret.rs) maps the insertion point into the viewer.
+4. [state.rs](src/session/transfer/state.rs) coordinates source and viewer state. A minimize pauses capture and preserves the transfer. A close requests normal application shutdown, which the application can veto.
+5. [lifecycle.rs](src/session/transfer/lifecycle.rs) ends the transfer. A temporary conceal during a drag keeps the panel alive. A final hide retires its AppKit panel and invalidates pending images. A new transfer starts with a fresh panel even if the previous one was in the Dock.
+
+## Following a frame
+
+The [capture worker](src/platform/capture.rs) waits for a free slot before sampling. The [encoder](src/media/encoder.rs) can reuse verified rows from a lossless base. It sends new pixels for any row that cannot be reused. A busy link can lower the quality of detailed motion previews. During idle time the encoder restores full detail in bands.
+
+The [decoder](src/media/decoder.rs) applies updates in order. It acknowledges a frame after decoding. [feedback.rs](src/wire/feedback.rs) measures that interval on the sender and limits outstanding frames to two. Presentation can skip a frame only after reconstruction. The [Windows renderer](src/native/windows/renderer.hpp) needs a full upload when the previous frame was skipped or the bitmap was replaced.
+
+## Making changes
+
+- Keep application strings localized and write source comments in English. Explain ownership, ordering and coordinate systems where a later change could easily break them.
+- Format Rust with `cargo fmt --all`. Use clang-format 19 with the repository [configuration](../../.clang-format) for C++, Objective-C and their headers.
+- Keep [protocol.rs](src/wire/protocol.rs), [motion.rs](src/wire/motion.rs) and the peer version in sync. Update both packages from the same commit.
+- Exercise controller changes in [session/tests](src/session/tests). The shared fixture owns two desktop models. Native test programs live under [examples/desktop](examples/desktop). See the [test instructions](../../README.md#开发与检查) for model, LAN and interactive checks.

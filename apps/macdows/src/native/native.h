@@ -4,49 +4,90 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-typedef struct { int x,y; } MdPoint;
-typedef struct { int x,y,w,h; } MdRect;
-typedef struct { int w,h,scale; MdRect work; } MdScreen;
-typedef struct { uint32_t window,pid; } MdSource;
-typedef struct { const uint8_t *pixels; int w,h,stride; } MdPixels;
+typedef struct {
+    int x, y;
+} MdPoint;
+
+typedef struct {
+    int x, y, w, h;
+} MdRect;
+
+typedef struct {
+    int w, h, scale;
+    MdRect work;
+} MdScreen;
+
+typedef struct {
+    uint32_t window, pid;
+} MdSource;
+
+typedef struct {
+    const uint8_t *pixels;
+    int w, h, stride;
+} MdPixels;
+
 // Only windows owned by this app forward keyboard input. While actively
 // driving Windows the Mac can route pointer events without keyboard focus.
-enum { MD_PAD=0, MD_VIEW=1 };
-enum { MD_MOVE=1, MD_BUTTON, MD_SCROLL, MD_TEXT, MD_KEY, MD_BLUR,
-       MD_DISMISS, MD_SIZE, MD_WATCHDOG, MD_ACTIVATE, MD_ZOOM, MD_MINIMIZED, MD_PHYSICAL, MD_PAUSE_KEYS,
-       MD_RELAY_BUTTON, MD_HEADER_RESULT, MD_RETURN_RESULT };
+enum { MD_PAD = 0, MD_VIEW = 1 };
+
+enum {
+    MD_MOVE = 1,
+    MD_BUTTON,
+    MD_SCROLL,
+    MD_TEXT,
+    MD_KEY,
+    MD_BLUR,
+    MD_DISMISS,
+    MD_SIZE,
+    MD_WATCHDOG,
+    MD_ACTIVATE,
+    MD_ZOOM,
+    MD_MINIMIZED,
+    MD_PHYSICAL,
+    MD_PAUSE_KEYS,
+    MD_RELAY_BUTTON,
+    MD_HEADER_RESULT,
+    MD_RETURN_RESULT
+};
+
 #define MD_OWN_POINTER INT64_C(0x4d446f7773507472)
-enum { MD_SHIFT=1, MD_PRIMARY=2, MD_ALT=4, MD_CTRL=8 };
-enum { MD_LEFT=1, MD_RIGHT=2, MD_MIDDLE=4 };
-enum { MD_FOLLOW=0, MD_PARK=1, MD_RESTORE=2, MD_RESIZE=3 };
-enum { MD_TRANSIT=0, MD_WINDOW=1, MD_DROP=2 };
+
+enum { MD_SHIFT = 1, MD_PRIMARY = 2, MD_ALT = 4, MD_CTRL = 8 };
+
+enum { MD_LEFT = 1, MD_RIGHT = 2, MD_MIDDLE = 4 };
+
+enum { MD_FOLLOW = 0, MD_PARK = 1, MD_RESTORE = 2, MD_RESIZE = 3 };
+
+enum { MD_TRANSIT = 0, MD_WINDOW = 1, MD_DROP = 2 };
 
 // Async notifications from owned windows to the session thread.
-void md_emit(int target,int kind,int a,int b,int c,int d,const char *utf8);
+void md_emit(int target, int kind, int a, int b, int c, int d, const char *utf8);
 MdScreen md_display(void);
 MdPoint md_pointer(void);
 int md_buttons(void);
 void md_place_cursor(MdPoint p);
 // Normal desktop input, used only by the paired machine's active cursor.
-void md_mouse(MdPoint p,int kind,int a,int b,int held);
-void md_physical(int code,int down);
+void md_mouse(MdPoint p, int kind, int a, int b, int held);
+void md_physical(int code, int down);
 int md_unlocked(void);
 // Native source window. All changes revalidate both the window ID and owner.
 MdSource md_pick(MdPoint p);
-int md_bounds_of(MdSource s,MdRect *out);
+int md_bounds_of(MdSource s, MdRect *out);
 // 1 is minimized, 0 is still open, -1 is no longer the same window.
 int md_source_state(MdSource s);
 int md_reopen_source(MdSource s);
 int md_minimize_source(MdSource s);
 int md_close_source(MdSource s);
 int md_source_scale(MdSource s);
-int md_caption(MdSource s,char *out,int size);
+int md_caption(MdSource s, char *out, int size);
 void md_end_drag(MdSource s);
 int md_moving(MdSource s);
-int md_place(MdSource s,MdRect rect,int mode);
-int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *utf8);
+int md_place(MdSource s, MdRect rect, int mode);
+int md_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, const char *utf8);
 void md_forget(MdSource s);
-enum { MD_WEST=0, MD_EAST=1, MD_NORTH=2, MD_SOUTH=3 };
+
+enum { MD_WEST = 0, MD_EAST = 1, MD_NORTH = 2, MD_SOUTH = 3 };
+
 int md_arrange(int edge, int width, int height, MdRect *out);
 int md_slot_active(MdRect expected);
 int md_borrowing_pointer(void);
@@ -58,11 +99,13 @@ int md_frame_hit(MdSource s, MdPoint local);
 #endif
 int md_direct_begin(MdSource s, MdPoint point);
 int md_direct_end(void);
-enum { MD_ARROW=0, MD_IBEAM=1, MD_HAND=2, MD_CROSS=3 };
-int md_shape(MdSource s,MdPoint point);
+
+enum { MD_ARROW = 0, MD_IBEAM = 1, MD_HAND = 2, MD_CROSS = 3 };
+
+int md_shape(MdSource s, MdPoint point);
 void md_view_shape(int value);
 // Local geometry only. No text, selection offsets or OS handles cross the wire.
-int md_read_caret(MdSource s,MdRect *out);
+int md_read_caret(MdSource s, MdRect *out);
 void md_view_caret(MdRect r);
 #ifdef _WIN32
 void md_interacting(MdSource s);
@@ -70,38 +113,38 @@ void md_remember_focus(MdSource s);
 void md_resume_edit(MdSource s);
 int md_pad_owns_source(MdSource s);
 void md_end_edit(MdSource s);
-void md_shortcut(int key,int modifiers);
+void md_shortcut(int key, int modifiers);
 int md_windows_slot(MdRect *out);
-int md_is_zako(int x,int y);
+int md_is_zako(int x, int y);
 int md_pad_active(void);
 int md_view_motion(uint32_t since_ms);
 void md_poll_pointer(void);
 int md_display_source(MdSource s);
 #endif
-int md_local_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *text);
-void md_hover_state(MdSource s,int keep);
+int md_local_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, const char *text);
+void md_hover_state(MdSource s, int keep);
 #ifdef __APPLE__
 int md_drive_buttons(void);
 int md_pointer_stream(void);
 void md_resume_source_keys(MdSource s);
 void md_end_pointer_stream(void);
 int md_on_auxiliary(MdPoint p);
-void md_menu_begin(MdSource s,MdPoint anchor,uint32_t display);
+void md_menu_begin(MdSource s, MdPoint anchor, uint32_t display);
 void md_menu_end(MdSource s);
-int md_menu_map(MdSource s,MdPoint local,MdPoint *screen);
-int md_menu_owns(MdSource s,uint32_t window);
+int md_menu_map(MdSource s, MdPoint local, MdPoint *screen);
+int md_menu_owns(MdSource s, uint32_t window);
 void md_check_pointer(void);
 int md_auxiliary(MdRect *r);
 void md_remove_auxiliary(void);
 uint32_t md_linked_display(void);
 void md_recovery_prepare(uint32_t onlyPID);
-void md_recovery_watch(MdSource source,MdRect home);
+void md_recovery_watch(MdSource source, MdRect home);
 void md_recovery_release(MdSource source);
 void md_recovery_poll(void);
 void md_recovery_stop(void);
 #endif
 void *md_camera(MdSource s);
-int md_next_frame(void *camera,MdPixels *frame);
+int md_next_frame(void *camera, MdPixels *frame);
 void md_close_camera(void *camera);
 
 // Desktop clients create these windows lazily, only after mutual approval.
@@ -111,10 +154,10 @@ void md_shutdown(void);
 int md_start_pad(void);
 void md_stop_pad(MdPoint p);
 MdPoint md_delta(void);
-void md_view_position(MdRect r,int phase,const char *title);
-void md_view_pixels(const uint8_t *bgra,int w,int h);
+void md_view_position(MdRect r, int phase, const char *title);
+void md_view_pixels(const uint8_t *bgra, int w, int h);
 #ifdef _WIN32
-void md_view_patch(const uint8_t *bgra,int w,int h,MdRect dirty);
+void md_view_patch(const uint8_t *bgra, int w, int h, MdRect dirty);
 #endif
 void md_view_hide(void);
 void md_view_conceal(void);
