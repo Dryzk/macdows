@@ -402,10 +402,6 @@ int md_borrowing_pointer() {
     return extension::mouse.source.window != 0;
 }
 
-void md_hover_state(MdSource s, int keep) {
-    extension::mouse.hover(s, keep != 0);
-}
-
 int md_over_source(MdSource s, MdPoint p) {
     MdRect slot{};
     return md_windows_slot(&slot) && extension::atRoot(checked(s), {p.x, p.y}, slot);

@@ -233,6 +233,9 @@ impl<D: Desktop> Session<D> {
     }
 
     pub(super) fn home(&mut self, p: Point) {
+        if self.d.controller_pointer() {
+            self.release_hover();
+        }
         self.d.release(p);
         self.role = Role::Local;
         self.last_buttons = self.d.sample().1;

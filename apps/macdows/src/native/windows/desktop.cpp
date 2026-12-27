@@ -78,6 +78,7 @@ HWND child(HWND root, POINT screen) {
 struct Route {
     HWND root{}, lastClick{}, grab{}, hover{};
     HWND keyboard{}, keyboardRoot{};
+    bool projected = false;
     DWORD lastTime{};
     MdPoint down{};
     int lastButton{-1};
@@ -366,9 +367,12 @@ int md_place(MdSource s, MdRect r, int mode) {
 #include "controls.hpp"
 #include "pointer.hpp"
 #include "edit_focus.hpp"
+#include "controller.hpp"
 
 void md_end_edit(MdSource s) {
     edit::browser.end(s);
+    if (route.projected && route.root && route.root == checked(s))
+        controller::cancel(route.root);
 }
 
 // Runs on the geometry worker, never on the input pump. GetGUIThreadInfo
@@ -405,7 +409,9 @@ int md_read_caret(MdSource s, MdRect *out) {
         if (FAILED(apartment.status))
             return 0;
         Microsoft::WRL::ComPtr<IAccessible> obj;
-        if (AccessibleObjectFromWindow(root, OBJID_CARET, IID_PPV_ARGS(&obj)) != S_OK || !obj)
+        if (AccessibleObjectFromWindow(root, static_cast<DWORD>(OBJID_CARET), IID_PPV_ARGS(&obj)) !=
+                S_OK ||
+            !obj)
             return 0;
         VARIANT self{};
         self.vt = VT_I4;
@@ -500,7 +506,15 @@ int md_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, const c
     MdRect aux{};
     bool live = md_windows_slot(&aux) != 0;
     int handled = -1;
-    if (live && pointer) {
+    bool projected = route.projected && route.grab && pointer;
+    if (projected &&
+        (!live || !owned(root, route.grab) || !md_display_source(s) || !extension::inside(aux, p))) {
+        controller::cancel(root);
+        return 0;
+    }
+    // A projected drag stays with its original child, even if the cursor
+    // crosses a native input island. Never send a second press on release.
+    if (live && pointer && !projected) {
         if (extension::mouse.buttons) {
             handled = extension::mouse.send(s, root, p, aux, kind, a, b);
         } else if (md_pad_active() || extension::pen.button >= 0) {
@@ -510,8 +524,16 @@ int md_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, const c
                 if (finishing)
                     md_emit(MD_PAD, MD_HEADER_RESULT, handled, 0, 0, 0, nullptr);
             }
-            if (handled < 0)
-                handled = extension::pen.route(s, root, p, aux, kind, a, b);
+            if (handled < 0) {
+                if (extension::pen.button < 0) {
+                    auto path = controller::path(s, root, p, aux, kind, a, b);
+                    if (path == controller::Path::Reject)
+                        return 0;
+                    projected = path == controller::Path::Window;
+                }
+                if (!projected)
+                    handled = extension::pen.route(s, root, p, aux, kind, a, b);
+            }
         }
     } else if (!live) {
         handled = controls::bridge.route(s, root, p, kind, a, b);
@@ -582,7 +604,8 @@ int md_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, const c
         return PostMessageW(target, WM_KEYDOWN, key, params) &&
                PostMessageW(target, WM_KEYUP, key, params | 0xc0000000);
     }
-    HWND target = owned(root, route.grab) ? route.grab : child(root, p);
+    const bool browser = projected && edit::BrowserFocus::supported(root);
+    HWND target = owned(root, route.grab) ? route.grab : (browser ? root : child(root, p));
     int flags = ((held & MD_LEFT) ? MK_LBUTTON : 0) | ((held & MD_RIGHT) ? MK_RBUTTON : 0) |
                 ((held & MD_MIDDLE) ? MK_MBUTTON : 0);
     if (!owned(root, target) || !IsWindowEnabled(target))
@@ -620,6 +643,10 @@ int md_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, const c
     static constexpr UINT dbl[] = {WM_LBUTTONDBLCLK, WM_RBUTTONDBLCLK, WM_MBUTTONDBLCLK};
     UINT msg = b ? down[a] : up[a];
     if (b) {
+        // A browser can draw every field inside one top-level HWND. Prime
+        // its visual activation without transferring the OS foreground.
+        if (browser && a == 0 && !edit::browser.ready(s, root, root))
+            return 0;
         // Some custom-drawn controls build their hover state before down.
         if (route.hover != target && owned(root, route.hover))
             PostMessageW(route.hover, WM_MOUSELEAVE, 0, 0);
@@ -634,15 +661,22 @@ int md_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, const c
             abs(pos.y - route.down.y) < GetSystemMetrics(SM_CYDOUBLECLK) &&
             (GetClassLongPtrW(target, GCL_STYLE) & CS_DBLCLKS))
             msg = dbl[a];
-        route.keyboard = route.keyboardRoot = nullptr;
+        route.keyboard = route.keyboardRoot = browser ? root : nullptr;
         route.grab = target;
+        route.projected = projected;
         route.lastClick = target;
         route.down = pos;
         route.lastButton = a;
         route.lastTime = msg == dbl[a] ? 0 : when;
-    } else if (!held)
+    } else if (!held) {
         route.grab = nullptr;
-    return PostMessageW(target, msg, flags, xy);
+        route.projected = false;
+    }
+    if (PostMessageW(target, msg, flags, xy))
+        return 1;
+    if (projected)
+        controller::cancel(root);
+    return 0;
 }
 
 void md_forget(MdSource s) {

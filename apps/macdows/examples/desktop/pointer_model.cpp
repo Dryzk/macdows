@@ -211,6 +211,59 @@ int testClass(HWND h, wchar_t *buf, int n) {
 #define GetClassNameW testClass
 #include "../../src/native/windows/edit_focus.hpp"
 
+struct {
+    HWND root{}, hover{}, grab{};
+    bool projected{};
+} route;
+
+namespace controls {
+bool island = false;
+
+bool modern(HWND) {
+    return island;
+}
+} // namespace controls
+
+#include "../../src/native/windows/controller.hpp"
+
+static void testController() {
+    using controller::Path;
+    POINT p{rectangle.left + 126, rectangle.top + 215};
+    auto click = [&](int which = 0) {
+        return controller::path(fixture, fixtureRoot, p, desktop, MD_BUTTON, which, 1);
+    };
+    driving = true;
+    front = other;
+    top = fixtureRoot;
+    for (bool web : {false, true}) {
+        chromium = web;
+        assert(click() == Path::Window && front == other);
+        assert(click(1) == Path::Pointer);
+    }
+    controls::island = true;
+    assert(click() == Path::Pointer);
+    controls::island = false;
+    top = other;
+    assert(click() == Path::Reject);
+    top = fixtureRoot;
+    exported = false;
+    assert(click() == Path::Reject);
+    exported = true;
+    desktopVisible = false;
+    assert(click() == Path::Reject);
+    desktopVisible = true;
+    front = fixtureRoot;
+    assert(click() == Path::Reject);
+    route = {fixtureRoot, fixtureRoot, fixtureRoot, true};
+    auto messages = post;
+    md_hover_state(fixture, 0);
+    assert(post == messages);
+    controller::cancel(fixtureRoot);
+    assert(!route.grab && !route.hover && !route.projected && post == messages + 2);
+    puts("Controller: generic and web clicks preserve focus, native menus, cancellation and unrelated "
+         "targets passed");
+}
+
 static void testEditing() {
     auto &b = edit::browser;
     auto ready = [&] { return b.ready(fixture, fixtureRoot, fixtureRoot); };
@@ -441,4 +494,5 @@ int main() {
            "passed\n");
     testHeader();
     testEditing();
+    testController();
 }

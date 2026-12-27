@@ -23,6 +23,60 @@ fn direct(p: &mut Pair) -> (u64, u64, Point) {
 }
 
 #[test]
+fn windows_controller_keeps_the_keyboard_while_the_viewer_edits_its_own_source() {
+    for edge in Edge::ALL {
+        let mut p = Pair::new(false, edge);
+        p.a.d.controller = true;
+        let (_, view) = point_at_original(&mut p);
+        p.until(|p| p.a.d.targets.iter().any(|(_, _, action)| action.is_none()));
+        assert!(!p.a.d.direct && p.a.d.captured);
+        let pos = p.a.d.hardware;
+        p.b.event(event(true, native::BLUR, 0, 0, ZERO, ""));
+        let (_, id, _) = target(&p);
+        for x in [view.w / 2, view.w / 3, view.w / 2] {
+            p.steer(Point::new(view.x + x, view.y + view.h / 2));
+            p.a.d.targets.clear();
+            p.hold(true);
+            p.hold(false);
+            p.until(|p| matches!(p.b.role, Role::Guest(g) if g.keyboard == ime::Target::View(id)));
+            p.a.event(event(false, native::PHYSICAL, 0x31, 1, ZERO, ""));
+            p.a.event(event(false, native::PHYSICAL, 0x31, 0, ZERO, ""));
+            p.until(|p| p.b.d.keyboard.len() == 2);
+            assert_eq!(
+                p.b.d.keyboard,
+                [Input::Physical(0x31, true), Input::Physical(0x31, false)]
+            );
+            p.b.d.keyboard.clear();
+            p.b.event(event(true, native::TEXT, 0, 0, ZERO, "你"));
+            p.until(|p| {
+                p.a.d
+                    .targets
+                    .iter()
+                    .any(|(_, _, i)| matches!(i, Some(Input::Text(_))))
+            });
+            let sent: Vec<_> =
+                p.a.d
+                    .targets
+                    .iter()
+                    .filter_map(|(_, _, i)| i.clone())
+                    .collect();
+            assert_eq!(
+                sent,
+                [
+                    Input::Button(0, true),
+                    Input::Button(0, false),
+                    Input::Text("你".into())
+                ]
+            );
+            assert!(!p.a.d.direct && p.a.d.captured && p.a.d.keyboard.is_empty());
+            assert_eq!(p.a.d.hardware, pos);
+        }
+        p.back();
+        assert!(!p.a.d.captured);
+    }
+}
+
+#[test]
 fn stationary_hardware_click_hands_the_ime_to_the_viewer_without_a_second_click() {
     for edge in Edge::ALL {
         let mut p = Pair::new(false, edge);

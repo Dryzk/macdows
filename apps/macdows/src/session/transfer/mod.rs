@@ -32,12 +32,16 @@ pub(super) struct Outgoing<F> {
     cursor: Point,
     inspect: Option<(Instant, Point)>,
     revisit: bool,
-    hovered: Option<Point>,
+    pub(super) hovered: Option<Point>,
     shape: u8,
     pub(super) caret: caret::Tracker,
 }
 
 impl<F> Outgoing<F> {
+    pub(super) fn controller_point(&self, portal: Rect, p: Point) -> Option<Point> {
+        (self.detached && self.presented && self.parked).then(|| portal.map(p, self.size.at(0, 0)))
+    }
+
     pub(super) fn inspect_at(&mut self, p: Point, mac: bool, entering: bool) {
         if entering {
             // The viewer may have restored its arrow while the pointer was

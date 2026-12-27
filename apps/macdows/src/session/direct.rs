@@ -1,7 +1,8 @@
 //! Native round trips. A person can move a Windows window to the Mac,
 //! cross with the Windows mouse, and point at the same application again.
-//! In that case the real physical mouse belongs on the original window.
-//! The viewer needs the position and keyboard focus, never a second click.
+//! The viewer owns keyboard composition. A Windows hardware click on the
+//! original can take the foreground away from the keyboard controller.
+//! Keep those clicks on the viewer path and project only hover locally.
 
 use super::*;
 
@@ -59,6 +60,10 @@ impl<D: Desktop> Session<D> {
     }
 
     pub(super) fn try_source(&mut self, a: &mut Driver) {
+        if self.d.controller_pointer() {
+            self.controller_hover(a);
+            return;
+        }
         let Some(slot) = self.slot else {
             return;
         };
@@ -117,6 +122,38 @@ impl<D: Desktop> Session<D> {
         if let Some(o) = &mut self.out {
             o.inspect_at(Point::new(at.x - actual.x, at.y - actual.y), self.mac, true);
         }
+    }
+
+    fn controller_hover(&mut self, a: &Driver) {
+        // During a gesture the viewer sends the press, drag and release in
+        // order. Do not race them with a second local stream of moves.
+        if a.buttons != 0 || a.carried.is_some() || self.out.as_ref().is_some_and(|o| o.held != 0) {
+            return;
+        }
+        let p = a.path.point();
+        let hit = a.hover.filter(|(_, r, stamp)| {
+            a.accepted && r.contains(p) && stamp.elapsed() < EXPIRES && !self.d.borrowed()
+        });
+        if let (Some((id, portal, _)), Some(slot), Some(o)) = (hit, self.slot, &mut self.out)
+            && o.id == id
+            && let Some(local) = o.controller_point(portal, p)
+        {
+            if o.hovered == Some(local) {
+                return;
+            }
+            if let Some(actual) = self.d.geometry(o.src)
+                && let at = Point::new(actual.x + local.x, actual.y + local.y)
+                && slot.contains(at)
+                && actual.contains(at)
+                && self.d.over_source(o.src, at)
+                && self.d.target(o.src, local, 0, None)
+            {
+                o.inspect_at(local, self.mac, o.hovered.is_none());
+                o.hovered = Some(local);
+                return;
+            }
+        }
+        self.release_hover();
     }
 
     fn finish_source(&mut self, mut a: Driver, buttons: u8) {

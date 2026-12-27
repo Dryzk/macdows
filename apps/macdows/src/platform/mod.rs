@@ -106,6 +106,12 @@ pub trait Desktop {
         false
     }
 
+    /// Keep the controlling window in the foreground even over our own
+    /// exported content. Mouse actions still take the viewer's normal path.
+    fn controller_pointer(&self) -> bool {
+        false
+    }
+
     fn direct_begin(&mut self, _src: Source, _point: Point) -> bool {
         false
     }
@@ -314,6 +320,10 @@ impl Desktop for System {
 
     fn continuous_pointer(&self) -> bool {
         native::continuous_pointer()
+    }
+
+    fn controller_pointer(&self) -> bool {
+        cfg!(windows)
     }
 
     fn direct_begin(&mut self, src: Source, point: Point) -> bool {

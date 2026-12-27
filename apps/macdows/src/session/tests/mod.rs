@@ -71,6 +71,7 @@ struct Mock {
     focus_pending: bool,
     ended_edits: usize,
     continuous: bool,
+    controller: bool,
     native_caption: bool,
     mouse_move: Option<bool>,
     covered: bool,
@@ -127,6 +128,7 @@ impl Mock {
             focus_pending: false,
             ended_edits: 0,
             continuous: false,
+            controller: false,
             native_caption: false,
             mouse_move: None,
             covered: false,
@@ -237,6 +239,10 @@ impl Desktop for Mock {
 
     fn continuous_pointer(&self) -> bool {
         self.continuous && self.captured
+    }
+
+    fn controller_pointer(&self) -> bool {
+        self.controller
     }
 
     fn view_motion(&self, _age: Duration) -> Option<bool> {
