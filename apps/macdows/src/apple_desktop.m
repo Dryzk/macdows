@@ -75,7 +75,10 @@ static BOOL bindWindow(CGEventRef event,MdSource source,MdRect frame,MdPoint poi
 static CGEventRef mouseEvent(MdPoint p,int kind,int a,int b,int held,Click *c){
     if(kind==MD_SCROLL){
         CGEventRef ev=CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitPixel,2,a/3,b/3);
-        if(ev)CGEventSetLocation(ev,CGPointMake(p.x,p.y));
+        if(ev){
+            CGEventSetIntegerValueField(ev,kCGEventSourceUserData,MD_OWN_POINTER);
+            CGEventSetLocation(ev,CGPointMake(p.x,p.y));
+        }
         return ev;
     }
     int button=kind==MD_BUTTON?a:((held&MD_LEFT)?0:(held&MD_RIGHT)?1:(held&MD_MIDDLE)?2:0);
@@ -91,6 +94,7 @@ static CGEventRef mouseEvent(MdPoint p,int kind,int a,int b,int held,Click *c){
     }
     CGEventRef ev=CGEventCreateMouseEvent(NULL,type,CGPointMake(p.x,p.y),button);
     if(!ev)return NULL;
+    CGEventSetIntegerValueField(ev,kCGEventSourceUserData,MD_OWN_POINTER);
     CGEventSetIntegerValueField(ev,kCGMouseEventClickState,kind==MD_BUTTON?c->clicks:0);
     CGEventSetIntegerValueField(ev,kCGMouseEventDeltaX,(int64_t)p.x-c->prev.x);
     CGEventSetIntegerValueField(ev,kCGMouseEventDeltaY,(int64_t)p.y-c->prev.y);
@@ -403,7 +407,6 @@ static BOOL frontSource(MdSource s){
     BOOL active=front && CFEqual(front,kCFBooleanTrue);
     if(front)CFRelease(front);
     if(!active){
-        md_expect_source(s.pid);
         AXUIElementSetAttributeValue(app,kAXFrontmostAttribute,kCFBooleanTrue);
         AXUIElementRef w=findWindow(s);
         if(w)AXUIElementPerformAction(w,kAXRaiseAction);
@@ -415,7 +418,7 @@ typedef struct {
     MdSource source;
     MdPoint home,at;
     int buttons;
-    CFAbsoluteTime restoreAt;
+    CFAbsoluteTime restoreAt,hoverUntil,checked,last;
 } MDContact;
 static _Thread_local MDContact contact;
 static _Thread_local Click auxiliaryClicks;
@@ -453,7 +456,34 @@ static void putBackPointer(void){
 }
 void md_check_pointer(void){
     if(!contact.source.pid)return;
-    if(!contact.buttons&&CFAbsoluteTimeGetCurrent()>=contact.restoreAt)putBackPointer();
+    CFAbsoluteTime now=CFAbsoluteTimeGetCurrent();
+    if(contact.buttons)return;
+    if(now<contact.hoverUntil){
+        if(now-contact.last>.009){
+            MdPoint p=md_pointer();
+            if(abs(p.x-contact.at.x)>2||abs(p.y-contact.at.y)>2){
+                putBackPointer();return;
+            }
+        }
+        if(now-contact.checked>=.075){
+            @autoreleasepool{
+                if(!topOnAuxiliary(contact.source,contact.at)){putBackPointer();return;}
+            }
+            contact.checked=now;
+        }
+        return;
+    }
+    if(now>=contact.restoreAt)putBackPointer();
+}
+void md_hover_state(MdSource s,int keep){
+    if(!matchContact(s)||!contact.hoverUntil)return;
+    if(!keep){
+        contact.hoverUntil=0;
+        if(!contact.buttons)putBackPointer();
+    }else{
+        CFAbsoluteTime now=CFAbsoluteTimeGetCurrent();
+        if(contact.hoverUntil>now)contact.hoverUntil=now+.74;
+    }
 }
 static void endContact(void){
     if(!contact.source.pid)return;
@@ -479,21 +509,26 @@ static void endContact(void){
     putBackPointer();
     auxiliaryClicks=(Click){0};
 }
+void md_end_pointer_stream(void){
+    @autoreleasepool{endContact();}
+}
 // A physical desktop event is only possible on the auxiliary surface we
 // own, and never while our own keyboard/mouse is driving the peer. Use the
-// normal window-addressed path for hover and whenever a precondition fails.
+// normal window-addressed path when a physical event is unavailable.
 static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,BOOL begin){
     if(kind!=MD_BUTTON&&kind!=MD_MOVE&&kind!=MD_SCROLL)return -1;
     BOOL ongoing=matchContact(s)&&contact.buttons;
-    if(!ongoing&&(!begin||kind==MD_MOVE||(kind==MD_BUTTON&&!b)))return -1;
+    BOOL hoverMove=!ongoing&&kind==MD_MOVE;
+    if(!ongoing&&(!begin||(kind==MD_BUTTON&&!b)))return -1;
     if(kind==MD_BUTTON&&(a<0||a>2))return 0;
-    if(!ongoing&&(md_buttons()!=0||!md_unlocked()||!AXIsProcessTrusted()))return -1;
+    if(!ongoing&&((!md_pointer_stream()&&md_buttons()!=0)||!md_unlocked()||!AXIsProcessTrusted()))return -1;
     if(ongoing && (!md_unlocked()||!AXIsProcessTrusted())){endContact();return 0;}
     NSDictionary *w=info(s);
     MdRect r=windowRect(w);
     MdPoint p={r.x+pos.x,r.y+pos.y};
     if(!w||pos.x<0||pos.x>=r.w||pos.y<0||pos.y>=r.h||!topOnAuxiliary(s,p)){
         if(ongoing){endContact();return 0;}
+        if(matchContact(s)&&contact.hoverUntil)putBackPointer();
         return -1;
     }
     if(!ongoing&&kind==MD_BUTTON){
@@ -504,7 +539,7 @@ static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,B
         MdPoint here=md_pointer();
         if(!matchContact(s)||!md_on_auxiliary(here)){
             if(!CGRectContainsPoint(CGDisplayBounds(CGMainDisplayID()),CGPointMake(here.x,here.y)))return -1;
-            contact=(MDContact){s,here,p,0,0};
+            contact=(MDContact){.source=s,.home=here,.at=p};
         }
     }
     CGEventRef event=mouseEvent(p,kind,a,b,held,&auxiliaryClicks);
@@ -517,7 +552,7 @@ static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,B
     }
     // Some third-party frameworks query the actual cursor when dispatching
     // a press. A one-time move puts it on the correct virtual surface.
-    if(!ongoing){
+    if(!ongoing&&!hoverMove){
         md_place_cursor(p);
         MdPoint cursor=md_pointer();
         if(abs(cursor.x-p.x)>2||abs(cursor.y-p.y)>2||!topOnAuxiliary(s,cursor)){
@@ -531,7 +566,12 @@ static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,B
         if(b){contact.buttons|=1<<a;actualDowns++;}
         else contact.buttons&=~(1<<a);
     }
-    contact.restoreAt=CFAbsoluteTimeGetCurrent()+.018;
+    contact.last=CFAbsoluteTimeGetCurrent();
+    contact.restoreAt=contact.last+.018;
+    if(hoverMove){
+        contact.hoverUntil=contact.last+.74;
+        contact.checked=contact.last;
+    }
     return 1;
 }
 int md_local_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *utf8){

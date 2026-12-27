@@ -183,6 +183,9 @@ pub trait Desktop {
     fn close_slot(&mut self) {}
     fn sample(&self) -> (Point, u8);
     fn grab(&mut self) -> bool;
+    fn continuous_pointer(&self) -> bool {
+        false
+    }
     fn direct_begin(&mut self, _src: Source, _point: Point) -> bool {
         false
     }
@@ -221,6 +224,8 @@ pub trait Desktop {
     fn target_local(&mut self, src: Source, p: Point, held: u8, input: Option<&Input>) -> bool {
         self.target(src, p, held, input)
     }
+    fn hover(&mut self, src: Source, p: Point);
+    fn hover_state(&mut self, src: Source, keep: bool);
     fn forget(&mut self, src: Source);
 
     fn hit(&self, p: Point) -> bool;
@@ -292,6 +297,9 @@ impl Desktop for System {
     fn grab(&mut self) -> bool {
         native::start_pad()
     }
+    fn continuous_pointer(&self) -> bool {
+        native::continuous_pointer()
+    }
     fn direct_begin(&mut self, src: Source, point: Point) -> bool {
         native::direct_begin(src, point)
     }
@@ -302,7 +310,7 @@ impl Desktop for System {
         native::over_source(src, point)
     }
     fn delta(&mut self) -> (Point, u8) {
-        (native::delta(), native::buttons())
+        (native::delta(), native::driven_buttons())
     }
     fn release(&mut self, p: Point) {
         native::stop_pad(p)
@@ -365,6 +373,12 @@ impl Desktop for System {
     fn target_local(&mut self, src: Source, p: Point, held: u8, input: Option<&Input>) -> bool {
         let (k, a, b, text) = command(input);
         src.local_target(p, k, a, b, held, text)
+    }
+    fn hover(&mut self, src: Source, p: Point) {
+        src.local_target(p, native::MOVE, 0, 0, 0, "");
+    }
+    fn hover_state(&mut self, src: Source, keep: bool) {
+        src.hover_state(keep);
     }
     fn forget(&mut self, src: Source) {
         src.forget();

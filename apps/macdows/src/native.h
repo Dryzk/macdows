@@ -9,8 +9,8 @@ typedef struct { int x,y,w,h; } MdRect;
 typedef struct { int w,h,scale; MdRect work; } MdScreen;
 typedef struct { uint32_t window,pid; } MdSource;
 typedef struct { const uint8_t *pixels; int w,h,stride; } MdPixels;
-// Only windows owned by this app (the control strip and remote window)
-// forward their UI events. No keys are recorded outside those windows.
+// Only windows owned by this app forward keyboard input. While actively
+// driving Windows the Mac can route pointer events without keyboard focus.
 enum { MD_PAD=0, MD_VIEW=1 };
 enum { MD_MOVE=1, MD_BUTTON, MD_SCROLL, MD_TEXT, MD_KEY, MD_BLUR,
        MD_DISMISS, MD_SIZE, MD_WATCHDOG, MD_ACTIVATE, MD_ZOOM, MD_MINIMIZED, MD_PHYSICAL, MD_PAUSE_KEYS };
@@ -60,8 +60,12 @@ void md_poll_pointer(void);
 int md_display_source(MdSource s);
 #endif
 int md_local_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *text);
+void md_hover_state(MdSource s,int keep);
 #ifdef __APPLE__
-void md_expect_source(uint32_t pid);
+#define MD_OWN_POINTER INT64_C(0x4d446f7773507472)
+int md_drive_buttons(void);
+int md_pointer_stream(void);
+void md_end_pointer_stream(void);
 int md_on_auxiliary(MdPoint p);
 void md_check_pointer(void);
 int md_auxiliary(MdRect *r);

@@ -69,6 +69,7 @@ unsafe extern "C" {
     fn md_moving(src: Source) -> i32;
     fn md_place(src: Source, r: Rect, mode: Placement) -> i32;
     fn md_forget(src: Source);
+    fn md_hover_state(src: Source, keep: i32);
     fn md_target(
         src: Source,
         p: Point,
@@ -106,6 +107,10 @@ unsafe extern "C" {
     fn md_start_pad() -> i32;
     fn md_stop_pad(p: Point);
     fn md_delta() -> Point;
+    #[cfg(target_os = "macos")]
+    fn md_drive_buttons() -> i32;
+    #[cfg(target_os = "macos")]
+    fn md_pointer_stream() -> i32;
     fn md_view_position(r: Rect, phase: ViewState, name: *const c_char);
     fn md_view_pixels(bgra: *const u8, w: i32, h: i32);
     fn md_view_hide();
@@ -218,6 +223,9 @@ impl Source {
     }
     pub fn forget(self) {
         unsafe { md_forget(self) }
+    }
+    pub fn hover_state(self, keep: bool) {
+        unsafe { md_hover_state(self, i32::from(keep)) }
     }
     pub fn target(self, p: Point, kind: i32, a: i32, b: i32, held: u8, text: &str) -> bool {
         let Ok(t) = CString::new(text) else {
@@ -351,6 +359,22 @@ pub fn stop_pad(p: Point) {
 }
 pub fn delta() -> Point {
     unsafe { md_delta() }
+}
+pub fn driven_buttons() -> u8 {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        md_drive_buttons() as u8 & 7
+    }
+    #[cfg(windows)]
+    buttons()
+}
+pub fn continuous_pointer() -> bool {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        md_pointer_stream() != 0
+    }
+    #[cfg(windows)]
+    false
 }
 pub fn display(r: Rect, phase: ViewState, title: &str) {
     let Ok(t) = CString::new(title) else {

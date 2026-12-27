@@ -135,5 +135,38 @@ int main(){
     assert(pen.route(fixture,fixtureRoot,{-1700,440},desktop,MD_MOVE,0,0)==0);
     assert(penEvents.back().penInfo.pointerInfo.pointerFlags&POINTER_FLAG_CANCELED);
     assert(cursor.x==200&&cursor.y==320);
+    driving=false;top=fixtureRoot;
+    location={140,155};
+    assert(local(MD_MOVE,0,0)&&md_borrowing_pointer());
+    assert(cursor.x==-1910&&cursor.y==355);
+    auto sent=mouseEvents.size();
+    for(int i=0;i<7;i++){
+        tick+=220;md_poll_pointer();
+        assert(md_borrowing_pointer());
+        md_hover_state(fixture,1);
+    }
+    assert(mouseEvents.size()==sent);
+    md_hover_state({fixture.window,79},0);
+    assert(md_borrowing_pointer());
+    md_hover_state(fixture,0);
+    assert(!md_borrowing_pointer()&&cursor.x==200&&cursor.y==320);
+    assert(local(MD_MOVE,0,0));
+    cursor.y+=7;tick+=10;md_poll_pointer();md_hover_state(fixture,1);
+    assert(!md_borrowing_pointer()&&cursor.x==200&&cursor.y==320);
+    assert(local(MD_MOVE,0,0));
+    top=other;tick+=110;md_poll_pointer();
+    assert(!md_borrowing_pointer());top=fixtureRoot;
+    assert(local(MD_MOVE,0,0));
+    tick+=810;md_poll_pointer();
+    assert(!md_borrowing_pointer()&&cursor.x==200&&cursor.y==320);
+    assert(local(MD_MOVE,0,0));
+    assert(local(MD_BUTTON,0,1));
+    md_hover_state(fixture,0);
+    assert(md_borrowing_pointer());
+    location={320,215};
+    assert(local(MD_MOVE,0,0)&&local(MD_BUTTON,0,0));
+    tick+=25;md_poll_pointer();
+    assert(!md_borrowing_pointer()&&clicks==4&&seenUps==4);
+    puts("native hover, dwell, leave, physical takeover, occlusion, expiry and drag balance passed");
     printf("virtual mouse, wheel, text, pen, held-button cleanup, occlusion and rejected targets passed\n");
 }

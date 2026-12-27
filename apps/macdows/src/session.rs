@@ -522,6 +522,9 @@ impl<D: Desktop> Session<D> {
                     && driver.seq == seq
                 {
                     driver.accepted = true;
+                    if driver.buttons & 1 == 0 {
+                        driver.carried = None;
+                    }
                 }
             }
             Msg::Over(seq, area) => {
@@ -726,7 +729,9 @@ impl<D: Desktop> Session<D> {
             buttons,
             started: Instant::now(),
             accepted: false,
-            carried: carry.filter(|_| !drop_on_peer).map(|c| c.id),
+            // Until Granted, a fast mouse-up is only a proposed drop. A
+            // refusal or timeout must still restore the exact original.
+            carried: carry.map(|c| c.id),
             last_button_event: None,
             keys: Default::default(),
             hover: None,
@@ -788,7 +793,7 @@ impl<D: Desktop> Session<D> {
             if (buttons ^ driver.buttons) & (1 << i) != 0 {
                 let down = buttons & (1 << i) != 0;
                 self.send(Msg::Action(driver.seq, Input::Button(i, down)));
-                if i == 0 && !down {
+                if i == 0 && !down && driver.accepted {
                     driver.carried = None;
                 }
             }
@@ -816,12 +821,18 @@ impl<D: Desktop> Session<D> {
             || self.d.sample().1 != 0
             || carry.is_some_and(|c| !self.attach(c))
         {
+            // The driver might already be back home, so a Leave alone
+            // cannot reliably cancel the in-flight window offer.
+            if let Some(c) = carry {
+                self.end(c.id, None, true);
+            }
             self.send(Msg::Leave(seq));
             return;
         }
         self.probe = None;
         self.seam_release = None;
         self.gate.reset();
+        self.release_hover();
         self.send(Msg::Granted(seq));
         self.d.input(point, 0, None);
         self.role = Role::Guest(Guest {
@@ -1013,7 +1024,7 @@ impl<D: Desktop> Session<D> {
                     let down = e.b != 0;
                     if (a.buttons & bit != 0) != down {
                         a.buttons ^= bit;
-                        if e.a == 0 && !down {
+                        if e.a == 0 && !down && a.accepted {
                             a.carried = None;
                         }
                         self.send(Msg::Action(a.seq, Input::Button(e.a as u8, down)));

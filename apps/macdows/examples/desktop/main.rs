@@ -267,6 +267,12 @@ impl Desktop for Isolated {
             true
         }
     }
+    fn hover(&mut self, src: Source, _: Point) {
+        assert_eq!(src, self.ours());
+    }
+    fn hover_state(&mut self, src: Source, _: bool) {
+        assert_eq!(src, self.ours());
+    }
     fn forget(&mut self, src: Source) {
         assert_eq!(src, self.ours());
         self.mac_stream = None;

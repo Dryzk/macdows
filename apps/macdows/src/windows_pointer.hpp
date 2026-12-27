@@ -35,7 +35,7 @@ struct Mouse {
     MdSource source{};
     POINT home{},at{};
     int buttons=0;
-    ULONGLONG last{};
+    ULONGLONG last{},hoverUntil{},verified{};
     void finish(){
         if(!source.window)return;
         POINT p{};MdRect slot{};
@@ -53,15 +53,40 @@ struct Mouse {
     }
     void poll(){
         if(!source.window)return;
-        auto elapsed=GetTickCount64()-last;
+        const auto now=GetTickCount64();
+        auto elapsed=now-last;
+        if(!buttons&&hoverUntil>now){
+            // A physical movement on this computer wins over a resting
+            // remote pointer. A heartbeat cannot start a fresh borrow.
+            POINT p{};
+            if(elapsed>=6&&GetCursorPos(&p)&&(abs(p.x-at.x)>2||abs(p.y-at.y)>2)){
+                finish();return;
+            }
+            if(now-verified>=70){
+                MdRect slot{};
+                if(!md_windows_slot(&slot)||!atRoot(checked(source),at,slot)){
+                    finish();return;
+                }
+                verified=now;
+            }
+            return;
+        }
         if((!buttons&&elapsed>=20)||elapsed>15000)finish();
+    }
+    void hover(MdSource s,bool keep){
+        if(!same(s,source)||!hoverUntil)return;
+        if(!keep){
+            hoverUntil=0;
+            if(!buttons)finish();
+        }else if(hoverUntil>GetTickCount64())hoverUntil=GetTickCount64()+740;
     }
     int send(MdSource s,HWND root,POINT p,MdRect screen,int kind,int a,int b){
         bool active=same(s,source)&&buttons;
-        if(!active && (kind==MD_MOVE||(kind==MD_BUTTON&&!b)))return -1;
+        bool hoverMove=!active&&kind==MD_MOVE;
+        if(!active&&kind==MD_BUTTON&&!b)return -1;
         if(kind==MD_BUTTON&&(a<0||a>2))return 0;
         if(!active && md_buttons()!=0)return 0;
-        if(!active && !md_slot_active(screen))return 0;
+        if(!active&&(!hoverMove||!same(s,source)||!hoverUntil)&&!md_slot_active(screen))return 0;
         if(!md_unlocked()||!atRoot(root,p,screen)){finish();return 0;}
         RECT limit{};
         GUITHREADINFO thread{sizeof(thread)};
@@ -93,6 +118,7 @@ struct Mouse {
         if(checked(s)!=root||!atRoot(root,p,screen)){if(active)finish();return 0;}
         source=s;at=p;last=GetTickCount64();
         if(SendInput(n,batch,sizeof(INPUT))!=n){finish();return 0;}
+        if(hoverMove){hoverUntil=last+740;verified=last;}
         if(kind==MD_BUTTON){
             if(b)buttons|=1<<a;else buttons&=~(1<<a);
         }
@@ -170,6 +196,7 @@ void cancel(){
 }
 }
 int md_borrowing_pointer(){return extension::mouse.source.window!=0;}
+void md_hover_state(MdSource s,int keep){extension::mouse.hover(s,keep!=0);}
 int md_over_source(MdSource s,MdPoint p){
     MdRect slot{};
     return md_windows_slot(&slot) && extension::atRoot(checked(s),{p.x,p.y},slot);

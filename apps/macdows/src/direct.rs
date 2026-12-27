@@ -63,6 +63,9 @@ impl<D: Desktop> Session<D> {
             return;
         };
         if !a.accepted
+            // The scoped Mac pointer tap keeps consuming hardware deltas
+            // over its own window. Never stop/recreate it mid-swipe.
+            || self.d.continuous_pointer()
             || a.direct.is_some()
             || a.buttons != 0
             || a.carried.is_some()

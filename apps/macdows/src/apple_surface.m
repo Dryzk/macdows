@@ -20,14 +20,6 @@ static atomic_bool returning;
 int md_cursor_returning(void){return atomic_load(&returning);}
 static atomic_int viewNumber;
 static atomic_uint_fast64_t latestBeat;
-static atomic_uint_fast64_t expectedUntil;
-static atomic_uint expectedProcess;
-void md_expect_source(uint32_t pid){
-    if(atomic_load(&driving)){
-        atomic_store(&expectedProcess,pid);
-        atomic_store(&expectedUntil,clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)+750*NSEC_PER_MSEC);
-    }
-}
 static MdRect work;
 static int screenW,screenH;
 static NSObject *lock;
@@ -95,45 +87,125 @@ static void addMotion(double x,double y){
     atomic_fetch_add(&motionX,(int)round(x*1024.));
     atomic_fetch_add(&motionY,(int)round(y*1024.));
 }
-// A background NSPanel doesn't necessarily receive mouseMoved:. Subscribe
-// only to pointer motion while this paired cursor is over on Windows. Never
-// subscribe to keys, button presses or scrolls, or install a persistent tap.
+// Only while a paired cursor is driving Windows. Never subscribe to keys.
+// A dedicated run loop keeps the mouse alive while another Mac app is
+// active, including during AppKit menu tracking and first-responder changes.
+static atomic_uintptr_t tapEpoch;
+// A touchpad tap can last less than a poll and a swallowed press does not
+// always appear in the HID sample. Latch only the buttons seen by this tap.
+static atomic_uint tapButtons;
+static inline BOOL ownsPointer(uintptr_t epoch){
+    return atomic_load(&tapEpoch)==epoch && atomic_load(&usingMotionTap) &&
+           atomic_load(&driving) && atomic_load(&anchored) && !atomic_load(&onOriginal);
+}
+int md_pointer_stream(void){return ownsPointer(atomic_load(&tapEpoch));}
+int md_drive_buttons(void){
+    unsigned sample=(unsigned)md_buttons();
+    if(!ownsPointer(atomic_load(&tapEpoch)))return (int)sample;
+    unsigned seen=atomic_load(&tapButtons);
+    return (int)((sample&~(seen>>8))|(seen&7));
+}
+static void requestKeys(uintptr_t epoch){
+    dispatch_async(dispatch_get_main_queue(),^{
+        if(!ownsPointer(epoch)||!pad||pad.isKeyWindow)return;
+        [pad orderFrontRegardless];
+        [pad makeKeyWindow];
+    });
+}
+static int scrollAmount(CGEventRef event,CGEventField pixels,CGEventField lines){
+    BOOL precise=CGEventGetIntegerValueField(event,kCGScrollWheelEventIsContinuous)!=0;
+    double n=CGEventGetDoubleValueField(event,precise?pixels:lines);
+    n*=precise?3.:120.;
+    return isfinite(n)?(int)round(fmax(-3840.,fmin(3840.,n))):0;
+}
 static CGEventRef moveCursor(CGEventTapProxy proxy,CGEventType type,CGEventRef event,void *user){
-    if(!atomic_load(&usingMotionTap)||!atomic_load(&driving)||!atomic_load(&anchored))return event;
+    uintptr_t epoch=(uintptr_t)user;
+    if(!ownsPointer(epoch))return event;
     if(type==kCGEventTapDisabledByTimeout||type==kCGEventTapDisabledByUserInput||
        clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)>atomic_load(&latestBeat)+900*NSEC_PER_MSEC){
-        atomic_store(&usingMotionTap,false);
-        md_emit(MD_PAD,MD_WATCHDOG,0,0,0,0,NULL);
+        if(atomic_load(&tapEpoch)==epoch&&atomic_exchange(&usingMotionTap,false))
+            md_emit(MD_PAD,MD_WATCHDOG,0,0,0,0,NULL);
         return event;
     }
-    if(!event || (type!=kCGEventMouseMoved&&type!=kCGEventLeftMouseDragged&&
-       type!=kCGEventRightMouseDragged&&type!=kCGEventOtherMouseDragged))return event;
-    addMotion(CGEventGetDoubleValueField(event,kCGMouseEventDeltaX),
-              CGEventGetDoubleValueField(event,kCGMouseEventDeltaY));
-    // The physical cursor stays on this app's strip so clicks can't land on
-    // the document underneath. The worker integrates all deltas at 2 ms.
+    if(!event||CGEventGetIntegerValueField(event,kCGEventSourceUserData)==MD_OWN_POINTER)return event;
+    BOOL down=NO;
+    int button=0;
+    switch(type){
+        case kCGEventMouseMoved:case kCGEventLeftMouseDragged:
+        case kCGEventRightMouseDragged:case kCGEventOtherMouseDragged:
+            addMotion(CGEventGetDoubleValueField(event,kCGMouseEventDeltaX),
+                      CGEventGetDoubleValueField(event,kCGMouseEventDeltaY));
+            return NULL;
+        case kCGEventScrollWheel:{
+            int y=scrollAmount(event,kCGScrollWheelEventPointDeltaAxis1,kCGScrollWheelEventDeltaAxis1);
+            int x=scrollAmount(event,kCGScrollWheelEventPointDeltaAxis2,kCGScrollWheelEventDeltaAxis2);
+            if(y||x)md_emit(MD_PAD,MD_SCROLL,y,x,0,0,NULL);
+            return NULL;
+        }
+        case kCGEventLeftMouseDown:case kCGEventLeftMouseUp:
+            down=type==kCGEventLeftMouseDown;break;
+        case kCGEventRightMouseDown:case kCGEventRightMouseUp:
+            down=type==kCGEventRightMouseDown;button=1;break;
+        case kCGEventOtherMouseDown:case kCGEventOtherMouseUp:
+            if(CGEventGetIntegerValueField(event,kCGMouseEventButtonNumber)!=2)return event;
+            down=type==kCGEventOtherMouseDown;button=2;break;
+        default:return event;
+    }
+    if(!ownsPointer(epoch))return event;
+    unsigned bit=1u<<button;
+    unsigned b=atomic_load(&tapButtons)|(bit<<8);
+    atomic_store(&tapButtons,down?b|bit:b&~bit);
+    md_emit(MD_PAD,MD_BUTTON,button,down,0,0,NULL);
+    if(down)requestKeys(epoch);
     return NULL;
 }
 static void stopMotionTap(void){
     atomic_store(&usingMotionTap,false);
+    atomic_fetch_add(&tapEpoch,1);
     if(motionTap)CGEventTapEnable(motionTap,false);
     if(motionEvents){
-        CFRunLoopRemoveSource(CFRunLoopGetMain(),motionEvents,kCFRunLoopCommonModes);
+        CFRunLoopSourceInvalidate(motionEvents);
         CFRelease(motionEvents);motionEvents=NULL;
     }
     if(motionTap){CFMachPortInvalidate(motionTap);CFRelease(motionTap);motionTap=NULL;}
+    atomic_store(&tapButtons,0);
+}
+static CGEventMask pointerMask(void){
+    return CGEventMaskBit(kCGEventMouseMoved)|CGEventMaskBit(kCGEventLeftMouseDragged)|
+        CGEventMaskBit(kCGEventRightMouseDragged)|CGEventMaskBit(kCGEventOtherMouseDragged)|
+        CGEventMaskBit(kCGEventLeftMouseDown)|CGEventMaskBit(kCGEventLeftMouseUp)|
+        CGEventMaskBit(kCGEventRightMouseDown)|CGEventMaskBit(kCGEventRightMouseUp)|
+        CGEventMaskBit(kCGEventOtherMouseDown)|CGEventMaskBit(kCGEventOtherMouseUp)|
+        CGEventMaskBit(kCGEventScrollWheel);
 }
 static void startMotionTap(void){
-    CGEventMask events=CGEventMaskBit(kCGEventMouseMoved)|CGEventMaskBit(kCGEventLeftMouseDragged)|
-        CGEventMaskBit(kCGEventRightMouseDragged)|CGEventMaskBit(kCGEventOtherMouseDragged);
+    if(motionTap)stopMotionTap();
+    uintptr_t epoch=atomic_fetch_add(&tapEpoch,1)+1;
+    atomic_store(&tapButtons,0);
     motionTap=CGEventTapCreate(kCGSessionEventTap,kCGHeadInsertEventTap,
-                                kCGEventTapOptionDefault,events,moveCursor,NULL);
+                                kCGEventTapOptionDefault,pointerMask(),moveCursor,(void*)epoch);
     if(!motionTap)return;
     motionEvents=CFMachPortCreateRunLoopSource(kCFAllocatorDefault,motionTap,0);
     if(!motionEvents){stopMotionTap();return;}
-    CFRunLoopAddSource(CFRunLoopGetMain(),motionEvents,kCFRunLoopCommonModes);
     CGEventTapEnable(motionTap,true);
-    atomic_store(&usingMotionTap,CGEventTapIsEnabled(motionTap));
+    if(!CGEventTapIsEnabled(motionTap)){stopMotionTap();return;}
+    atomic_store(&usingMotionTap,true);
+    CFRunLoopSourceRef source=(CFRunLoopSourceRef)CFRetain(motionEvents);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE,0),^{
+        @autoreleasepool{
+            CFRunLoopRef loop=CFRunLoopGetCurrent();
+            CFStringRef mode=CFSTR("dev.macdows.pointer");
+            CFRunLoopAddSource(loop,source,mode);
+            while(atomic_load(&tapEpoch)==epoch && atomic_load(&usingMotionTap) &&
+                  CFRunLoopSourceIsValid(source)){
+                if(CFRunLoopRunInMode(mode,.15,false)==kCFRunLoopRunFinished)break;
+            }
+            CFRunLoopRemoveSource(loop,source,mode);
+            CFRelease(source);
+            if(atomic_load(&tapEpoch)==epoch && atomic_exchange(&usingMotionTap,false))
+                md_emit(MD_PAD,MD_WATCHDOG,0,0,0,0,NULL);
+        }
+    });
 }
 static void stopRelative(void){
     stopMotionTap();
@@ -177,7 +249,7 @@ static void scroll(int target,NSEvent *e,int x,int y){
     md_emit(target,MD_SCROLL,v,h,x,y,NULL);
 }
 static void sendPhysical(NSEvent *e){
-    if(!pad.isKeyWindow || !atomic_load(&driving))return;
+    if(!pad.isKeyWindow || !atomic_load(&driving) || atomic_load(&onOriginal))return;
     if(e.keyCode==kVK_Escape){
         if(e.type==NSEventTypeKeyDown)md_emit(MD_PAD,MD_DISMISS,0,0,0,0,NULL);
         return;
@@ -216,29 +288,15 @@ static void sendPhysical(NSEvent *e){
     [super resignKeyWindow];
     if(self.stopping || !self.hadFocus)return;
     self.hadFocus=NO;
-    if(atomic_load(&onOriginal)){
-        md_emit(MD_PAD,MD_PAUSE_KEYS,0,0,0,0,NULL);
-        return;
+    if(!atomic_load(&driving))return;
+    // Losing the key window releases modifiers. It does not return the mouse.
+    md_emit(MD_PAD,MD_PAUSE_KEYS,0,0,0,0,NULL);
+    if(atomic_load(&onOriginal))return;
+    self.hint.stringValue=@"鼠标在 Windows · 单击接入键盘";
+    if(atomic_load(&anchored)&&atomic_load(&relative)){
+        stopRelative();
+        startMotionTap();
     }
-    // The nonactivating panel can lose key status just after crossing
-    // from another foreground app, or the original can gain focus when
-    // clicked. Keep mouse-only delivery independent from keyboard focus.
-    uint64_t now=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-    BOOL original=now<atomic_load(&expectedUntil) &&
-        NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier==atomic_load(&expectedProcess);
-    if(atomic_load(&driving)&&(original||!atomic_load(&anchored)||
-       (!NSApp.isActive&&atomic_load(&usingMotionTap)))){
-        md_emit(MD_PAD,MD_PAUSE_KEYS,0,0,0,0,NULL);
-        self.hint.stringValue=@"鼠标在 Windows · 单击接入键盘";
-        if(atomic_load(&anchored)&&!atomic_load(&usingMotionTap)){
-            stopRelative();
-            startMotionTap();
-        }
-        return;
-    }
-    stopRelative();
-    unhideCursor();
-    if(atomic_exchange(&driving,false))md_emit(MD_PAD,MD_BLUR,0,0,0,0,NULL);
 }
 - (void)performClose:(id)sender{md_emit(MD_PAD,MD_DISMISS,1,0,0,0,NULL);}
 - (BOOL)performKeyEquivalent:(NSEvent *)e{
@@ -247,7 +305,9 @@ static void sendPhysical(NSEvent *e){
     sendPhysical(e);return YES;
 }
 - (void)sendEvent:(NSEvent *)e{
-    if(!atomic_load(&driving))return;
+    if(!atomic_load(&driving)||atomic_load(&onOriginal))return;
+    // The tap owns mouse edges. Do not duplicate a queued AppKit click.
+    if(atomic_load(&usingMotionTap)&&e.type<64&&(pointerMask()&CGEventMaskBit(e.type)))return;
     switch(e.type){
         case NSEventTypeKeyUp:case NSEventTypeKeyDown:case NSEventTypeFlagsChanged:sendPhysical(e);return;
         case NSEventTypeScrollWheel:scroll(MD_PAD,e,0,0);return;
@@ -419,12 +479,12 @@ void md_init(void){
 void md_poll(void){md_check_pointer();}
 static void startRelative(void){
     atomic_store(&motionX,0);atomic_store(&motionY,0);
-    pad.detached=pad.isKeyWindow && NSApp.isActive &&
+    // A single input path survives both deactivation and key-window changes.
+    // Only use the old relative panel if the OS refuses a scoped mouse tap.
+    startMotionTap();
+    pad.detached=!atomic_load(&usingMotionTap)&&pad.isKeyWindow&&NSApp.isActive&&
         CGAssociateMouseAndMouseCursorPosition(false)==kCGErrorSuccess;
-    if(!pad.detached){
-        CGAssociateMouseAndMouseCursorPosition(true);
-        startMotionTap();
-    }
+    if(!pad.detached)CGAssociateMouseAndMouseCursorPosition(true);
     atomic_store(&relative,pad.detached);
     atomic_store(&anchored,true);
 }
@@ -437,6 +497,8 @@ int md_direct_begin(MdSource src,MdPoint at){
         if(!pad||!atomic_load(&driving)||!atomic_load(&onOriginal))return;
         stopRelative();
         unhideCursor();
+        // Yield key status so the original can receive the physical click.
+        [pad orderOut:nil];
         if(!md_buttons()&&md_over_source(src,at))md_return_cursor(at);
     });
     return 1;
@@ -461,7 +523,6 @@ int md_start_pad(void){
     residualX=0;residualY=0;
     havePosition=NO;
     atomic_store(&onOriginal,false);
-    atomic_store(&expectedUntil,0);
     atomic_store(&anchored,false);
     activeBeat();
     dispatch_async(dispatch_get_main_queue(),^{
@@ -489,7 +550,7 @@ int md_start_pad(void){
 }
 MdPoint md_delta(void){
     activeBeat();
-    if(atomic_load(&driving)&&atomic_load(&onOriginal)&&
+    if(atomic_load(&driving)&&
        CGEventSourceKeyState(kCGEventSourceStateHIDSystemState,kVK_Escape)){
         md_emit(MD_PAD,MD_DISMISS,0,0,0,0,NULL);return (MdPoint){0};
     }
@@ -524,6 +585,7 @@ MdPoint md_delta(void){
     return (MdPoint){x,y};
 }
 void md_stop_pad(MdPoint p){
+    md_end_pointer_stream();
     atomic_store(&returning,true);
     atomic_store(&driving,false);
     atomic_store(&onOriginal,false);

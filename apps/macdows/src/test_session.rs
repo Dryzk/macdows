@@ -41,6 +41,8 @@ struct Mock {
     injected: u8,
     keyboard: Vec<Input>,
     targets: Vec<(Point, u8, Option<Input>)>,
+    hover_events: Vec<Option<Point>>,
+    renewals: usize,
     foreground: Option<Rect>,
     motion: Option<Grab>,
     visible: Option<(Rect, ViewState)>,
@@ -54,6 +56,7 @@ struct Mock {
     wait_video: bool,
     actions: Vec<(Point, u8, Option<Input>)>,
     direct: bool,
+    continuous: bool,
     covered: bool,
     attached: bool,
     borrowed: bool,
@@ -73,6 +76,8 @@ impl Mock {
             injected: 0,
             keyboard: vec![],
             targets: vec![],
+            hover_events: vec![],
+            renewals: 0,
             foreground: Some(EDITOR),
             motion: None,
             visible: None,
@@ -86,6 +91,7 @@ impl Mock {
             wait_video: false,
             actions: vec![],
             direct: false,
+            continuous: false,
             covered: false,
             attached: true,
             borrowed: false,
@@ -150,6 +156,9 @@ impl Desktop for Mock {
         self.hardware = p;
         self.direct = true;
         true
+    }
+    fn continuous_pointer(&self) -> bool {
+        self.continuous && self.captured
     }
     fn direct_end(&mut self) -> bool {
         assert!(self.captured && self.direct);
@@ -253,6 +262,18 @@ impl Desktop for Mock {
     }
     fn forget(&mut self, src: Source) {
         assert_eq!(src, WINDOW);
+    }
+    fn hover(&mut self, src: Source, p: Point) {
+        assert_eq!(src, WINDOW);
+        self.hover_events.push(Some(p));
+    }
+    fn hover_state(&mut self, src: Source, keep: bool) {
+        assert_eq!(src, WINDOW);
+        if keep {
+            self.renewals += 1
+        } else {
+            self.hover_events.push(None)
+        }
     }
     fn hit(&self, p: Point) -> bool {
         !self.covered
@@ -849,6 +870,42 @@ fn a_trackpad_tap_shorter_than_a_poll_hits_the_remote_window_exactly_once() {
 }
 
 #[test]
+fn a_busy_receiver_cannot_strand_a_window_released_before_the_grant() {
+    for mac in [false, true] {
+        for released_on_entry in [false, true] {
+            let mut p = Pair::new(mac, if mac { Edge::Right } else { Edge::Left });
+            let start = p.at(330);
+            let first = EDITOR.at(start.x - 225, start.y - 22);
+            p.a.d.foreground = Some(first);
+            p.a.d.hardware = start;
+            p.a.d.motion = Some(Grab::new(first, start));
+            p.a.d.buttons = 1;
+            p.a.step();
+            p.a.d.move_window(p.at(7));
+            p.until(|p| matches!(p.b.d.visible, Some((_, ViewState::Transit))));
+            p.b.d.buttons = 2; // An existing local right click cannot be stolen.
+            p.a.d.move_window(p.at(0));
+            p.a.d.buttons = u8::from(!released_on_entry);
+            p.a.step();
+            assert!(p.a.d.captured);
+            if !released_on_entry {
+                p.a.d.buttons = 0;
+                p.a.step();
+            }
+            p.settled();
+            assert!(p.a.out.is_none(), "sender retained an unaccepted window");
+            assert_eq!(p.a.d.foreground, Some(first.fit(p.a.d.s.work)));
+            p.b.d.buttons = 0;
+            p.until(|p| p.b.view.is_none());
+            assert!(p.b.d.visible.is_none());
+            assert!(p.a.d.targets.is_empty() && p.b.d.actions.is_empty());
+            p.transfer();
+            p.back();
+        }
+    }
+}
+
+#[test]
 fn fast_release_at_the_seam_is_one_drop_not_a_cancel() {
     for mac in [false, true] {
         for edge in Edge::ALL {
@@ -1145,11 +1202,77 @@ fn another_mouse_can_take_over_an_active_original_without_echo() {
 }
 
 #[test]
+fn a_continuous_trackpad_stays_on_windows_across_its_own_mac_application() {
+    let mut p = Pair::new(true, Edge::Right);
+    p.a.d.continuous = true;
+    let (original, view) = point_at_original(&mut p);
+    p.until(|p| !p.a.d.hover_events.is_empty());
+    for i in 0..4 {
+        let pt = Point::new(view.x + 165 + 19 * i, view.y + 132);
+        p.steer(pt);
+        p.until(|p| {
+            p.a.d.hover_events.last().is_some_and(|event| {
+                event.is_some_and(|at| at.distance(view.map(pt, original.at(0, 0))) <= 2)
+            })
+        });
+        // A real OS cursor on the virtual screen is independent of the
+        // continuous trackpad deltas used to control Windows.
+        p.a.d.hardware = view.map(pt, original);
+        p.a.event(event(false, native::PAUSE_KEYS, 0, 0, ZERO, ""));
+        p.hold(true);
+        p.hold(false);
+        p.until(|p| p.a.d.targets.len() == (i as usize + 1) * 2);
+        assert!(p.a.d.captured && !p.a.d.direct);
+        assert_eq!(p.a.d.resumed, 0);
+        p.steer(Point::new(view.right() + 35, view.y + 125));
+        p.until(|p| p.a.d.hover_events.last() == Some(&None));
+        assert!(p.a.d.captured && p.b.view.as_ref().unwrap().interactive());
+    }
+    p.back();
+    assert_eq!(
+        p.a.d
+            .targets
+            .iter()
+            .filter(|(_, _, i)| *i == Some(Input::Button(0, true)))
+            .count(),
+        4
+    );
+}
+
+#[test]
+fn native_hover_renews_but_leaves_when_hidden_without_mouse_movement() {
+    for mac in [true, false] {
+        let mut p = Pair::new(mac, Edge::Right);
+        p.transfer();
+        p.back();
+        let view = p.b.d.visible.unwrap().0;
+        let point = Point::new(view.x + 120, view.y + 155);
+        p.b.d.hardware = point;
+        p.until(|p| p.a.d.hover_events.iter().any(|e| e.is_some()));
+        p.until(|p| p.a.d.renewals > 0);
+        let id = p.b.view.as_ref().unwrap().id;
+        assert_eq!(p.a.d.hover_events.len(), 1);
+        assert!(p.a.receive(Msg::Hover(id + 2, None)));
+        assert_eq!(p.a.d.hover_events.len(), 1);
+        p.b.d.covered = true;
+        p.until(|p| p.a.d.hover_events.last() == Some(&None));
+        p.b.d.covered = false;
+        p.until(|p| p.a.d.hover_events.len() == 3);
+        p.b.event(event(true, native::MINIMIZED, 1, 0, ZERO, ""));
+        p.until(|p| p.a.d.hover_events.len() == 4);
+        assert_eq!(p.a.d.hover_events.last(), Some(&None));
+        assert!(p.a.d.targets.is_empty());
+    }
+}
+
+#[test]
 fn only_the_current_window_can_choose_a_cursor_shape() {
     let mut p = Pair::new(true, Edge::Right);
+    p.a.d.continuous = true;
     p.transfer();
     let id = p.b.view.as_ref().unwrap().id;
     let r = p.b.d.visible.unwrap().0;
+    p.steer(Point::new(r.x + 123, r.y + 185));
     p.b.event(event(
         true,
         native::MOVE,

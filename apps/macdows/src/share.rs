@@ -21,6 +21,7 @@ pub(super) struct Outgoing<F> {
     pub(super) held: u8,
     cursor: Point,
     pub(super) inspect: Option<(Instant, Point)>,
+    hovered: Option<Point>,
     shape: u8,
 }
 struct Landing {
@@ -58,6 +59,8 @@ pub(super) struct Portal {
     held: u8,
     cursor: Point,
     last_title: Option<(Instant, Point)>,
+    hover: Option<(Point, Instant)>,
+    hover_checked: Instant,
 }
 impl Portal {
     pub fn interactive(&self) -> bool {
@@ -327,6 +330,7 @@ impl<D: Desktop> Session<D> {
             held: 0,
             cursor: Point::default(),
             inspect: None,
+            hovered: None,
             shape: 0,
         });
         let c = Carry {
@@ -545,6 +549,8 @@ impl<D: Desktop> Session<D> {
                     held: 0,
                     cursor: Point::default(),
                     last_title: None,
+                    hover: None,
+                    hover_checked: Instant::now(),
                 });
             }
             Msg::Place(id, r, mode) if r.valid() => {
@@ -595,6 +601,39 @@ impl<D: Desktop> Session<D> {
                     self.d.view_shape(value);
                 }
             }
+            Msg::Hover(id, next) => {
+                let Some(o) = self.out.as_mut().filter(|o| o.id == id) else {
+                    return;
+                };
+                let Some((x, y)) = next else {
+                    if o.hovered.take().is_some() {
+                        self.d.hover_state(o.src, false);
+                    }
+                    return;
+                };
+                if !o.detached
+                    || !o.presented
+                    || !o.parked
+                    || o.held != 0
+                    || !(matches!(self.role, Role::Local)
+                        || matches!(self.role,Role::Drive(a) if a.accepted && a.direct.is_none() && self.d.continuous_pointer()))
+                    || self.hand.is_some()
+                    || self.gesture.is_some()
+                    || self.probe.is_some()
+                {
+                    return;
+                }
+                let pt = NORMAL.map(Point::new(x.into(), y.into()), o.size.at(0, 0));
+                if o.hovered == Some(pt) {
+                    // A still pointer may extend an existing hover. Never
+                    // take it back from someone using the original computer.
+                    self.d.hover_state(o.src, true);
+                } else {
+                    self.d.hover(o.src, pt);
+                    o.hovered = Some(pt);
+                    o.inspect = Some((Instant::now(), pt));
+                }
+            }
             Msg::Point(id, x, y, input) => {
                 if input
                     .as_ref()
@@ -643,7 +682,8 @@ impl<D: Desktop> Session<D> {
                 if input.is_none() || matches!(input, Some(Input::Button(..))) {
                     o.inspect = Some((Instant::now(), pt));
                 }
-                let sent = if matches!(self.role, Role::Local)
+                let sent = if (matches!(self.role, Role::Local)
+                    || matches!(self.role,Role::Drive(a) if a.accepted && a.direct.is_none() && self.d.continuous_pointer()))
                     && self.hand.is_none()
                     && self.gesture.is_none()
                     && self.probe.is_none()
@@ -760,6 +800,7 @@ impl<D: Desktop> Session<D> {
     }
     pub(super) fn update_windows(&mut self) {
         self.settle();
+        self.poll_hover();
         if let Some(v) = &mut self.view
             && let Some(f) = self.link.frame_for(v.id)
         {
@@ -877,6 +918,61 @@ impl<D: Desktop> Session<D> {
             .as_ref()
             .is_some_and(|v| v.interactive() && v.rect.contains(p))
             && self.d.hit(p)
+    }
+    pub(super) fn release_hover(&mut self) {
+        if let Some(o) = &mut self.out
+            && o.hovered.take().is_some()
+        {
+            self.d.hover_state(o.src, false);
+        }
+    }
+    fn hover_point(&mut self, p: Option<Point>) {
+        let Some(v) = &mut self.view else { return };
+        let now = Instant::now();
+        let Some(p) = p else {
+            if v.hover.take().is_some() {
+                self.link.send(Msg::Hover(v.id, None));
+                self.d.view_shape(0);
+            }
+            return;
+        };
+        if v.hover
+            .is_some_and(|(at, t)| at == p && t.elapsed() < Duration::from_millis(230))
+        {
+            return;
+        }
+        v.hover = Some((p, now));
+        v.cursor = p;
+        let q = v.rect.map(p, NORMAL);
+        self.link
+            .send(Msg::Hover(v.id, Some((q.x as u16, q.y as u16))));
+    }
+    fn poll_hover(&mut self) {
+        let available = self.ready()
+            && (matches!(self.role, Role::Local)
+                || (!self.mac && matches!(self.role,Role::Guest(g) if g.buttons==0)))
+            && self.hand.is_none()
+            && self.gesture.is_none()
+            && self.probe.is_none();
+        let Some(v) = &mut self.view else { return };
+        if !available || !v.interactive() || self.d.borrowed() {
+            self.hover_point(None);
+            return;
+        }
+        // AppKit can stop delivering mouseMoved to a background window.
+        // Verify the visible surface before accepting a sampled position.
+        if v.held != 0 || v.hover_checked.elapsed() < Duration::from_millis(9) {
+            return;
+        }
+        let (p, buttons) = self.d.sample();
+        if v.hover.is_some_and(|(old, _)| old == p)
+            && v.hover_checked.elapsed() < Duration::from_millis(42)
+        {
+            return;
+        }
+        v.hover_checked = Instant::now();
+        let hit = buttons == 0 && v.rect.contains(p) && self.d.hit(p);
+        self.hover_point(hit.then_some(p));
     }
     pub(super) fn view_send(&mut self, p: Point, input: Option<Input>) {
         if let Some(v) = &mut self.view
@@ -1085,6 +1181,13 @@ impl<D: Desktop> Session<D> {
                 if self.gesture.is_some() || self.hand.is_some() {
                     if matches!(self.role, Role::Local) {
                         self.drag(p);
+                    }
+                } else if (matches!(self.role, Role::Local)
+                    || (!self.mac && matches!(self.role,Role::Guest(g) if g.buttons==0)))
+                    && v.held == 0
+                {
+                    if !self.d.borrowed() && v.rect.contains(p) {
+                        self.hover_point(Some(p));
                     }
                 } else if !matches!(self.role,Role::Guest(g) if g.over_view!=0) {
                     self.view_send(p, None);
