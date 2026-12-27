@@ -161,6 +161,11 @@ int main(){
     if(!md_pointer_stream()||pauses!=1||blur)return 12;
     sum=(MdPoint){0};emitted=0;
     CGEventRef event=CGEventCreateMouseEvent(NULL,kCGEventMouseMoved,lastPos,kCGMouseButtonLeft);
+    simulatedPID=getpid();
+    CGEventSetIntegerValueField(event,kCGMouseEventDeltaX,-1480);
+    assert(moveCursor(NULL,kCGEventMouseMoved,event,NULL)==event && md_delta().x==0);
+    assert(moveCursor(NULL,kCGEventLeftMouseDown,event,NULL)==event && !presses);
+    simulatedPID++;
     for(int i=0;i<512;i++){
         CGEventSetIntegerValueField(event,kCGMouseEventDeltaX,2);
         CGEventSetIntegerValueField(event,kCGMouseEventDeltaY,i<256?4:-3);

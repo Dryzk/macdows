@@ -101,6 +101,7 @@ fn native_windows() {
     println!("cargo:rerun-if-changed=src/windows_controls.hpp");
     println!("cargo:rerun-if-changed=src/windows_display.hpp");
     println!("cargo:rerun-if-changed=src/windows_pointer.hpp");
+    println!("cargo:rerun-if-changed=src/windows_wheel.hpp");
     println!("cargo:rerun-if-changed=src/windows_owned.hpp");
     for (file, lib) in [
         ("capture", "capture"),

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <string>
 #include <vector>
+#include "windows_wheel.hpp"
 
 namespace {
 template<typename T> void release(T*& p){if(p){p->Release();p=nullptr;}}
@@ -94,6 +95,7 @@ struct State{
     RECT limit{};
     int held=0;
     int shape=MD_ARROW;
+    WheelInput wheel;
     wchar_t high=0;
     Renderer renderer;
 };
@@ -160,6 +162,12 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     bool pad=hwnd==st.pad;
     int target=pad?MD_PAD:MD_VIEW;
     if(hwnd!=st.pad&&hwnd!=st.view)return DefWindowProcW(hwnd,msg,w,l);
+    if(msg==WM_INPUT){
+        if(pad?st.active&&!st.direct:st.phase==MD_WINDOW&&!st.iconic)
+            st.wheel.input(hwnd,target,reinterpret_cast<HRAWINPUT>(l));
+        // Required cleanup for foreground raw-input messages.
+        return DefWindowProcW(hwnd,msg,w,l);
+    }
     if(msg==WM_CLOSE){
         md_emit(target,MD_DISMISS,1,0,0,0,nullptr);return 0;
     }
@@ -271,9 +279,10 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         if(key(hwnd,msg,w))return 0;
     }
     if(msg==WM_MOUSEWHEEL||msg==WM_MOUSEHWHEEL){
-        int delta=GET_WHEEL_DELTA_WPARAM(w);
-        md_emit(target,MD_SCROLL,msg==WM_MOUSEWHEEL?delta:0,msg==WM_MOUSEHWHEEL?delta:0,
-            GET_X_LPARAM(l),GET_Y_LPARAM(l),nullptr);return 0;
+        POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+        if(WindowFromPoint(p)==hwnd)
+            st.wheel.deliver(hwnd,target,false,msg==WM_MOUSEHWHEEL,GET_WHEEL_DELTA_WPARAM(w),p);
+        return 0;
     }
     if(pad && msg>=WM_LBUTTONDOWN&&msg<=WM_MBUTTONDBLCLK){
         const int index=(msg-WM_LBUTTONDOWN)/3;
@@ -335,6 +344,10 @@ void md_init(){
 }
 void md_poll(){
     md_poll_pointer();
+    HWND active=GetForegroundWindow();
+    bool own=active && ((active==st.pad && st.active && !st.direct) ||
+        (active==st.view && st.phase==MD_WINDOW && !st.iconic));
+    st.wheel.focus(own?active:nullptr);
     MSG m{};
     for(int n=0;n<400 && PeekMessageW(&m,nullptr,0,0,PM_REMOVE);n++){
         if(m.hwnd!=st.pad)TranslateMessage(&m);
@@ -545,6 +558,7 @@ void md_view_conceal(){
         ShowWindow(st.view,SW_HIDE);}
 }
 void md_shutdown(){
+    st.wheel.focus(nullptr);
     md_stop_pad({md_display().w/2,md_display().h/2});
     st.closing=true;
     st.renderer.close();

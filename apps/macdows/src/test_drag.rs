@@ -49,6 +49,54 @@ fn run_batch(b: &mut Client, messages: impl IntoIterator<Item = Msg>) -> bool {
 }
 
 #[test]
+fn windows_wheel_on_mac_preserves_amount_target_changes_and_reversals() {
+    let mut p = Pair::new(false, Edge::Left);
+    p.enter();
+    let Role::Guest(g) = p.b.role else {
+        unreachable!()
+    };
+    let wheel = |y| Msg::Action(g.seq, Input::Scroll(y, 0));
+    p.b.d.actions.clear();
+    let here = Point::new(220, 154);
+    assert!(run_batch(
+        &mut p.b,
+        (0..10).map(|_| wheel(12)).chain([
+            wheel(-40),
+            wheel(-80),
+            Msg::Move(g.seq, here),
+            wheel(-30),
+            wheel(-3840),
+            Msg::Action(g.seq, Input::Scroll(0, -90))
+        ])
+    ));
+    assert_eq!(
+        p.b.d.actions,
+        vec![
+            (g.point, 0, Some(Input::Scroll(120, 0))),
+            (g.point, 0, Some(Input::Scroll(-120, 0))),
+            (here, 0, None),
+            (here, 0, Some(Input::Scroll(-30, 0))),
+            (here, 0, Some(Input::Scroll(-3840, 0))),
+            (here, 0, Some(Input::Scroll(0, -90)))
+        ]
+    );
+    assert!(!run_batch(&mut p.b, [wheel(i32::MAX), wheel(120)]));
+    let mut p = Pair::new(true, Edge::Right);
+    p.transfer();
+    p.back();
+    let id = p.b.view.as_ref().unwrap().id;
+    let moved = |x| Msg::Point(id, x, 24000, Some(Input::Scroll(12, 0)));
+    assert!(run_batch(
+        &mut p.a,
+        (0..10).map(|_| moved(15000)).chain([moved(35000)])
+    ));
+    assert_eq!(p.a.d.targets.len(), 2);
+    assert_ne!(p.a.d.targets[0].0, p.a.d.targets[1].0);
+    assert_eq!(p.a.d.targets[0].2, Some(Input::Scroll(120, 0)));
+    assert_eq!(p.a.d.targets[1].2, Some(Input::Scroll(12, 0)));
+}
+
+#[test]
 fn queued_idle_motion_keeps_the_latest_position_and_all_button_and_stroke_events() {
     let mut p = Pair::new(true, Edge::Right);
     p.enter();

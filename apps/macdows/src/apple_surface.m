@@ -135,8 +135,9 @@ static CGEventRef moveCursor(CGEventTapProxy proxy,CGEventType type,CGEventRef e
         return event;
     }
     if(!event||CGEventGetIntegerValueField(event,kCGEventSourceUserData)==MD_OWN_POINTER)return event;
-    if(type==kCGEventScrollWheel &&
-       CGEventGetIntegerValueField(event,kCGEventSourceUnixProcessID)==getpid())return event;
+    // Some event filters drop user data. The origin PID still identifies a
+    // return trip through our own window, including its initial large move.
+    if(CGEventGetIntegerValueField(event,kCGEventSourceUnixProcessID)==getpid())return event;
     BOOL down=NO;
     int button=0;
     switch(type){

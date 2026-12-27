@@ -4,6 +4,7 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #include <stdatomic.h>
+#include <unistd.h>
 #include <assert.h>
 #import "../../src/native.h"
 
@@ -26,6 +27,7 @@ static void detach(CFRunLoopRef loop,CFRunLoopSourceRef source,CFStringRef mode)
     dispatch_semaphore_signal(ended);
 }
 #define CGEventTapCreate(...) makePort()
+#define getpid() ((pid_t)-1)
 #define CGEventTapEnable(...) ((void)0)
 #define CGEventTapIsEnabled(port) CFMachPortIsValid(port)
 #define CGEventSourceKeyState(...) false

@@ -22,6 +22,7 @@ Mac 预览版使用临时签名，升级后可能需要重新授权。客户端�
 例如 Mac 在左、Windows 在右，Windows 在主屏左边接入一块临时屏，Mac 则在主屏右边接入一块。鼠标穿过这条接缝就进入另一台电脑。创建或移除时，系统可能短暂闪动或重排画面。退出或断开连接时先取回原窗口，再释放临时屏。
 
 - 用 Windows 鼠标在 Mac 上操作移出的 Windows 窗口时，鼠标进入内容区后可以直接落在临时屏的原窗口上。应用自己接收物理点击，另一台只显示相应位置。窗口被遮挡、移回或最小化时停止直接操作。
+- Windows 控制条或移入窗口在前台时，客户端会同时处理鼠标的原始滚轮报告和普通滚轮消息，按方向和距离去重。离开前台时恢复原有鼠标注册。滚动 Mac 桌面时由系统分发事件，滚动移入 Windows 的 Mac 应用时会指定原窗口和窗口内位置。小于一个像素的滚动量会在同一目标上短暂累积。
 - Mac 触控板过界后，客户端只在控制 Windows 期间接收鼠标移动、鼠标按键和滚轮事件。正常接管时，指针保持在过界的位置，底部提示条负责接收键盘输入。鼠标进入来自 Mac 的窗口时，客户端把指针操作映射回临时屏上的原应用，触控板继续控制 Windows 上的位置。控制条失焦时释放之前按下的键，指针仍可以移动。这条监听路径不订阅键盘事件。系统无法建立监听时回退到控制条和坐标采样。
 - 用 Mac 触控板点 Windows 移入的窗口时，Windows 会核对临时屏、窗口和命中位置，再将这次输入交给原窗口。用 Windows 鼠标点 Mac 移入的窗口时，Mac 负责相应检查。鼠标短暂借给原应用时，避免两边同时按住鼠标。
 - Windows 客户端不会安装驱动。扩展屏模式当前支持单主屏且已有空闲 [ZakoVDD](https://github.com/qiin2333/zako-vdd/blob/main/tools/vdd_command/README.md) 的电脑。管理员权限只用于同一个 EXE 的本地显示器辅助进程。它不联网、不处理键鼠，不会改动主屏、永久显示设置或其他串流配置。使用时请勿同时启动依赖同一驱动的其他串流。驱动不支持单独移除指定显示器，发现其他虚拟屏时程序会拒绝批量移除。
@@ -70,7 +71,7 @@ cargo clippy --release --workspace --all-targets --all-features --locked -- -D w
 
 ### 无需接入显示器的检查
 
-在 Visual Studio 的 x64 开发者 PowerShell 中运行 `./apps/macdows/examples/desktop/windows-tests.ps1`。`display_model.cpp`、`pointer_model.cpp` 和 `surface_model.cpp` 分别用模拟接口检查显示器、输入和接收窗口，不操作桌面。接收窗口测试覆盖移动、最小化、直接最大化和任务栏还原。显示器测试覆盖四个方向、驱动拒绝设置、主屏变化、出现其他虚拟屏以及清理失败时的保护。加上 `-BuildManualWindow` 还会编译 Windows 空白测试窗口，脚本不会打开它。
+在 Visual Studio 的 x64 开发者 PowerShell 中运行 `./apps/macdows/examples/desktop/windows-tests.ps1`。`display_model.cpp`、`pointer_model.cpp`、`wheel_model.cpp` 和 `surface_model.cpp` 分别用模拟接口检查显示器、指针、滚轮和接收窗口，不操作桌面。滚轮测试覆盖拆分上报、横纵方向、精度和前台切换。接收窗口测试覆盖移动、最小化、直接最大化和任务栏还原。显示器测试覆盖四个方向、驱动拒绝设置、主屏变化、出现其他虚拟屏以及清理失败时的保护。加上 `-BuildManualWindow` 还会编译 Windows 空白测试窗口，脚本不会打开它。
 
 Mac 在仓库根目录运行 `sh apps/macdows/examples/desktop/mac-tests.sh`。五个模型分别验证失焦和连续拖动、输入线程反复启停、窗口位置与悬浮、采集尺寸变化、滚轮的窗口编号和局部坐标。模型用合成事件和图像，不会接入临时屏或操作桌面上的应用。滚轮模型还会验证序列化和进程内 AppKit 队列。跨进程投递效果另用安装版和空白窗口验证。加上 `--sanitize` 可启用地址和未定义行为检查。
 
@@ -83,6 +84,6 @@ Mac 在仓库根目录运行 `sh apps/macdows/examples/desktop/mac-tests.sh`。�
 
 独立的扩展屏检查请与配对测试分开进行。先取回窗口并断开两端连接。`display_probe.cpp` 默认只读，以 `--temporary-left` 启动才会请求管理员许可，短暂接入 Windows 左侧扩展屏，检查自建测试窗口后移除。Mac 安装版以 `--diagnostics` 启动可读取权限状态，以 `--self-test` 启动仅测试自己创建的临时编辑器。
 
-排查 Mac 触控板过界后弹回时，退出 Macdows，再用 `open --stderr "$HOME/Library/Logs/Macdows-routing.log" "$HOME/Applications/Macdows.app" --args --routing-check` 启动。这个选项只向标准错误输出以 `route` 开头的控制权变更原因与相对时间，未记录坐标、键值、画面或应用名称。按正常方式重开即可停止诊断。排查后可删除该日志。
+排查触控板过界后弹回或滚轮无响应时，先退出 Macdows。Mac 用 `open --stderr "$HOME/Library/Logs/Macdows-routing.log" "$HOME/Applications/Macdows.app" --args --routing-check` 启动。Windows 可在仓库根目录的 PowerShell 中用 `Start-Process -FilePath .\dist\Macdows.exe -ArgumentList '--routing-check' -RedirectStandardError .\target\routing.log` 启动。诊断行以 `route` 开头，包含控制权变更原因、滚动经过的路径与相对时间，不记录坐标、按键、滚动方向和距离、画面或应用名称。按正常方式重开即可停止诊断。排查后可删除该日志。
 
 局域网合成画面测试使用独立的 45969 端口。先在 Mac 执行 `cargo test --release lan_roundtrip -- --ignored --nocapture`，Windows 把环境变量 `MACDOWS_TEST_IP` 设为 Mac 的局域网地址，再执行相同命令。两端都设置 `MACDOWS_TEST_RETINA=1` 可测 2940 × 1912，设置 `MACDOWS_TEST_COMPLEX=1` 可测复杂动态图。这项测试报告的是网络指令往返时间和解码帧数，不包括实际输入设备和最终显示延迟。原生窗口集成测试代码在 `apps/macdows/examples`，需要显式启用 `desktop-test` 功能，发行包不包含双机测试入口。

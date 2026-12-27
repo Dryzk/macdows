@@ -763,6 +763,13 @@ impl<D: Desktop> Session<D> {
                 } else {
                     self.d.target(o.src, pt, o.held, input.as_ref())
                 };
+                if matches!(input, Some(Input::Scroll(..))) {
+                    wheel_route(if sent {
+                        "scroll-window"
+                    } else {
+                        "scroll-rejected"
+                    });
+                }
                 if !sent && input.is_some() {
                     self.report("应用没有接收这次输入。可拖回原屏继续操作。");
                 }
@@ -1303,6 +1310,7 @@ impl<D: Desktop> Session<D> {
             }
             _ => {
                 let point = if e.kind == native::SCROLL {
+                    wheel_route("scroll-from-view");
                     p
                 } else {
                     v.cursor

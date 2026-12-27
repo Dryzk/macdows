@@ -25,7 +25,6 @@ mod tests;
 
 // Opt-in support diagnostics. Only fixed transition names and elapsed times
 // reach stderr. No screen positions, app identifiers, keystrokes or frames.
-#[cfg(target_os = "macos")]
 fn route_event(label: &'static str) {
     static BEGIN: std::sync::LazyLock<Option<Instant>> = std::sync::LazyLock::new(|| {
         std::env::args_os()
@@ -42,8 +41,38 @@ fn route_event(label: &'static str) {
         );
     }
 }
-#[cfg(not(target_os = "macos"))]
-fn route_event(_: &'static str) {}
+// Report only that the path was used, once per wheel burst. Never log a
+// wheel amount, direction, device, position or target.
+fn wheel_route(label: &'static str) {
+    thread_local! {
+        static LAST: std::cell::Cell<Option<(&'static str, Instant)>> = const { std::cell::Cell::new(None) };
+    }
+    LAST.with(|last| {
+        let previous = last.replace(Some((label, Instant::now())));
+        if previous
+            .is_none_or(|(path, t)| path != label || t.elapsed() > Duration::from_millis(450))
+        {
+            route_event(label);
+        }
+    });
+}
+
+// Combine already queued fragments without a timer. Preserve reversals,
+// axis changes, invalid-message rejection and the per-packet limit.
+fn merge_scroll(first: &Input, next: &mut Input) -> bool {
+    let (Input::Scroll(y, x), Input::Scroll(dy, dx)) = (first, &*next) else {
+        return false;
+    };
+    if !first.valid() || !next.valid() || y.signum() != dy.signum() || x.signum() != dx.signum() {
+        return false;
+    }
+    let combined = Input::Scroll(y + dy, x + dx);
+    if !combined.valid() {
+        return false;
+    }
+    *next = combined;
+    true
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Activity {
@@ -512,11 +541,25 @@ impl<D: Desktop> Session<D> {
             self.gate.reset();
         }
     }
-    // Collapse only adjacent absolute positions that are already queued.
+    // Collapse only adjacent positions or wheel fragments already queued.
     // Never delay a tick to fill a batch, skip a click, drop a stroke or
     // combine across a change of ownership, visibility or direction.
     fn batch(&mut self, pending: &mut Option<Msg>, next: Msg) -> bool {
         if let Some(prev) = pending.replace(next) {
+            if self.mac {
+                let merged = match (&prev, pending.as_mut().unwrap()) {
+                    (Msg::Action(a, i), Msg::Action(b, j)) if *a == *b => merge_scroll(i, j),
+                    (Msg::Point(a, x, y, Some(i)), Msg::Point(b, u, v, Some(j)))
+                        if *a == *b && *x == *u && *y == *v =>
+                    {
+                        merge_scroll(i, j)
+                    }
+                    _ => false,
+                };
+                if merged {
+                    return true;
+                }
+            }
             let replace = match (&prev, pending.as_ref().unwrap()) {
                 (Msg::Move(a, p), Msg::Move(b, q)) if a == b => {
                     matches!(self.role,Role::Guest(g) if g.seq==*a &&
@@ -894,13 +937,19 @@ impl<D: Desktop> Session<D> {
             route_event("simultaneous-entry");
             self.stop_motion(true);
         }
-        if !matches!(self.role, Role::Local)
-            || self.hand.is_some()
-            || self.pending_return.is_some()
-            || self.gesture.is_some()
-            || self.d.sample().1 != 0
-            || carry.is_some_and(|c| !self.attach(c))
-        {
+        let refusal = if !matches!(self.role, Role::Local) {
+            Some("busy-control")
+        } else if self.hand.is_some() || self.pending_return.is_some() || self.gesture.is_some() {
+            Some("busy-window")
+        } else if self.d.sample().1 != 0 {
+            Some("busy-pointer")
+        } else if carry.is_some_and(|c| !self.attach(c)) {
+            Some("busy-transfer")
+        } else {
+            None
+        };
+        if let Some(reason) = refusal {
+            route_event(reason);
             // The driver might already be back home, so a Leave alone
             // cannot reliably cancel the in-flight window offer.
             if let Some(c) = carry {
@@ -913,6 +962,7 @@ impl<D: Desktop> Session<D> {
         self.seam_release = None;
         self.gate.reset();
         self.release_hover();
+        route_event("accepted");
         self.send(Msg::Granted(seq));
         self.d.input(point, 0, None);
         self.role = Role::Guest(Guest {
@@ -990,7 +1040,14 @@ impl<D: Desktop> Session<D> {
                     }
                 }
             }
-            Input::Scroll(_, _) if self.on_view(p) => self.view_send(p, Some(input)),
+            Input::Scroll(_, _) if self.on_view(p) => {
+                wheel_route("scroll-over-view");
+                self.view_send(p, Some(input));
+            }
+            Input::Scroll(_, _) => {
+                wheel_route("scroll-desktop");
+                self.d.input(p, g.injected, Some(&input));
+            }
             Input::Text(_) | Input::Key(_, _)
                 if self
                     .view
@@ -1049,6 +1106,7 @@ impl<D: Desktop> Session<D> {
                 && g.buttons == 0
                 && g.last_motion.elapsed() >= Duration::from_millis(32)
             {
+                route_event("takeover-extension");
                 self.send(Msg::Reclaim(g.seq, self.here.screen.bounds().bound(actual)));
                 self.release_guest(&mut g);
                 self.last_buttons = 0;
@@ -1069,6 +1127,11 @@ impl<D: Desktop> Session<D> {
             && age >= Duration::from_millis(32)
             && (buttons != 0 || (actual.distance(g.actual) > 2 && actual.distance(g.point) > 2))
         {
+            route_event(if buttons != 0 {
+                "takeover-press"
+            } else {
+                "takeover-motion"
+            });
             self.send(Msg::Reclaim(g.seq, actual));
             self.release_guest(&mut g);
             self.gate.observe(g.point, self.here.screen, self.edge());
@@ -1150,6 +1213,9 @@ impl<D: Desktop> Session<D> {
                 }
                 _ => {
                     if let Some(i) = translate(e) {
+                        if matches!(i, Input::Scroll(..)) {
+                            wheel_route("scroll-from-control");
+                        }
                         if let Input::Physical(scan, down) = i {
                             if !a.keys.update(scan, down) {
                                 return;

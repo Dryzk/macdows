@@ -23,6 +23,8 @@
 @interface MDCheckCanvas : NSView
 @property unsigned received;
 @property BOOL wheel;
+@property BOOL wrongWheel;
+@property double net,distance;
 @end
 @implementation MDCheckCanvas
 - (void)mouseEntered:(NSEvent *)e {
@@ -41,7 +43,14 @@
 - (void)rightMouseUp:(NSEvent *)e { [self record:e bit:16]; }
 - (void)scrollWheel:(NSEvent *)e {
     self.wheel=YES;
-    if(e.scrollingDeltaY)[self record:e bit:32];
+    if(!e.scrollingDeltaY&&!e.scrollingDeltaX)return;
+    NSPoint q=[self convertPoint:e.locationInWindow fromView:nil];
+    if(fabs(q.x-51)>2 || fabs(q.y-74)>2 || e.scrollingDeltaX)self.wrongWheel=YES;
+    if(e.scrollingDeltaY){
+        self.net+=e.scrollingDeltaY;
+        self.distance+=fabs(e.scrollingDeltaY);
+        [self record:e bit:32];
+    }
 }
 @end
 
@@ -94,7 +103,7 @@ void md_editor_check(void){
         printf("%ld\n",(long)test.windowNumber);fflush(stdout);
         CFAbsoluteTime deadline=CFAbsoluteTimeGetCurrent()+20;
         BOOL ok=NO;
-        unsigned last=0,round=0;
+        uint64_t last=0,round=0;
         while(!test.finished && CFAbsoluteTimeGetCurrent()<deadline){
             pumpWindow(test);
             // This private pipe controls just this disposable editor.
@@ -107,16 +116,23 @@ void md_editor_check(void){
                         round++;
                         canvas.received&=31;
                         canvas.wheel=test.wheel=test.addressed=NO;
+                        canvas.wrongWheel=NO;
+                        canvas.net=canvas.distance=0;
                         test.queuedWheels=0;
                     }
                 }
             }
-            unsigned status=canvas.received | (test.wheel?64:0) | (canvas.wheel?128:0) |
+            // A phase-only NSEvent has zero travel. Distinguish it from a
+            // second delivered detent or travel in the wrong direction.
+            uint64_t net=(uint16_t)(int16_t)lround(fmax(-32767.,fmin(32767.,canvas.net)));
+            uint64_t distance=lround(fmin(65535.,canvas.distance));
+            uint64_t status=canvas.received | (test.wheel?64:0) | (canvas.wheel?128:0) |
                 (test.queuedWheels?256:0) | (test.addressed?512:0) |
-                (test.queuedWheels>1?1024:0) | (round<<16);
+                (canvas.wrongWheel?1024:0) | (round<<16) | (net<<24) | (distance<<40) |
+                ((uint64_t)MIN(255u,test.queuedWheels)<<56);
             if(last!=status && !ok){
                 last=status;
-                test.title=[NSString stringWithFormat:@"Macdows · mouse %u",status];
+                test.title=[NSString stringWithFormat:@"Macdows · mouse %llu",(unsigned long long)status];
             }
             if(!ok && NSApp.active && test.keyWindow && test.firstResponder==editor &&
                [editor.string containsString:@"Macdows 2715"]){

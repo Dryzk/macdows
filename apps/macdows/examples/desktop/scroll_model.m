@@ -48,7 +48,7 @@ static void toHid(CGEventTapLocation where,CGEventRef event){
     BOOL wheel=CGEventGetType(event)==kCGEventScrollWheel;
     assert(where==(wheel?kCGSessionEventTap:kCGHIDEventTap) && !posted);
     if(wheel){
-        assert(CGEventGetIntegerValueField(event,kCGEventSourceUserData)==MD_OWN_POINTER);
+        assert(CGEventGetIntegerValueField(event,kCGEventSourceUserData)!=MD_OWN_POINTER);
         assert(CGPointEqualToPoint(cursor,CGEventGetLocation(event)));
     }
     posted=(CGEventRef)CFRetain(event);
@@ -252,11 +252,11 @@ static void hoveredWheel(void){
     unsigned h=hid,p=pid,w=warps;
     CGPoint hover=cursor;
     assert(md_local_target(fixture,point,MD_SCROLL,105,-27,0,NULL));
-    assert(hid==h+1 && pid==p && warps==w);
-    checkWheel(posted,105,-27,NO);
+    assert(hid==h && pid==p+1 && warps==w);
+    checkWheel(posted,105,-27,YES);
     clearPost();
     // An old hover cannot redirect the wheel after a physical move.
-    h=hid;
+    h=hid;p=pid;
     cursor.x+=1;
     assert(md_local_target(fixture,point,MD_SCROLL,105,-27,0,NULL));
     assert(hid==h && pid==p+1 && warps==w);
@@ -267,6 +267,46 @@ static void hoveredWheel(void){
     assert(md_borrowing_pointer() && CGPointEqualToPoint(cursor,hover));
     md_hover_state(fixture,0);
     assert(!md_borrowing_pointer() && CGPointEqualToPoint(cursor,home));
+}
+static void precision(void){
+    unsigned h=hid,p=pid;
+    for(int i=1;i<=120;i++){
+        assert(md_local_target(fixture,point,MD_SCROLL,1,-1,0,NULL));
+        if(i%3){assert(!posted);continue;}
+        assert(hid==h && pid==p+i/3);
+        checkWheel(posted,3,-3,YES);
+        clearPost();
+    }
+    assert(md_local_target(fixture,point,MD_SCROLL,2,-2,0,NULL)&&!posted);
+    advance(250);
+    assert(md_local_target(fixture,point,MD_SCROLL,1,-1,0,NULL)&&!posted);
+    MdPoint at={1611,268};
+    cursor=CGPointMake(at.x,at.y);
+    md_mouse(at,MD_SCROLL,2,-2,0);
+    assert(!posted);
+    md_mouse(at,MD_SCROLL,118,-118,0);
+    assert(hid==h+1 && pid==p+40);
+    checkWheel(posted,120,-120,NO);
+    clearPost();
+    cursor=home;
+    printf("Precision: 120 sub-pixel reports retained, expiry and desktop separation passed\n");
+}
+static void lateHover(void){
+    assert(md_local_target(fixture,point,MD_MOVE,0,0,0,NULL));
+    clearPost();
+    CGPoint late=cursor;
+    cursor=home;
+    md_hover_state(fixture,0);
+    cursor=late;
+    advance(8);
+    assert(CGPointEqualToPoint(cursor,home));
+    assert(md_local_target(fixture,point,MD_MOVE,0,0,0,NULL));
+    clearPost();
+    md_hover_state(fixture,0);
+    cursor=CGPointMake(late.x+1,late.y);
+    advance(8);
+    assert(cursor.x==late.x+1);
+    cursor=home;
 }
 static void guards(void){
     unsigned h=hid,p=pid,w=warps;
@@ -307,7 +347,8 @@ int main(void){
     compare(105,-27);
     compare(-120,60);
     compare(0,120);
-    compare(2,-2);
+    precision();
+    lateHover();
     hoveredWheel();
     heldWheel();
     guards();

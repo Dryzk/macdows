@@ -72,10 +72,23 @@ static BOOL bindWindow(CGEventRef event,MdSource source,MdRect frame,MdPoint poi
     setLocal(event,point.x,point.y);
     return CGEventGetIntegerValueField(event,windowID)==source.window;
 }
-static CGEventRef wheelEvent(MdPoint p,int y,int x,BOOL physical){
-    CGEventRef ev=CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitPixel,2,y/3,x/3);
+// The wire expresses 120 units per detent and three units per trackpad
+// point. Keep sub-point deltas instead of discarding them on every report.
+typedef struct {MdSource source;CFAbsoluteTime last;int y,x;} MDWheel;
+static _Thread_local MDWheel wheelResidue;
+static BOOL wheelPoints(MdSource source,int *y,int *x){
+    CFAbsoluteTime now=CFAbsoluteTimeGetCurrent();
+    if(source.window!=wheelResidue.source.window||source.pid!=wheelResidue.source.pid||
+       now-wheelResidue.last>.18||now<wheelResidue.last)wheelResidue=(MDWheel){.source=source};
+    wheelResidue.last=now;
+    int dy=*y+wheelResidue.y,dx=*x+wheelResidue.x;
+    *y=dy/3;*x=dx/3;
+    wheelResidue.y=dy%3;wheelResidue.x=dx%3;
+    return *y||*x;
+}
+static CGEventRef wheelEvent(MdPoint p,int y,int x){
+    CGEventRef ev=CGEventCreateScrollWheelEvent(NULL,kCGScrollEventUnitPixel,2,y,x);
     if(ev){
-        if(physical)CGEventSetIntegerValueField(ev,kCGEventSourceUserData,MD_OWN_POINTER);
         CGEventSetLocation(ev,CGPointMake(p.x,p.y));
         CGEventSetFlags(ev,0);
     }
@@ -84,7 +97,8 @@ static CGEventRef wheelEvent(MdPoint p,int y,int x,BOOL physical){
 static int windowWheel(MdSource s,MdRect frame,MdPoint at,int y,int x){
     // A private PID-directed wheel never goes through the HID path.
     // Set the window-local fields last and do not reposition the pointer.
-    CGEventRef wheel=wheelEvent((MdPoint){frame.x+at.x,frame.y+at.y},y,x,NO);
+    if(!wheelPoints(s,&y,&x))return 1;
+    CGEventRef wheel=wheelEvent((MdPoint){frame.x+at.x,frame.y+at.y},y,x);
     if(!wheel)return 0;
     BOOL routed=bindWindow(wheel,s,frame,at);
     if(routed)CGEventPostToPid(s.pid,wheel);
@@ -92,7 +106,7 @@ static int windowWheel(MdSource s,MdRect frame,MdPoint at,int y,int x){
     return routed;
 }
 static CGEventRef mouseEvent(MdPoint p,int kind,int a,int b,int held,Click *c){
-    if(kind==MD_SCROLL)return wheelEvent(p,a,b,YES);
+    if(kind!=MD_MOVE && kind!=MD_BUTTON)return NULL;
     int button=kind==MD_BUTTON?a:((held&MD_LEFT)?0:(held&MD_RIGHT)?1:(held&MD_MIDDLE)?2:0);
     if(button<0||button>2)return NULL;
     CGEventType downs[]={kCGEventLeftMouseDown,kCGEventRightMouseDown,kCGEventOtherMouseDown};
@@ -108,12 +122,25 @@ static CGEventRef mouseEvent(MdPoint p,int kind,int a,int b,int held,Click *c){
     if(!ev)return NULL;
     CGEventSetIntegerValueField(ev,kCGEventSourceUserData,MD_OWN_POINTER);
     CGEventSetIntegerValueField(ev,kCGMouseEventClickState,kind==MD_BUTTON?c->clicks:0);
-    CGEventSetIntegerValueField(ev,kCGMouseEventDeltaX,(int64_t)p.x-c->prev.x);
-    CGEventSetIntegerValueField(ev,kCGMouseEventDeltaY,(int64_t)p.y-c->prev.y);
+    // A mapped absolute hover never represents physical travel from the
+    // previous app's coordinates. Preserve relative deltas for real drags.
+    CGEventSetIntegerValueField(ev,kCGMouseEventDeltaX,held?(int64_t)p.x-c->prev.x:0);
+    CGEventSetIntegerValueField(ev,kCGMouseEventDeltaY,held?(int64_t)p.y-c->prev.y:0);
     c->prev=p;
     return ev;
 }
 void md_mouse(MdPoint p,int kind,int a,int b,int held){
+    if(kind==MD_SCROLL){
+        if(!wheelPoints((MdSource){0},&a,&b))return;
+        CGEventRef wheel=wheelEvent(p,a,b);
+        if(wheel){
+            // This is already a session position. Sending it back through
+            // the physical mouse layer lets device drivers transform it again.
+            CGEventPost(kCGSessionEventTap,wheel);
+            CFRelease(wheel);
+        }
+        return;
+    }
     CGEventRef ev=mouseEvent(p,kind,a,b,held,&desktop);
     if(!ev)return;
     CGEventSetFlags(ev,0);
@@ -163,9 +190,10 @@ static void forgetTracked(MdSource s){
         replica=(Click){0};
     }
 }
-static void endContact(void);
+static void endContact(BOOL restore);
 void md_forget(MdSource s){
-    endContact();
+    endContact(YES);
+    if(wheelResidue.source.pid==s.pid && wheelResidue.source.window==s.window)wheelResidue=(MDWheel){0};
     forgetTracked(s);
     md_remove_auxiliary();
 }
@@ -487,6 +515,9 @@ typedef struct {
     CFAbsoluteTime restoreAt,hoverUntil,checked,last;
 } MDContact;
 static _Thread_local MDContact contact;
+// A queued global move may arrive after the viewer has already sent
+// Hover(None). Only undo that exact move, never a different physical one.
+static _Thread_local struct { MdPoint at,home; CFAbsoluteTime until; } retired;
 static _Thread_local Click auxiliaryClicks;
 static _Thread_local unsigned actualDowns;
 unsigned md_click_count(void){return actualDowns;}
@@ -513,20 +544,37 @@ int md_over_source(MdSource s,MdPoint p){
     @autoreleasepool{return topOnAuxiliary(s,p);}
 }
 static void putBackPointer(void){
-    if(contact.source.pid && md_on_auxiliary(md_pointer())){
+    if(contact.source.pid){
         BOOL primary=CGRectContainsPoint(CGDisplayBounds(CGMainDisplayID()),CGPointMake(contact.home.x,contact.home.y));
+        MdPoint here=md_pointer();
         if(md_pointer_stream()){
             // Finish the hover with a marked event. An unmarked warp during
             // a swipe can be reflected back as a physical return gesture.
-            if(primary || md_on_auxiliary(contact.home))md_mouse(contact.home,MD_MOVE,0,0,0);
+            if(md_on_auxiliary(here) && (primary || md_on_auxiliary(contact.home)))
+                md_mouse(contact.home,MD_MOVE,0,0,0);
         }else if(primary){
-            md_return_cursor(contact.home);
+            if(md_on_auxiliary(here))md_return_cursor(contact.home);
+            else if(CGRectContainsPoint(CGDisplayBounds(CGMainDisplayID()),CGPointMake(here.x,here.y)))
+                contact.home=here;
+            retired.at=contact.at;
+            retired.home=contact.home;
+            retired.until=contact.last+.05;
         }
     }
     contact=(MDContact){0};
 }
 void md_check_pointer(void){
-    if(!contact.source.pid)return;
+    if(!contact.source.pid){
+        if(retired.until && !md_cursor_returning() && !md_pointer_stream()){
+            if(CFAbsoluteTimeGetCurrent()>=retired.until){retired.until=0;return;}
+            MdPoint now=md_pointer();
+            if(now.x==retired.at.x && now.y==retired.at.y && md_on_auxiliary(now)){
+                md_return_cursor(retired.home);
+                retired.until=0;
+            }else if(now.x!=retired.home.x || now.y!=retired.home.y)retired.until=0;
+        }
+        return;
+    }
     CFAbsoluteTime now=CFAbsoluteTimeGetCurrent();
     if(contact.buttons)return;
     if(now<contact.hoverUntil){
@@ -556,7 +604,7 @@ void md_hover_state(MdSource s,int keep){
         if(contact.hoverUntil>now)contact.hoverUntil=now+.74;
     }
 }
-static void endContact(void){
+static void endContact(BOOL restore){
     if(!contact.source.pid)return;
     for(int i=0;i<3;i++){
         if(!(contact.buttons&(1<<i)))continue;
@@ -577,11 +625,14 @@ static void endContact(void){
             CFRelease(up);
         }
     }
-    putBackPointer();
+    if(restore)putBackPointer();
+    else contact=(MDContact){0};
     auxiliaryClicks=(Click){0};
 }
 void md_end_pointer_stream(void){
-    @autoreleasepool{endContact();}
+    // md_stop_pad owns the final return point. Do not race it with a
+    // delayed HID move back to an earlier contact on the auxiliary display.
+    @autoreleasepool{endContact(NO);retired.until=0;}
 }
 // Use the physical pointer only for a verified point on our auxiliary
 // surface. The continuous trackpad path filters our own marked events.
@@ -592,37 +643,33 @@ static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,B
     if(!ongoing&&(!begin||(kind==MD_BUTTON&&!b)))return -1;
     if(kind==MD_BUTTON&&(a<0||a>2))return 0;
     if(!ongoing&&((!md_pointer_stream()&&md_buttons()!=0)||!md_unlocked()||!AXIsProcessTrusted()))return -1;
-    if(ongoing && (!md_unlocked()||!AXIsProcessTrusted())){endContact();return 0;}
+    if(ongoing && (!md_unlocked()||!AXIsProcessTrusted())){endContact(YES);return 0;}
     NSDictionary *w=info(s);
     MdRect r=windowRect(w);
     MdPoint p={r.x+pos.x,r.y+pos.y};
     if(!w||pos.x<0||pos.x>=r.w||pos.y<0||pos.y>=r.h||!topOnAuxiliary(s,p)){
-        if(ongoing){endContact();return 0;}
+        if(ongoing){endContact(YES);return 0;}
         if(matchContact(s)&&contact.hoverUntil)putBackPointer();
         return -1;
     }
-    if(kind==MD_SCROLL){
-        // Only use a session wheel when a prior real hover is still at
-        // this exact point. Never warp across screens for a wheel event.
-        if(matchContact(s) && contact.hoverUntil>CFAbsoluteTimeGetCurrent() &&
-           !contact.buttons && p.x==contact.at.x && p.y==contact.at.y){
-            MdPoint cursor=md_pointer();
-            if(cursor.x==p.x && cursor.y==p.y){
-                CGEventRef wheel=wheelEvent(p,a,b,YES);
-                if(!wheel)return 0;
-                CGEventPost(kCGSessionEventTap,wheel);
-                CFRelease(wheel);
-                contact.hoverUntil=CFAbsoluteTimeGetCurrent()+.74;
-                return 1;
-            }
-        }
-        return windowWheel(s,r,pos,a,b);
+    if(kind==MD_SCROLL)return windowWheel(s,r,pos,a,b);
+    if(hoverMove && md_pointer_stream()){
+        // The trackpad already drives the other desktop. Its own returning
+        // hover belongs to just this app, never to the global mouse stream.
+        CGEventRef move=mouseEvent(p,MD_MOVE,0,0,0,&replica);
+        if(!move)return 0;
+        CGEventSetFlags(move,0);
+        BOOL bound=bindWindow(move,s,r,pos);
+        if(bound)CGEventPostToPid(s.pid,move);
+        CFRelease(move);
+        return bound;
     }
     if(!ongoing&&kind==MD_BUTTON){
         frontSource(s);
         if(!topOnAuxiliary(s,p))return -1;
     }
     if(!ongoing){
+        retired.until=0;
         MdPoint here=md_pointer();
         if(!matchContact(s)||!md_on_auxiliary(here)){
             // A trackpad can already be a few points into our display when
@@ -633,7 +680,7 @@ static int auxiliaryEvent(MdSource s,MdPoint pos,int kind,int a,int b,int held,B
         }
     }
     CGEventRef event=mouseEvent(p,kind,a,b,held,&auxiliaryClicks);
-    if(!event){endContact();return 0;}
+    if(!event){endContact(YES);return 0;}
     CGEventSetFlags(event,0);
     if(kind==MD_BUTTON&&b){
         CGEventSetDoubleValueField(event,kCGMouseEventPressure,1.);

@@ -27,13 +27,13 @@ fn advance(ms: u64) {
         pump();
     }
 }
-fn mouse_flags(src: Source, round: u32) -> Option<u32> {
+fn mouse_flags(src: Source, round: u32) -> Option<u64> {
     let value = src
         .title()
         .strip_prefix("Macdows · mouse ")?
-        .parse::<u32>()
+        .parse::<u64>()
         .ok()?;
-    (value >> 16 == round).then_some(value & 0xffff)
+    ((value >> 16) & 255 == u64::from(round)).then_some(value)
 }
 fn clear_wheel(src: Source, child: &mut impl Write, round: u32) -> Result<(), &'static str> {
     child
@@ -48,26 +48,30 @@ fn clear_wheel(src: Source, child: &mut impl Write, round: u32) -> Result<(), &'
     }
     Ok(())
 }
-fn wheel_result(src: Source, round: u32, name: &str, posted: bool) -> u32 {
+fn wheel_result(src: Source, round: u32, name: &str, posted: bool, expected: i16) -> (u64, bool) {
     let start = Instant::now();
     let mut flags = 0;
     while start.elapsed() < Duration::from_millis(650) {
         advance(15);
         flags = mouse_flags(src, round).unwrap_or(flags);
-        if flags & 32 != 0 && start.elapsed() >= Duration::from_millis(75) {
+        if flags & 32 != 0 && start.elapsed() >= Duration::from_millis(245) {
             break;
         }
     }
+    let net = (flags >> 24) as i16;
+    let distance = (flags >> 40) as u16;
+    let count = flags >> 56;
+    let passed =
+        posted && flags & 0x7e0 == 0x3e0 && net == expected && distance == expected.unsigned_abs();
     println!(
-        "wheel={name} posted={posted} queue={} addressed={} window={} canvas={} exact={} multiple={}",
-        flags & 256 != 0,
+        "wheel={name} posted={posted} queue={count} addressed={} window={} canvas={} exact={} wrong={} net={net} travel={distance} expected={expected} passed={passed}",
         flags & 512 != 0,
         flags & 64 != 0,
         flags & 128 != 0,
         flags & 32 != 0,
         flags & 1024 != 0
     );
-    flags
+    (flags, passed)
 }
 fn frame(cam: &mut Camera, ms: u64) -> Option<Vec<u8>> {
     let t = Instant::now();
@@ -142,23 +146,36 @@ fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
     }
     let wheel = src.local_target(left, native::SCROLL, 120, 0, 0, "");
     accepted &= wheel;
-    let mask = wheel_result(src, 0, "after-click", wheel);
+    let (mask, clicked_ok) = wheel_result(src, 0, "after-click", wheel, 40);
     clear_wheel(src, child, 1)?;
     accepted &= src.local_target(left, native::MOVE, 0, 0, 0, "");
     advance(95);
     let still = native::borrowed() && native::pointer() == Point::new(at.x + left.x, at.y + left.y);
     let wheel = still && src.local_target(left, native::SCROLL, -120, 0, 0, "");
     accepted &= wheel;
-    let live = wheel_result(src, 1, "hover", wheel);
+    let (live, hovered_ok) = wheel_result(src, 1, "hover", wheel, -40);
+    clear_wheel(src, child, 2)?;
+    // Exercise desktop delivery only while the disposable child is still
+    // the verified, unobscured owner of this point on our temporary screen.
+    let at_left = Point::new(at.x + left.x, at.y + left.y);
+    let desktop = native::unlocked()
+        && native::borrowed()
+        && src.geometry() == Some(at)
+        && native::over_source(src, at_left)
+        && native::pointer() == at_left;
+    if desktop {
+        native::mouse(at_left, native::SCROLL, 120, 0, 0);
+    }
+    let (_, desktop_ok) = wheel_result(src, 2, "desktop", desktop, 40);
     src.hover_state(false);
     advance(45);
-    if mask & 32 == 0 || live & 32 == 0 {
-        // Distinguish routing from timing. This third, independent sample
+    if !clicked_ok || !hovered_ok || !desktop_ok {
+        // Distinguish routing from timing. This independent sample
         // is diagnostic only and can never turn a failed test into a pass.
-        clear_wheel(src, child, 2)?;
+        clear_wheel(src, child, 3)?;
         advance(325);
         let idle = src.target(left, native::SCROLL, 120, 0, 0, "");
-        wheel_result(src, 2, "idle-window", idle);
+        wheel_result(src, 3, "idle-window", idle, 40);
     }
     let downs = unsafe { md_click_count() } - initial;
     println!(
@@ -250,8 +267,8 @@ fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
     if mask & 31 != 31 || downs != 2 {
         return Err("custom view did not receive exact pointer positions");
     }
-    if !accepted || mask & 32 == 0 || live & 32 == 0 || (mask | live) & 1024 != 0 {
-        return Err("wheel after click or while hovering did not reach the canvas exactly once");
+    if !accepted || !clicked_ok || !hovered_ok || !desktop_ok {
+        return Err("wrong wheel delivery, destination, direction or total travel");
     }
     if !text_sent || !visible || !changed || !returned {
         return Err("window input or redraw missing");
