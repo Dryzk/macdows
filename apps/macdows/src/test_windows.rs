@@ -193,6 +193,7 @@ fn offscreen_controls_accept_click_drag_scroll_and_ime_commit() {
 #[test]
 fn native_minimize_reopen_and_resize_keep_the_original_hwnd() {
     use std::ptr::null_mut;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
     use windows_sys::Win32::UI::{HiDpi::*, WindowsAndMessaging::*};
     unsafe {
         let prior = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -219,8 +220,17 @@ fn native_minimize_reopen_and_resize_keep_the_original_hwnd() {
         };
         let before = src.geometry().unwrap();
         assert!(before.x >= edge);
-        ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
-        pump();
+        let wrong_owner = Source {
+            pid: src.pid.wrapping_add(1),
+            ..src
+        };
+        assert!(!wrong_owner.minimize() && !wrong_owner.close());
+        assert!(src.minimize());
+        let start = Instant::now();
+        while src.minimized() != Some(true) && start.elapsed() < Duration::from_millis(500) {
+            pump();
+            std::thread::yield_now();
+        }
         let minimized = src.minimized() == Some(true) && src.geometry().is_none();
         let requested = src.reopen();
         let start = Instant::now();
@@ -234,8 +244,23 @@ fn native_minimize_reopen_and_resize_keep_the_original_hwnd() {
         pump();
         let after = src.geometry();
         src.forget();
-        DestroyWindow(hwnd);
+        // A close request must reach the app's normal window procedure.
+        // A disabled owner (for example behind a modal) must be left alone.
+        EnableWindow(hwnd, 0);
+        assert!(!src.close() && !src.minimize());
+        EnableWindow(hwnd, 1);
+        let closing = src.close();
+        let start = Instant::now();
+        while IsWindow(hwnd) != 0 && start.elapsed() < Duration::from_millis(500) {
+            pump();
+            std::thread::yield_now();
+        }
+        let closed = IsWindow(hwnd) == 0;
+        if !closed {
+            DestroyWindow(hwnd);
+        }
         SetThreadDpiAwarenessContext(prior);
+        assert!(closing && closed && !src.close() && !src.minimize());
         assert!(
             minimized && requested && awake && accepted,
             "minimized={minimized} reopen={requested} awake={awake} resize={accepted}"
