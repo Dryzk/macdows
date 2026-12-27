@@ -97,8 +97,8 @@ fn both_windows_can_stay_across_the_seam_while_the_two_mice_trade_control() {
         assert!(side.out.as_ref().is_some_and(|o| o.parked && o.held == 0));
     }
     p.back();
-    p.a.command(Command::Recall);
-    p.b.command(Command::Recall);
+    p.a.single_command(WindowAction::Recall);
+    p.b.single_command(WindowAction::Recall);
     p.until(|p| p.a.view.is_none() && p.b.view.is_none());
     for side in [&p.a, &p.b] {
         assert!(side.out.is_none());
@@ -287,7 +287,7 @@ fn only_the_current_window_can_choose_a_cursor_shape() {
     p.b.receive(Msg::Shape(id + 2, 2));
     p.b.receive(Msg::Shape(id, 31));
     assert_eq!(p.b.d.shape, 1);
-    p.b.command(Command::Return);
+    p.b.single_command(WindowAction::Return);
     assert_eq!(p.b.d.shape, 0);
     p.b.receive(Msg::Shape(id, 2));
     assert_eq!(p.b.d.shape, 0);

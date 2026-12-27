@@ -137,7 +137,7 @@ fn capture(camera: Option<Camera>, id: u64, video: Video, status: &Monitor) {
                     Err(_) => break,
                     Ok(None) => {}
                 }
-                16
+                1000 / u64::from(video.fps())
             }
         };
         if !first

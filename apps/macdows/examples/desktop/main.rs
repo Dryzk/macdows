@@ -345,6 +345,7 @@ type Lab = Session<Isolated>;
 fn synthetic_key(s: &mut Lab) {
     for b in [1, 0] {
         s.event(NativeEvent {
+            transfer: None,
             view: false,
             kind: native::PHYSICAL,
             a: if MAC { 0 } else { 0x1e },
@@ -358,6 +359,7 @@ fn synthetic_key(s: &mut Lab) {
 fn simulate_commit(s: &mut Lab) {
     if std::mem::take(&mut s.d.commit) {
         s.event(NativeEvent {
+            transfer: None,
             view: true,
             kind: native::TEXT,
             a: 0,
@@ -398,6 +400,7 @@ fn main() {
         Isolated::new(),
         connect(),
         Layout {
+            options: Default::default(),
             mac: Edge::Right,
             revision: 1,
         },
@@ -432,7 +435,7 @@ fn run(s: &mut Lab) {
         s.d.sample = pos(x);
         run_ms(s, 9);
     }
-    run_until(s, 1000, |x| x.status().sending.is_some());
+    run_until(s, 1000, |x| x.status().windows.iter().any(|w| w.outgoing));
     run_ms(s, 420);
     let edge = surface.w - 1;
     assert!(src.place(place(edge), Placement::Follow));
@@ -486,7 +489,7 @@ fn run(s: &mut Lab) {
     s.d.sample = Point::new(775, 254);
     run_ms(s, 80);
     s.d.buttons = 0;
-    run_until(s, 1200, |s| s.status().sending.is_none());
+    run_until(s, 1200, |s| s.status().windows.iter().all(|w| !w.outgoing));
     let arrived = src.geometry().unwrap();
     eprintln!("editor arrived back at {arrived:?}");
     assert!(arrived.contains(Point::new(775, 254)));
@@ -580,7 +583,7 @@ fn run(s: &mut Lab) {
                 saved = unsafe { md_lab_export() } == 1;
                 assert!(saved);
             }
-            if saved && state == 0 && s.status().receiving.is_none() {
+            if saved && state == 0 && s.status().windows.iter().all(|w| w.outgoing) {
                 restored = true;
                 break;
             }

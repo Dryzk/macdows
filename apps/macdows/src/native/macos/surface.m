@@ -24,7 +24,6 @@ int md_cursor_returning(void) {
     return atomic_load(&returning);
 }
 
-static atomic_int viewNumber;
 static atomic_uint_fast64_t latestBeat;
 static MdRect work;
 static int screenW, screenH;
@@ -74,16 +73,69 @@ static void activeBeat(void) {
 @property NSUInteger turn;
 @property(strong) NSTextField *hint;
 @end
+@class MDPanel, MDPosition;
+// The session selects an object before dispatching work. Every main-queue
+// block retains that object, so sibling frames and delayed callbacks never
+// consult a mutable global selection.
+@interface MDSurface : NSObject {
+  @public
+    int token;
+    atomic_int viewNumber;
+    MDPanel *view;
+    MDTextSurface *textView;
+    int currentShape;
+    MDPosition *lastPosition;
+    CGImageRef pending;
+    BOOL queued;
+    uint64_t frameEpoch;
+    NSUInteger pictureRevision;
+    id sourcePicture;
+}
+@end
+@implementation MDSurface
+
+- (void)dealloc {
+    if (pending)
+        CGImageRelease(pending);
+}
+
+@end
+static NSMutableDictionary<NSNumber *, MDSurface *> *surfaces;
+static MDSurface *selectedSurface;
+
+void md_select_view(int token) {
+    @autoreleasepool {
+        if (!surfaces)
+            surfaces = [NSMutableDictionary dictionary];
+        MDSurface *slot = surfaces[@(token)];
+        if (!slot) {
+            slot = [MDSurface new];
+            slot->token = token;
+            surfaces[@(token)] = slot;
+        }
+        selectedSurface = slot;
+    }
+}
+
 @interface MDPanel : NSWindow
+@property(weak) MDSurface *surface;
+@property int transferToken;
 @property int phase;
 @property BOOL stopping;
 @end
 static MDControl *pad;
-static MDPanel *view;
-static int currentShape;
+static atomic_bool englishUi;
 
-static NSCursor *contentCursor(void) {
-    switch (currentShape) {
+int md_prefers_chinese(void) {
+    return [NSLocale.preferredLanguages.firstObject.lowercaseString hasPrefix:@"zh"];
+}
+
+void md_language(int english) {
+    atomic_store(&englishUi, english != 0);
+}
+
+static NSCursor *contentCursor(MDSurface *slot) {
+    switch (slot->currentShape) {
         case MD_IBEAM:
             return NSCursor.IBeamCursor;
         case MD_HAND:
@@ -95,10 +147,10 @@ static NSCursor *contentCursor(void) {
     }
 }
 
-static void updateCursor(void) {
-    NSRect r = view.frame;
+static void updateCursor(MDSurface *slot) {
+    NSRect r = slot->view.frame;
     NSPoint p = NSEvent.mouseLocation;
-    if (view.phase == MD_WINDOW && NSPointInRect(p, r)) {
+    if (slot->view.phase == MD_WINDOW && NSPointInRect(p, r)) {
         if (p.x < NSMinX(r) + 5 || p.x >= NSMaxX(r) - 5) {
             [NSCursor.resizeLeftRightCursor set];
             return;
@@ -108,20 +160,21 @@ static void updateCursor(void) {
             return;
         }
     }
-    [contentCursor() set];
+    [contentCursor(slot) set];
 }
 
 void md_view_shape(int shape) {
+    MDSurface *slot = selectedSurface;
     dispatch_async(dispatch_get_main_queue(), ^{
-        currentShape = shape;
-        if (textView) {
-            textView.remoteCursor = contentCursor();
-            [view invalidateCursorRectsForView:textView];
+        slot->currentShape = shape;
+        if (slot->textView) {
+            slot->textView.remoteCursor = contentCursor(slot);
+            [slot->view invalidateCursorRectsForView:slot->textView];
         }
-        if (view && view.isVisible && view.phase == MD_WINDOW &&
+        if (slot->view && slot->view.isVisible && slot->view.phase == MD_WINDOW &&
             [NSWindow windowNumberAtPoint:NSEvent.mouseLocation
-                belowWindowWithWindowNumber:0] == view.windowNumber)
-            updateCursor();
+                belowWindowWithWindowNumber:0] == slot->view.windowNumber)
+            updateCursor(slot);
     });
 }
 
@@ -446,7 +499,8 @@ static void startRelative(void);
     if (!atomic_load(&driving))
         return;
     self.hadFocus = YES;
-    self.hint.stringValue = @"正在使用 Windows   ·   Esc 返回";
+    self.hint.stringValue = atomic_load(&englishUi) ? @"Using Windows   ·   Esc to return"
+                                                    : @"正在使用 Windows   ·   Esc 返回";
     if (!self.hiddenCursor)
         self.hiddenCursor = CGDisplayHideCursor(CGMainDisplayID()) == kCGErrorSuccess;
 }
@@ -462,7 +516,8 @@ static void startRelative(void);
     md_emit(MD_PAD, MD_PAUSE_KEYS, 0, 0, 0, 0, NULL);
     if (atomic_load(&onOriginal))
         return;
-    self.hint.stringValue = @"鼠标在 Windows · 单击接入键盘";
+    self.hint.stringValue =
+        atomic_load(&englishUi) ? @"Click for Windows keyboard" : @"鼠标在 Windows · 单击接入键盘";
     if (atomic_load(&anchored) && atomic_load(&relative)) {
         atomic_store(&anchored, false);
         stopRelative();
@@ -612,14 +667,15 @@ static int specialKey(int vk) {
 }
 
 - (void)miniChanged:(NSNotification *)n {
-    if (self != view || self.stopping || self.phase != MD_WINDOW)
+    if (!self.surface || self.stopping || self.phase != MD_WINDOW)
         return;
     if (self.isMiniaturized)
-        [textView cancelComposition];
-    atomic_store(&viewNumber, self.isMiniaturized ? 0 : (int)self.windowNumber);
+        [((MDTextSurface *)self.contentView) cancelComposition];
+    MDSurface *slot = self.surface;
+    atomic_store(&slot->viewNumber, self.isMiniaturized ? 0 : (int)self.windowNumber);
     if (!self.isMiniaturized)
-        stillDetail();
-    md_emit(MD_VIEW, MD_MINIMIZED, self.isMiniaturized, 0, 0, 0, NULL);
+        stillDetail(slot);
+    md_emit(self.transferToken, MD_MINIMIZED, self.isMiniaturized, 0, 0, 0, NULL);
 }
 
 - (void)performMiniaturize:(id)sender {
@@ -629,7 +685,7 @@ static int specialKey(int vk) {
 
 - (void)performZoom:(id)sender {
     if (self.phase == MD_WINDOW)
-        md_emit(MD_VIEW, MD_ZOOM, 0, 0, 0, 0, NULL);
+        md_emit(self.transferToken, MD_ZOOM, 0, 0, 0, 0, NULL);
 }
 
 - (BOOL)canBecomeMainWindow {
@@ -641,25 +697,25 @@ static int specialKey(int vk) {
 }
 
 - (void)resignKeyWindow {
-    if (self == view)
-        [textView cancelComposition];
+    if (self.surface)
+        [((MDTextSurface *)self.contentView) cancelComposition];
     [super resignKeyWindow];
-    if (self != view || self.stopping)
+    if (!self.surface || self.stopping)
         return;
-    md_emit(MD_VIEW, MD_BLUR, 0, 0, 0, 0, NULL);
+    md_emit(self.transferToken, MD_BLUR, 0, 0, 0, 0, NULL);
 }
 
 - (void)becomeKeyWindow {
     [super becomeKeyWindow];
-    if (self != view || self.stopping)
+    if (!self.surface || self.stopping)
         return;
-    textView.suspended = NO;
-    md_emit(MD_VIEW, MD_ACTIVATE, 0, 0, 0, 0, NULL);
+    ((MDTextSurface *)self.contentView).suspended = NO;
+    md_emit(self.transferToken, MD_ACTIVATE, 0, 0, 0, 0, NULL);
 }
 
 - (void)performClose:(id)sender {
-    if (self == view && !self.stopping)
-        md_emit(MD_VIEW, MD_DISMISS, 1, 0, 0, 0, NULL);
+    if (self.surface && !self.stopping)
+        md_emit(self.transferToken, MD_DISMISS, 1, 0, 0, 0, NULL);
 }
 
 - (BOOL)performKeyEquivalent:(NSEvent *)e {
@@ -678,13 +734,13 @@ static int specialKey(int vk) {
 }
 
 - (void)keyDown:(NSEvent *)e {
-    if (self.phase != MD_WINDOW || ![textView canCompose])
+    if (self.phase != MD_WINDOW || ![((MDTextSurface *)self.contentView) canCompose])
         return;
-    if ([textView hasMarkedText]) {
-        [textView keyDown:e];
+    if ([((MDTextSurface *)self.contentView) hasMarkedText]) {
+        [((MDTextSurface *)self.contentView) keyDown:e];
         return;
     }
-    int who = MD_VIEW;
+    int who = self.transferToken;
     if (e.keyCode == kVK_Escape) {
         md_emit(who, MD_DISMISS, 0, 0, 0, 0, NULL);
         return;
@@ -707,11 +763,11 @@ static int specialKey(int vk) {
         }
         return;
     }
-    [textView keyDown:e];
+    [((MDTextSurface *)self.contentView) keyDown:e];
 }
 
 - (void)sendEvent:(NSEvent *)e {
-    if (self != view || self.stopping)
+    if (!self.surface || self.stopping)
         return;
     if (self.phase == MD_TRANSIT) {
         [super sendEvent:e];
@@ -733,28 +789,28 @@ static int specialKey(int vk) {
         NSPoint screen = [self convertPointToScreen:e.locationInWindow];
         int x = floor(screen.x), y = floor(desktopHeight() - screen.y);
         if (e.type == NSEventTypeScrollWheel) {
-            scroll(MD_VIEW, e, x, y);
+            scroll(self.transferToken, e, x, y);
             return;
         }
         if (down) {
-            if (textView.hasMarkedText)
-                [textView cancelComposition];
+            if (((MDTextSurface *)self.contentView).hasMarkedText)
+                [((MDTextSurface *)self.contentView) cancelComposition];
             if (!self.isKeyWindow)
                 [self makeKeyAndOrderFront:nil];
-            textView.insertion = e.locationInWindow;
-            textView.lineHeight = 19;
-            [self makeFirstResponder:textView];
-            textView.suspended = NO;
+            ((MDTextSurface *)self.contentView).insertion = e.locationInWindow;
+            ((MDTextSurface *)self.contentView).lineHeight = 19;
+            [self makeFirstResponder:((MDTextSurface *)self.contentView)];
+            ((MDTextSurface *)self.contentView).suspended = NO;
         }
         if (move) {
             if (e.type == NSEventTypeMouseMoved)
-                updateCursor();
-            md_emit(MD_VIEW, MD_MOVE, 0, 0, x, y, NULL);
+                updateCursor(self.surface);
+            md_emit(self.transferToken, MD_MOVE, 0, 0, x, y, NULL);
         } else if (e.buttonNumber <= 2) {
             CGEventRef cg = e.CGEvent;
             BOOL relay =
                 cg && CGEventGetIntegerValueField(cg, kCGEventSourceUserData) == MD_OWN_POINTER;
-            md_emit(MD_VIEW, relay ? MD_RELAY_BUTTON : MD_BUTTON, (int)e.buttonNumber,
+            md_emit(self.transferToken, relay ? MD_RELAY_BUTTON : MD_BUTTON, (int)e.buttonNumber,
                     down ? MAX(1, MIN(2, (int)e.clickCount)) : 0, x, y, NULL);
         }
         return;
@@ -764,21 +820,24 @@ static int specialKey(int vk) {
 
 @end
 
-static MDPanel *makeView(void) {
+static MDPanel *makeView(MDSurface *slot) {
     MDPanel *w = [[MDPanel alloc]
         initWithContentRect:NSMakeRect(0, 0, 240, 50)
                   styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskMiniaturizable
                     backing:NSBackingStoreBuffered
                       defer:NO];
+    w.surface = slot;
+    w.transferToken = slot->token;
     w.releasedWhenClosed = NO;
     w.animationBehavior = NSWindowAnimationBehaviorNone;
     w.acceptsMouseMovedEvents = YES;
     w.movable = NO;
     w.opaque = NO;
     w.excludedFromWindowsMenu = NO;
-    textView = [[MDTextSurface alloc] initWithFrame:w.contentView.bounds];
-    w.contentView = textView;
-    w.initialFirstResponder = textView;
+    slot->textView = [[MDTextSurface alloc] initWithFrame:w.contentView.bounds];
+    slot->textView.transferToken = slot->token;
+    w.contentView = slot->textView;
+    w.initialFirstResponder = slot->textView;
     w.backgroundColor = NSColor.clearColor;
     w.hasShadow = YES;
     w.contentView.wantsLayer = YES;
@@ -800,6 +859,8 @@ static MDPanel *makeView(void) {
 #pragma mark - Startup and cursor handoff
 
 void md_init(void) {
+    md_select_view(MD_VIEW);
+    MDSurface *slot = selectedSurface;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         lock = [NSObject new];
@@ -816,8 +877,8 @@ void md_init(void) {
                         }];
         if (!pad)
             pad = makePad();
-        if (!view)
-            view = makeView();
+        if (!slot->view)
+            slot->view = makeView(slot);
     });
 }
 
@@ -909,7 +970,8 @@ int md_start_pad(void) {
         prior = NSApp.keyWindow;
         NSRect visible = NSScreen.screens.firstObject.visibleFrame;
         [pad setFrameOrigin:NSMakePoint(round(NSMidX(visible) - 120), visible.origin.y + 20)];
-        pad.hint.stringValue = @"正在使用 Windows · 单击接入键盘";
+        pad.hint.stringValue = atomic_load(&englishUi) ? @"Click for Windows keyboard"
+                                                       : @"正在使用 Windows · 单击接入键盘";
         [pad orderFrontRegardless];
         [pad makeKeyWindow];
         NSUInteger turn = ++pad.turn;
@@ -1009,88 +1071,85 @@ void md_stop_pad(MdPoint p) {
 @end
 @implementation MDPosition
 @end
-static MDPosition *lastPosition;
 
-static void sealPosition(void) {
+static void sealPosition(MDSurface *slot) {
     @synchronized(lock) {
-        lastPosition = nil;
+        slot->lastPosition = nil;
     }
 }
 
 void md_view_position(MdRect r, int phase, const char *name) {
+    MDSurface *slot = selectedSurface;
     @autoreleasepool {
         NSString *caption = name && name[0] ? [NSString stringWithUTF8String:name] : nil;
         MDPosition *job;
         @synchronized(lock) {
-            if (lastPosition && lastPosition.phase == phase && phase != MD_DROP) {
-                lastPosition.rect = r;
-                lastPosition.title = caption;
+            if (slot->lastPosition && slot->lastPosition.phase == phase && phase != MD_DROP) {
+                slot->lastPosition.rect = r;
+                slot->lastPosition.title = caption;
                 return;
             }
             job = [MDPosition new];
             job.rect = r;
             job.phase = phase;
             job.title = caption;
-            lastPosition = phase == MD_DROP ? nil : job;
+            slot->lastPosition = phase == MD_DROP ? nil : job;
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             @synchronized(lock) {
-                if (lastPosition == job)
-                    lastPosition = nil;
+                if (slot->lastPosition == job)
+                    slot->lastPosition = nil;
             }
-            if (!view)
-                view = makeView();
+            if (!slot->view)
+                slot->view = makeView(slot);
             NSString *title = job.title;
-            if (title && ![view.title isEqualToString:title])
-                view.title = title;
+            if (title && ![slot->view.title isEqualToString:title])
+                slot->view.title = title;
             BOOL transit = phase == MD_TRANSIT;
-            if (transit && view.phase != MD_TRANSIT)
-                [textView cancelComposition];
-            if (view.ignoresMouseEvents != transit)
-                view.ignoresMouseEvents = transit;
-            if (view.hasShadow == transit)
-                view.hasShadow = !transit;
-            view.phase = phase;
-            if (view.level != (transit ? NSFloatingWindowLevel : NSNormalWindowLevel))
-                view.level = transit ? NSFloatingWindowLevel : NSNormalWindowLevel;
+            if (transit && slot->view.phase != MD_TRANSIT)
+                [slot->textView cancelComposition];
+            if (slot->view.ignoresMouseEvents != transit)
+                slot->view.ignoresMouseEvents = transit;
+            if (slot->view.hasShadow == transit)
+                slot->view.hasShadow = !transit;
+            slot->view.phase = phase;
+            if (slot->view.level != (transit ? NSFloatingWindowLevel : NSNormalWindowLevel))
+                slot->view.level = transit ? NSFloatingWindowLevel : NSNormalWindowLevel;
             NSRect target = nsRect(job.rect);
-            BOOL resized = !NSEqualSizes(view.frame.size, target.size);
+            BOOL resized = !NSEqualSizes(slot->view.frame.size, target.size);
             if (resized)
-                [view setFrame:target display:NO animate:NO];
+                [slot->view setFrame:target display:NO animate:NO];
             else
-                [view setFrameOrigin:target.origin];
+                [slot->view setFrameOrigin:target.origin];
             if (phase == MD_DROP) {
-                if (view.isMiniaturized)
-                    [view deminiaturize:nil];
-                [view makeKeyAndOrderFront:nil];
-                [view makeFirstResponder:textView];
+                if (slot->view.isMiniaturized)
+                    [slot->view deminiaturize:nil];
+                [slot->view makeKeyAndOrderFront:nil];
+                [slot->view makeFirstResponder:slot->textView];
                 [NSApp activate];
-                textView.suspended = NO;
-                view.phase = MD_WINDOW;
-            } else if (!view.isVisible && !view.isMiniaturized)
-                [view orderFrontRegardless];
-            atomic_store(&viewNumber, transit ? 0 : (int)view.windowNumber);
+                slot->textView.suspended = NO;
+                slot->view.phase = MD_WINDOW;
+            } else if (!slot->view.isVisible && !slot->view.isMiniaturized)
+                [slot->view orderFrontRegardless];
+            atomic_store(&slot->viewNumber, transit ? 0 : (int)slot->view.windowNumber);
             if (!transit && (resized || phase == MD_DROP))
-                stillDetail();
+                stillDetail(slot);
         });
     }
 }
 
-static CGImageRef pending;
-static BOOL queued;
-static uint64_t frameEpoch;
-
-static void cancelFrames(void) {
+static void cancelFrames(MDSurface *slot) {
     @synchronized(lock) {
-        frameEpoch++;
-        if (pending)
-            CGImageRelease(pending);
-        pending = NULL;
-        queued = NO;
+        slot->frameEpoch++;
+        if (slot->pending)
+            CGImageRelease(slot->pending);
+        slot->pending = NULL;
+        slot->queued = NO;
     }
 }
 
 void md_view_pixels(const uint8_t *bgra, int w, int h) {
+    MDSurface *slot = selectedSurface;
     @autoreleasepool {
         CFDataRef data = CFDataCreate(NULL, bgra, (CFIndex)w * h * 4);
         CGDataProviderRef provider = CGDataProviderCreateWithCFData(data);
@@ -1105,34 +1164,34 @@ void md_view_pixels(const uint8_t *bgra, int w, int h) {
             return;
         uint64_t epoch;
         @synchronized(lock) {
-            if (pending)
-                CGImageRelease(pending);
-            pending = image;
-            if (queued)
+            if (slot->pending)
+                CGImageRelease(slot->pending);
+            slot->pending = image;
+            if (slot->queued)
                 return;
-            epoch = frameEpoch;
-            queued = YES;
+            epoch = slot->frameEpoch;
+            slot->queued = YES;
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             CGImageRef img;
             @synchronized(lock) {
-                if (epoch != frameEpoch)
+                if (epoch != slot->frameEpoch)
                     return;
-                img = pending;
-                pending = NULL;
-                queued = NO;
+                img = slot->pending;
+                slot->pending = NULL;
+                slot->queued = NO;
             }
             if (!img)
                 return;
-            if (!view)
-                view = makeView();
+            if (!slot->view)
+                slot->view = makeView(slot);
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
-            sourcePicture = (__bridge id)img;
-            textView.imageLayer.contents = sourcePicture;
+            slot->sourcePicture = (__bridge id)img;
+            slot->textView.imageLayer.contents = slot->sourcePicture;
             [CATransaction commit];
             CGImageRelease(img);
-            stillDetail();
+            stillDetail(slot);
         });
     }
 }
@@ -1142,69 +1201,82 @@ void md_view_pixels(const uint8_t *bgra, int w, int h) {
 // AppKit retains a minimized window's Dock item even after orderOut:.
 // Concealment is temporary, but a completed transfer must retire its panel
 // and notification observers. Only a restore of the same transfer reuses it.
-static void retireView(void) {
-    view.stopping = YES;
-    view.phase = MD_TRANSIT;
-    [textView cancelComposition];
-    if (view)
-        [NSNotificationCenter.defaultCenter removeObserver:view];
-    clearPicture();
-    [view close];
-    view = nil;
-    textView = nil;
-    atomic_store(&viewNumber, 0);
+static void retireView(MDSurface *slot) {
+    slot->view.stopping = YES;
+    slot->view.phase = MD_TRANSIT;
+    [slot->textView cancelComposition];
+    if (slot->view)
+        [NSNotificationCenter.defaultCenter removeObserver:slot->view];
+    clearPicture(slot);
+    [slot->view close];
+    slot->view = nil;
+    slot->textView = nil;
+    atomic_store(&slot->viewNumber, 0);
 }
 
 void md_view_hide(void) {
-    sealPosition();
-    cancelFrames();
-    atomic_store(&viewNumber, 0);
+    MDSurface *slot = selectedSurface;
+    if (slot->token != MD_VIEW) {
+        @autoreleasepool {
+            [surfaces removeObjectForKey:@(slot->token)];
+            selectedSurface = surfaces[@(MD_VIEW)];
+        }
+    }
+    sealPosition(slot);
+    cancelFrames(slot);
+    atomic_store(&slot->viewNumber, 0);
     dispatch_async(dispatch_get_main_queue(), ^{
-        retireView();
+        retireView(slot);
     });
 }
 
 void md_view_focus(MdPoint p) {
-    sealPosition();
+    MDSurface *slot = selectedSurface;
+    sealPosition(slot);
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!view || !view.visible || view.isMiniaturized || view.phase != MD_WINDOW)
+        if (!slot->view || !slot->view.visible || slot->view.isMiniaturized ||
+            slot->view.phase != MD_WINDOW)
             return;
-        if (textView.hasMarkedText)
-            [textView cancelComposition];
+        if (slot->textView.hasMarkedText)
+            [slot->textView cancelComposition];
         NSPoint at = NSMakePoint(p.x, desktopHeight() - p.y);
-        textView.insertion = [view convertPointFromScreen:at];
-        textView.lineHeight = 19;
-        if (!view.isKeyWindow)
-            [view makeKeyAndOrderFront:nil];
+        slot->textView.insertion = [slot->view convertPointFromScreen:at];
+        slot->textView.lineHeight = 19;
+        if (!slot->view.isKeyWindow)
+            [slot->view makeKeyAndOrderFront:nil];
         if (!NSApp.active)
             [NSApp activate];
-        [view makeFirstResponder:textView];
-        textView.suspended = NO;
-        [textView.inputContext invalidateCharacterCoordinates];
+        [slot->view makeFirstResponder:slot->textView];
+        slot->textView.suspended = NO;
+        [slot->textView.inputContext invalidateCharacterCoordinates];
     });
 }
 
 void md_view_caret(MdRect r) {
+    MDSurface *slot = selectedSurface;
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (view && view.phase == MD_WINDOW && !view.stopping && view.visible && !view.miniaturized)
-            [textView followCaret:r];
+        if (slot->view && slot->view.phase == MD_WINDOW && !slot->view.stopping && slot->view.visible &&
+            !slot->view.miniaturized)
+            [slot->textView followCaret:r];
     });
 }
 
-static BOOL viewerOwnsKeys(void) {
-    return view && view.phase == MD_WINDOW && !view.stopping && [textView canCompose];
+static BOOL viewerOwnsKeys(MDSurface *slot) {
+    return slot->view && slot->view.phase == MD_WINDOW && !slot->view.stopping &&
+           [slot->textView canCompose];
 }
 
 int md_view_focused(void) {
-    if (!atomic_load(&viewNumber))
+    MDSurface *slot = selectedSurface;
+    if (!atomic_load(&slot->viewNumber))
         return 0;
     @autoreleasepool {
         if (NSThread.isMainThread)
-            return viewerOwnsKeys();
+            return viewerOwnsKeys(slot);
         __block BOOL focused = NO;
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
         dispatch_async(dispatch_get_main_queue(), ^{
-            focused = viewerOwnsKeys();
+            focused = viewerOwnsKeys(slot);
             dispatch_semaphore_signal(done);
         });
         if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_MSEC)))
@@ -1214,41 +1286,44 @@ int md_view_focused(void) {
 }
 
 void md_view_minimize(void) {
-    sealPosition();
+    MDSurface *slot = selectedSurface;
+    sealPosition(slot);
     dispatch_async(dispatch_get_main_queue(), ^{
-        [view miniaturize:nil];
+        [slot->view miniaturize:nil];
     });
 }
 
 void md_view_conceal(void) {
-    sealPosition();
-    atomic_store(&viewNumber, 0);
+    MDSurface *slot = selectedSurface;
+    sealPosition(slot);
+    atomic_store(&slot->viewNumber, 0);
     dispatch_async(dispatch_get_main_queue(), ^{
-        [textView cancelComposition];
-        view.phase = MD_TRANSIT;
-        [view orderOut:nil];
+        [slot->textView cancelComposition];
+        slot->view.phase = MD_TRANSIT;
+        [slot->view orderOut:nil];
     });
 }
 
-static BOOL hitWindow(MdPoint p, int target) {
-    if (!target || !view.isVisible || view.isMiniaturized || view.ignoresMouseEvents ||
-        target != view.windowNumber)
+static BOOL hitWindow(MDSurface *slot, MdPoint p, int target) {
+    if (!target || !slot->view.isVisible || slot->view.isMiniaturized ||
+        slot->view.ignoresMouseEvents || target != slot->view.windowNumber)
         return NO;
     NSPoint point = NSMakePoint(p.x + .5, desktopHeight() - p.y - .5);
     return [NSWindow windowNumberAtPoint:point belowWindowWithWindowNumber:0] == target;
 }
 
 int md_view_at(MdPoint p) {
-    int target = atomic_load(&viewNumber);
+    MDSurface *slot = selectedSurface;
+    int target = atomic_load(&slot->viewNumber);
     if (!target)
         return 0;
     @autoreleasepool {
         if (NSThread.isMainThread)
-            return hitWindow(p, target);
+            return hitWindow(slot, p, target);
         __block BOOL hit = NO;
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
         dispatch_async(dispatch_get_main_queue(), ^{
-            hit = hitWindow(p, target);
+            hit = hitWindow(slot, p, target);
             dispatch_semaphore_signal(done);
         });
         if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 25 * NSEC_PER_MSEC)))
@@ -1258,14 +1333,20 @@ int md_view_at(MdPoint p) {
 }
 
 void md_shutdown(void) {
-    sealPosition();
-    cancelFrames();
-    atomic_store(&viewNumber, 0);
+    NSArray<MDSurface *> *closing = [surfaces.allValues copy];
+    for (MDSurface *slot in closing) {
+        sealPosition(slot);
+        cancelFrames(slot);
+        atomic_store(&slot->viewNumber, 0);
+    }
+    surfaces = nil;
+    selectedSurface = nil;
     atomic_store(&driving, false);
     dispatch_async(dispatch_get_main_queue(), ^{
         finishPad();
         pad.stopping = YES;
-        retireView();
+        for (MDSurface *slot in closing)
+            retireView(slot);
         [pad close];
         pad = nil;
         if (screenObserver) {
@@ -1277,7 +1358,7 @@ void md_shutdown(void) {
 
 #ifdef MD_DESKTOP_TEST
 // Only linked into the opt-in integration build. Exercise the real NSWindow
-// on AppKit's main thread. Events are delivered to this view alone.
+// on AppKit's main thread. Events are delivered to this test window alone.
 #include "../../../examples/desktop/editor.m"
 
 void md_lab_init(void) {
@@ -1307,21 +1388,21 @@ void md_lab_pump(void) {
 
 int md_lab_surface(MdRect *out) {
     @autoreleasepool {
-        if (!view.isVisible || !textView.imageLayer.contents)
+        if (!selectedSurface->view.isVisible || !selectedSurface->textView.imageLayer.contents)
             return 0;
-        if ((view.styleMask & NSWindowStyleMaskTitled) != 0)
+        if ((selectedSurface->view.styleMask & NSWindowStyleMaskTitled) != 0)
             return -1;
-        NSRect r = view.frame;
+        NSRect r = selectedSurface->view.frame;
         *out = (MdRect){round(r.origin.x), round(desktopHeight() - NSMaxY(r)), round(r.size.width),
                         round(r.size.height)};
-        return view.phase == MD_TRANSIT ? 1 : 2;
+        return selectedSurface->view.phase == MD_TRANSIT ? 1 : 2;
     }
 }
 
 int md_lab_export(void) {
     @autoreleasepool {
         // Read this test window's own bitmap. No desktop screenshot is requested.
-        CGImageRef frame = (__bridge CGImageRef)textView.imageLayer.contents;
+        CGImageRef frame = (__bridge CGImageRef)selectedSurface->textView.imageLayer.contents;
         if (!frame || CFGetTypeID(frame) != CGImageGetTypeID())
             return 0;
         NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithCGImage:frame];
@@ -1332,16 +1413,17 @@ int md_lab_export(void) {
 
 int md_lab_edit(void) {
     @autoreleasepool {
-        if (!view.isVisible || view.phase != MD_WINDOW)
+        if (!selectedSurface->view.isVisible || selectedSurface->view.phase != MD_WINDOW)
             return 0;
-        NSPoint p = NSMakePoint(view.frame.size.width * .27, view.frame.size.height * .61);
+        NSPoint p = NSMakePoint(selectedSurface->view.frame.size.width * .27,
+                                selectedSurface->view.frame.size.height * .61);
         for (int i = 0; i < 2; i++) {
             NSEvent *e =
                 [NSEvent mouseEventWithType:i ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDown
                                    location:p
                               modifierFlags:0
                                   timestamp:NSProcessInfo.processInfo.systemUptime
-                               windowNumber:view.windowNumber
+                               windowNumber:selectedSurface->view.windowNumber
                                     context:nil
                                 eventNumber:i + 1
                                  clickCount:1
@@ -1357,15 +1439,17 @@ int md_lab_edit(void) {
             CFRelease(click);
             if (!relayed)
                 return 0;
-            [view sendEvent:relayed];
+            [selectedSurface->view sendEvent:relayed];
         }
-        if (!textView.canCompose)
+        if (!selectedSurface->textView.canCompose)
             return 1;
         // Exercise the NSTextInputClient commit without depending on which
         // input source is active or changing the user's keyboard layout.
         NSRange selection = NSMakeRange(NSNotFound, 0);
-        [textView setMarkedText:@"App" selectedRange:NSMakeRange(3, 0) replacementRange:selection];
-        [textView insertText:@"AppKit" replacementRange:selection];
+        [selectedSurface->textView setMarkedText:@"App"
+                                   selectedRange:NSMakeRange(3, 0)
+                                replacementRange:selection];
+        [selectedSurface->textView insertText:@"AppKit" replacementRange:selection];
         return 2;
     }
 }

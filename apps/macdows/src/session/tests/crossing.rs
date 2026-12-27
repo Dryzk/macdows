@@ -66,6 +66,7 @@ fn layout_sync_reconfigures_both_without_enabling_a_control_switch() {
     let mut p = Pair::new(false, Edge::Right);
     p.enter();
     p.b.command(Command::Layout(Layout {
+        options: Default::default(),
         mac: Edge::Bottom,
         revision: 42,
     }));
@@ -79,6 +80,7 @@ fn layout_sync_reconfigures_both_without_enabling_a_control_switch() {
     p.enter();
     p.back();
     p.b.receive(Msg::Layout(Layout {
+        options: Default::default(),
         mac: Edge::Right,
         revision: 41,
     }));
@@ -165,6 +167,7 @@ fn work_area_changes_do_not_end_a_transfer() {
 fn same_side_layout_revision_and_access_recovery_complete_the_handshake() {
     let mut p = Pair::new(true, Edge::Right);
     p.a.command(Command::Layout(Layout {
+        options: Default::default(),
         mac: p.a.layout.mac,
         revision: 108,
     }));

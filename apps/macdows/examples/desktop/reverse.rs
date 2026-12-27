@@ -56,7 +56,7 @@ pub(super) fn run(s: &mut Lab) {
         s.d.sample = pos(x);
         run_ms(s, 12);
     }
-    run_until(s, 1500, |x| x.status().sending.is_some());
+    run_until(s, 1500, |x| x.status().windows.iter().any(|w| w.outgoing));
     run_ms(s, 250);
     assert!(s.d.place(src, place(0), Placement::Follow));
     s.d.sample = pos(0);
@@ -97,7 +97,7 @@ pub(super) fn run(s: &mut Lab) {
     s.d.sample = Point::new(612, 333);
     run_ms(s, 100);
     s.d.buttons = 0;
-    run_until(s, 1500, |x| x.status().sending.is_none());
+    run_until(s, 1500, |x| x.status().windows.iter().all(|w| !w.outgoing));
     let arrived = src.geometry().unwrap();
     assert!(arrived.contains(Point::new(612, 333)));
     eprintln!("AppKit editor returned {arrived:?}");
@@ -159,6 +159,6 @@ pub(super) fn run(s: &mut Lab) {
     .unwrap();
     assert!(pixels.iter().filter(|b| **b > 230).count() > pixels.len() / 2);
     drop(camera);
-    run_until(s, 4000, |x| x.status().receiving.is_none());
+    run_until(s, 4000, |x| x.status().windows.iter().all(|w| w.outgoing));
     assert_eq!(unsafe { md_lab_view() }.window, 0);
 }

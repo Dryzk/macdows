@@ -109,7 +109,7 @@ struct WheelInput {
             packet.header.dwType != RIM_TYPEMOUSE || !packet.header.hDevice)
             return;
         auto &mouse = packet.data.mouse;
-        if (endpoint == MD_VIEW && !(mouse.usFlags & MOUSE_MOVE_ABSOLUTE) &&
+        if (endpoint >= MD_VIEW && !(mouse.usFlags & MOUSE_MOVE_ABSOLUTE) &&
             (mouse.lLastX || mouse.lLastY)) {
             moved = true;
             lastMotion = DWORD(GetMessageTime());

@@ -95,6 +95,7 @@ impl<D: Desktop> Session<D> {
                 }
             }
             Msg::Over(seq, area) => {
+                let primary = self.out.as_ref().map(|o| o.id);
                 if let Role::Drive(a) = &mut self.role
                     && a.seq == seq
                 {
@@ -105,9 +106,18 @@ impl<D: Desktop> Session<D> {
                                 && r.w >= 60
                                 && r.h >= 40
                                 && r.fit(screen) == *r
-                                && self.out.as_ref().is_some_and(|o| o.id == *id)
+                                && (primary == Some(*id)
+                                    || self.other_sources.iter().any(|o| o.id == *id))
                         })
                         .map(|(id, r)| (id, r, Instant::now()));
+                    if let Some((id, _, _)) = a.hover
+                        && self.hand.is_none()
+                        && a.direct.is_none()
+                        && primary != Some(id)
+                    {
+                        self.release_hover();
+                        self.select_source(id);
+                    }
                 }
             }
             Msg::Move(seq, p) => {
@@ -124,7 +134,7 @@ impl<D: Desktop> Session<D> {
             Msg::FocusView(seq, id, point) => {
                 if let Role::Guest(mut guest) = self.role
                     && seq == guest.seq
-                    && self.view.as_ref().is_some_and(|v| v.id == id)
+                    && self.select_portal(id)
                 {
                     self.focus_direct(&mut guest, id, point);
                     self.role = Role::Guest(guest);

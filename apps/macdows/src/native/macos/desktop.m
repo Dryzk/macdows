@@ -266,6 +266,24 @@ int md_caption(MdSource s, char *out, int size) {
 static _Thread_local AXUIElementRef tracked, pendingPress;
 static _Thread_local MdSource owner;
 
+// Keep the AX object acquired before parking. Two windows can have the
+// same process, title and frame after moving to the leased display.
+typedef struct {
+    MdSource source;
+    AXUIElementRef window;
+} ParkedWindow;
+
+static _Thread_local ParkedWindow parked[6];
+
+static ParkedWindow *parkedWindow(MdSource s) {
+    for (size_t i = 0; i < sizeof(parked) / sizeof(parked[0]); ++i)
+        if (parked[i].source.pid == s.pid && parked[i].source.window == s.window)
+            return &parked[i];
+    return NULL;
+}
+
+static BOOL matchContact(MdSource s);
+
 static void forgetTracked(MdSource s) {
     if (tracked && s.window == owner.window && s.pid == owner.pid) {
         if (pendingPress) {
@@ -282,7 +300,13 @@ static void forgetTracked(MdSource s) {
 static void endContact(BOOL restore);
 
 void md_forget(MdSource s) {
-    endContact(YES);
+    if (matchContact(s))
+        endContact(YES);
+    ParkedWindow *entry = parkedWindow(s);
+    if (entry && entry->window) {
+        CFRelease(entry->window);
+        *entry = (ParkedWindow){0};
+    }
     md_menu_end(s);
     if (wheelResidue.source.pid == s.pid && wheelResidue.source.window == s.window)
         wheelResidue = (MDWheel){0};
@@ -294,6 +318,12 @@ static AXUIElementRef findWindow(MdSource s) {
     if (tracked && owner.window == s.window && owner.pid == s.pid)
         return tracked;
     forgetTracked(owner);
+    ParkedWindow *entry = parkedWindow(s);
+    if (entry && entry->window) {
+        tracked = (AXUIElementRef)CFRetain(entry->window);
+        owner = s;
+        return tracked;
+    }
     NSDictionary *w = info(s);
     if (!w || !AXIsProcessTrusted())
         return NULL;
@@ -312,6 +342,14 @@ static AXUIElementRef findWindow(MdSource s) {
     for (id obj in windows) {
         AXUIElementRef element = (__bridge AXUIElementRef)obj;
         AXUIElementSetMessagingTimeout(element, 0.06f);
+        CGWindowID exact = nativeNumber(element);
+        if (exact) {
+            if (exact != s.window)
+                continue;
+            picked = element;
+            conflict = NO;
+            break;
+        }
         CFTypeRef position = NULL, size = NULL, title = NULL;
         CGPoint p = CGPointZero;
         CGSize z = CGSizeZero;
@@ -488,6 +526,11 @@ int md_place(MdSource s, MdRect r, int mode) {
         if (mode == MD_FOLLOW)
             AXUIElementSetMessagingTimeout(window, 0.06f);
         CFRelease(position);
+        if (mode == MD_PARK && err == kAXErrorSuccess && !parkedWindow(s)) {
+            ParkedWindow *entry = parkedWindow((MdSource){0});
+            if (entry)
+                *entry = (ParkedWindow){s, (AXUIElementRef)CFRetain(window)};
+        }
         if (mode == MD_RESTORE && err == kAXErrorSuccess) {
             AXUIElementPerformAction(window, kAXRaiseAction);
             dispatch_async(dispatch_get_main_queue(), ^{
@@ -854,7 +897,8 @@ static BOOL matchContact(MdSource s) {
 
 // A menu can extend beyond its owner. Accept only a validated popup of that
 // same source, and only while it is still the topmost window at the point.
-static BOOL topTarget(MdSource s, MdPoint p, BOOL menu, BOOL rightUp, MdSource *target, MdRect *frame) {
+static BOOL checkedTarget(MdSource s, MdPoint p, BOOL menu, BOOL rightUp, MdSource *target,
+                          MdRect *frame, BOOL mayRaise) {
     if (!md_on_auxiliary(p))
         return NO;
     NSArray *list = CFBridgingRelease(CGWindowListCopyWindowInfo(
@@ -865,10 +909,19 @@ static BOOL topTarget(MdSource s, MdPoint p, BOOL menu, BOOL rightUp, MdSource *
         MdRect r = windowRect(w);
         if (p.x < r.x || p.y < r.y || p.x >= r.x + r.w || p.y >= r.y + r.h)
             continue;
-        if ([w[(id)kCGWindowOwnerPID] unsignedIntValue] != s.pid)
-            return NO;
+        uint32_t pid = [w[(id)kCGWindowOwnerPID] unsignedIntValue];
         uint32_t window = [w[(id)kCGWindowNumber] unsignedIntValue];
         int level = [w[(id)kCGWindowLayer] intValue];
+        // Only raise a managed sibling. A sheet, popup or unrelated window
+        // must continue to block input. Recheck the actual hit before use.
+        if (mayRaise && !level && !menu && !rightUp && window != s.window &&
+            parkedWindow((MdSource){window, pid}) && parkedWindow(s) && md_unlocked()) {
+            AXUIElementRef requested = parkedWindow(s)->window;
+            if (requested && AXUIElementPerformAction(requested, kAXRaiseAction) == kAXErrorSuccess)
+                return checkedTarget(s, p, menu, rightUp, target, frame, NO);
+        }
+        if (pid != s.pid)
+            return NO;
         if (!menu && window == s.window && level == 0)
             return YES;
         // The right button may be released before the first menu snapshot.
@@ -881,6 +934,10 @@ static BOOL topTarget(MdSource s, MdPoint p, BOOL menu, BOOL rightUp, MdSource *
         return YES;
     }
     return NO;
+}
+
+static BOOL topTarget(MdSource s, MdPoint p, BOOL menu, BOOL rightUp, MdSource *target, MdRect *frame) {
+    return checkedTarget(s, p, menu, rightUp, target, frame, !contact.buttons);
 }
 
 static BOOL topOnAuxiliary(MdSource s, MdPoint p) {

@@ -35,7 +35,7 @@ fn close_button_requests_a_native_close_and_allows_a_veto() {
         }
         p.until(|p| p.a.d.close_attempts > 0);
         assert!(p.a.out.is_some() && p.b.view.as_ref().unwrap().interactive());
-        p.b.command(Command::Return);
+        p.b.single_command(WindowAction::Return);
         p.until(|p| p.a.out.is_none());
         assert_eq!(p.a.d.close_attempts, 1);
         assert_eq!(p.a.d.moves.last().unwrap().1, Placement::Restore);
@@ -51,7 +51,7 @@ fn first_taskbar_restore_keeps_the_view_position_size_and_zoom() {
             p.back();
             let orig = p.b.d.visible.unwrap().0;
             if zoom {
-                p.b.command(Command::Zoom);
+                p.b.single_command(WindowAction::Zoom);
             }
             let at = p.b.d.visible.unwrap().0;
             let id = p.b.view.as_ref().unwrap().id;
@@ -65,16 +65,16 @@ fn first_taskbar_restore_keeps_the_view_position_size_and_zoom() {
             }
             p.a.d.source_mini = false;
             p.until(|p| {
-                !p.b.status().minimized
+                !p.b.single().minimized
                     && p.b
                         .view
                         .as_ref()
                         .is_some_and(|v| v.id == id && v.interactive())
             });
             assert_eq!(p.b.d.visible.unwrap().0, at);
-            assert_eq!(p.b.status().zoomed, zoom);
+            assert_eq!(p.b.single().zoomed, zoom);
             if zoom {
-                p.b.command(Command::Zoom);
+                p.b.single_command(WindowAction::Zoom);
                 assert_eq!(p.b.d.visible.unwrap().0, orig);
             }
         }
@@ -88,11 +88,11 @@ fn reveal_while_the_os_is_still_minimizing_is_not_lost() {
     p.back();
     p.a.d.defer_minimize = true;
     p.b.event(event(true, native::MINIMIZED, 1, 0, ZERO, ""));
-    p.b.command(Command::Zoom);
+    p.b.single_command(WindowAction::Zoom);
     p.until(|p| p.a.d.minimizations == 1);
     p.a.d.source_mini = true;
     p.until(|p| p.a.d.reopenings == 1 && p.a.out.as_ref().unwrap().parked);
-    assert!(p.b.status().zoomed && !p.b.status().minimized);
+    assert!(p.b.single().zoomed && !p.b.single().minimized);
     assert_eq!(p.b.d.visible.unwrap().0, p.b.d.s.work);
 }
 
@@ -106,7 +106,7 @@ fn closing_a_window_ends_only_that_transfer_without_reopening_its_app() {
             let id = p.b.view.as_ref().unwrap().id;
             if asleep {
                 p.a.d.source_mini = true;
-                p.until(|p| p.b.status().minimized);
+                p.until(|p| p.b.single().minimized);
             } else {
                 // Closing from the initial button press must not send a
                 // release to a stale or re-used native handle.
@@ -137,13 +137,13 @@ fn actual_minimize_can_restore_or_maximize_without_recalling() {
             p.a.d.source_mini = true;
             // A native capture backend can stop before its next size query.
             p.a.d.live.store(false, Ordering::Release);
-            p.until(|p| p.b.status().minimized);
+            p.until(|p| p.b.single().minimized);
             assert!(p.a.out.is_some() && p.b.d.visible.is_none());
             assert!(p.a.d.moves.iter().all(|(_, m)| *m != Placement::Restore));
-            p.b.command(if maximize {
-                Command::Zoom
+            p.b.single_command(if maximize {
+                WindowAction::Zoom
             } else {
-                Command::Reveal
+                WindowAction::Reveal
             });
             let expect = if maximize { p.b.d.s.work } else { r };
             p.until(|p| {
@@ -157,8 +157,8 @@ fn actual_minimize_can_restore_or_maximize_without_recalling() {
             });
             if maximize {
                 p.until(|p| p.a.d.moves.iter().any(|(_, m)| *m == Placement::Resize));
-                assert!(p.b.status().zoomed);
-                p.b.command(Command::Zoom);
+                assert!(p.b.single().zoomed);
+                p.b.single_command(WindowAction::Zoom);
                 assert_eq!(p.b.d.visible.unwrap().0, r);
             }
             let q = Point::new(r.x + 100, r.y + 95);
@@ -167,7 +167,7 @@ fn actual_minimize_can_restore_or_maximize_without_recalling() {
             }
             p.until(|p| p.a.d.targets.len() == 2);
             assert!(!p.a.d.source_mini);
-            p.b.command(Command::Return);
+            p.b.single_command(WindowAction::Return);
             p.until(|p| p.a.out.is_none());
             assert_eq!(p.a.d.moves.last().unwrap().1, Placement::Restore);
         }
@@ -181,26 +181,26 @@ fn a_failed_restore_is_retryable_and_never_brings_up_an_unrelated_window() {
     p.back();
     p.a.d.source_mini = true;
     p.a.d.refuse_reopen = true;
-    p.until(|p| p.b.status().minimized);
+    p.until(|p| p.b.single().minimized);
     let id = p.b.view.as_ref().unwrap().id;
     p.a.receive(Msg::RestoreSource(id + 2));
     assert_eq!(p.a.d.reopenings, 0);
-    p.b.command(Command::Reveal);
-    p.until(|p| p.a.d.reopenings == 1 && p.b.status().minimized);
+    p.b.single_command(WindowAction::Reveal);
+    p.until(|p| p.a.d.reopenings == 1 && p.b.single().minimized);
     assert_eq!(p.b.view.as_ref().unwrap().id, id);
     p.a.d.refuse_reopen = false;
     p.b.event(event(true, native::ZOOM, 1, 0, ZERO, ""));
-    p.until(|p| p.a.d.reopenings == 2 && p.b.status().zoomed && p.a.out.as_ref().unwrap().parked);
+    p.until(|p| p.a.d.reopenings == 2 && p.b.single().zoomed && p.a.out.as_ref().unwrap().parked);
     p.b.event(event(true, native::MINIMIZED, 1, 0, ZERO, ""));
-    p.b.command(Command::Zoom);
+    p.b.single_command(WindowAction::Zoom);
     assert_eq!(p.b.d.visible.unwrap().0, p.b.d.s.work);
     p.b.event(event(true, native::ZOOM, 2, 0, ZERO, ""));
-    assert!(!p.b.status().zoomed);
+    assert!(!p.b.single().zoomed);
     // Finish the quick viewer minimize and wake before independently
     // minimizing the original via its taskbar.
     p.until(|p| p.a.d.reopenings == 3 && p.a.out.as_ref().unwrap().parked);
     p.a.d.source_mini = true;
-    p.until(|p| p.b.status().minimized);
+    p.until(|p| p.b.single().minimized);
     p.a.reset();
     assert!(!p.a.d.source_mini && p.a.out.is_none());
 }
@@ -240,7 +240,7 @@ fn a_drag_resizes_the_native_app_while_held_and_uses_its_actual_dpi() {
         let measured = p.b.d.visible.unwrap().0;
         assert_eq!(measured.w, r.w + 85);
         assert_eq!(measured.h, r.h + 67);
-        p.b.command(Command::Return);
+        p.b.single_command(WindowAction::Return);
         p.until(|p| p.a.out.is_none());
         let returned = p.a.d.foreground.unwrap();
         assert_eq!(returned.w, p.a.d.s.px(final_size.x));

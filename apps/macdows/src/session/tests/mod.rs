@@ -14,12 +14,17 @@ mod direct_input;
 mod drag;
 mod handoff;
 mod lifecycle;
+mod multiple;
 mod text_input;
 mod trackpad;
 mod window_state;
 
 const WINDOW: Source = Source {
     window: 91,
+    pid: 14,
+};
+const SECOND: Source = Source {
+    window: 92,
     pid: 14,
 };
 const WIN: Screen = Screen {
@@ -55,6 +60,10 @@ struct Mock {
     hover_events: Vec<Option<Point>>,
     renewals: usize,
     foreground: Option<Rect>,
+    previous: Option<Rect>,
+    target_windows: Vec<Source>,
+    selected: u64,
+    surfaces: std::collections::HashMap<u64, (Rect, ViewState, usize)>,
     motion: Option<Grab>,
     visible: Option<(Rect, ViewState)>,
     frames: usize,
@@ -112,6 +121,10 @@ impl Mock {
             hover_events: vec![],
             renewals: 0,
             foreground: Some(EDITOR),
+            previous: None,
+            target_windows: vec![],
+            selected: 0,
+            surfaces: Default::default(),
             motion: None,
             visible: None,
             frames: 0,
@@ -206,7 +219,7 @@ impl Desktop for Mock {
     }
 
     fn end_edit(&mut self, src: Source) {
-        assert_eq!(src, WINDOW);
+        assert!(src == WINDOW || (self.previous.is_some() && src == SECOND));
         self.ended_edits += 1;
     }
 
@@ -310,26 +323,36 @@ impl Desktop for Mock {
     fn pick(&self, p: Point) -> Option<Source> {
         self.foreground
             .is_some_and(|r| r.contains(p) && p.y - r.y < 50)
-            .then_some(WINDOW)
+            .then_some(if self.previous.is_some() {
+                SECOND
+            } else {
+                WINDOW
+            })
     }
 
     fn geometry(&self, src: Source) -> Option<Rect> {
-        assert_eq!(src, WINDOW);
+        assert!(src == WINDOW || (self.previous.is_some() && src == SECOND));
+        if src == WINDOW && self.previous.is_some() {
+            return self.previous;
+        }
         self.foreground.filter(|_| !self.source_mini)
     }
 
     fn minimized(&self, src: Source) -> Option<bool> {
-        assert_eq!(src, WINDOW);
+        assert!(src == WINDOW || (self.previous.is_some() && src == SECOND));
+        if src == WINDOW && self.previous.is_some() {
+            return Some(false);
+        }
         self.foreground.map(|_| self.source_mini)
     }
 
     fn source_scale(&self, src: Source) -> i32 {
-        assert_eq!(src, WINDOW);
+        assert!(src == WINDOW || (self.previous.is_some() && src == SECOND));
         self.source_dpi.unwrap_or(self.s.scale)
     }
 
     fn close_source(&mut self, src: Source) -> bool {
-        assert_eq!(src, WINDOW);
+        assert!(src == WINDOW || (self.previous.is_some() && src == SECOND));
         self.close_attempts += 1;
         if !self.veto {
             self.foreground = None;
@@ -339,7 +362,7 @@ impl Desktop for Mock {
     }
 
     fn minimize_source(&mut self, src: Source) -> bool {
-        assert_eq!(src, WINDOW);
+        assert!(src == WINDOW || (self.previous.is_some() && src == SECOND));
         self.minimizations += 1;
         if !self.defer_minimize {
             self.source_mini = true;
@@ -348,7 +371,7 @@ impl Desktop for Mock {
     }
 
     fn reopen(&mut self, src: Source) -> bool {
-        assert_eq!(src, WINDOW);
+        assert!(src == WINDOW || (self.previous.is_some() && src == SECOND));
         self.reopenings += 1;
         if self.refuse_reopen {
             return false;
@@ -359,12 +382,12 @@ impl Desktop for Mock {
     }
 
     fn title(&self, src: Source) -> String {
-        assert_eq!(src, WINDOW);
+        assert!(src == WINDOW || (self.previous.is_some() && src == SECOND));
         "Macdows 测试编辑器".into()
     }
 
     fn shape(&self, src: Source, p: Point) -> u8 {
-        assert_eq!(src, WINDOW);
+        assert!(src == WINDOW || (self.previous.is_some() && src == SECOND));
         if p.y > 90 { 1 } else { 0 }
     }
 
@@ -373,7 +396,7 @@ impl Desktop for Mock {
     }
 
     fn read_caret(&mut self, src: Source) -> Option<mpsc::Receiver<Rect>> {
-        assert_eq!(src, WINDOW);
+        assert!(src == WINDOW || (self.previous.is_some() && src == SECOND));
         self.caret_reads += 1;
         let (tx, rx) = mpsc::sync_channel(1);
         tx.send(self.source_caret?).unwrap();
@@ -386,7 +409,7 @@ impl Desktop for Mock {
     }
 
     fn prepare_capture(&mut self, src: Source) {
-        assert_eq!(src, WINDOW);
+        assert!(src == WINDOW || (self.previous.is_some() && src == SECOND));
         self.primed = true;
         self.preparations += 1;
     }
@@ -396,7 +419,7 @@ impl Desktop for Mock {
     }
 
     fn stream(&mut self, src: Source, id: u64, v: Video) -> Live {
-        assert_eq!(src, WINDOW);
+        assert!(src == WINDOW || (self.previous.is_some() && src == SECOND));
         if std::mem::take(&mut self.primed) {
             self.reused += 1;
         }
@@ -407,12 +430,12 @@ impl Desktop for Mock {
     }
 
     fn end_drag(&mut self, src: Source) {
-        assert_eq!(src, WINDOW);
+        assert!(src == WINDOW || (self.previous.is_some() && src == SECOND));
         self.motion = None;
     }
 
     fn place(&mut self, src: Source, mut r: Rect, mode: Placement) -> bool {
-        assert_eq!(src, WINDOW);
+        assert!(src == WINDOW || (self.previous.is_some() && src == SECOND));
         if mode == Placement::Restore {
             self.source_mini = false;
         }
@@ -423,6 +446,10 @@ impl Desktop for Mock {
             r.h = r.h.max(min.y);
         }
         self.moves.push((r, mode));
+        if src == WINDOW && self.previous.is_some() {
+            self.previous = Some(r);
+            return true;
+        }
         if self.foreground.is_none() {
             return false;
         }
@@ -438,27 +465,43 @@ impl Desktop for Mock {
     }
 
     fn target(&mut self, src: Source, p: Point, held: u8, i: Option<&Input>) -> bool {
-        assert_eq!(src, WINDOW);
+        assert!(src == WINDOW || (self.previous.is_some() && src == SECOND));
         assert!(self.foreground.is_some_and(|r| r.at(0, 0).contains(p)));
+        self.target_windows.push(src);
         self.targets.push((p, held, i.cloned()));
         true
     }
 
     fn forget(&mut self, src: Source) {
-        assert_eq!(src, WINDOW);
+        assert!(src == WINDOW || (self.previous.is_some() && src == SECOND));
     }
 
     fn hover(&mut self, src: Source, p: Point) {
-        assert_eq!(src, WINDOW);
+        assert!(src == WINDOW || (self.previous.is_some() && src == SECOND));
         self.hover_events.push(Some(p));
     }
 
     fn hover_state(&mut self, src: Source, keep: bool) {
-        assert_eq!(src, WINDOW);
+        assert!(src == WINDOW || (self.previous.is_some() && src == SECOND));
         if keep {
             self.renewals += 1
         } else {
             self.hover_events.push(None)
+        }
+    }
+
+    fn select_view(&mut self, id: u64) {
+        if self.selected == id {
+            return;
+        }
+        if let Some((r, phase)) = self.visible.take() {
+            self.surfaces.insert(self.selected, (r, phase, self.frames));
+        }
+        self.frames = 0;
+        self.selected = id;
+        if let Some((r, phase, count)) = self.surfaces.remove(&id) {
+            self.visible = Some((r, phase));
+            self.frames = count;
         }
     }
 
@@ -495,6 +538,23 @@ impl Desktop for Mock {
 }
 
 type Client = Session<Mock>;
+impl Client {
+    fn single(&self) -> service::WindowInfo {
+        let mut list = self.window_list();
+        assert_eq!(list.len(), 1);
+        list.pop().unwrap()
+    }
+    fn single_command(&mut self, action: WindowAction) {
+        let outgoing = matches!(action, WindowAction::Recall);
+        let id = self
+            .window_list()
+            .into_iter()
+            .find(|w| w.outgoing == outgoing)
+            .unwrap()
+            .id;
+        self.command(Command::Window(id, action));
+    }
+}
 struct Pair {
     a: Client,
     b: Client,
@@ -504,6 +564,7 @@ impl Pair {
     fn new(mac: bool, edge: Edge) -> Self {
         let (a, b) = paired();
         let layout = Layout {
+            options: Default::default(),
             mac: if mac { edge.opposite() } else { edge },
             revision: 41,
         };
@@ -633,6 +694,7 @@ impl Pair {
 
 fn event(view: bool, kind: i32, a: i32, b: i32, p: Point, text: &str) -> NativeEvent {
     NativeEvent {
+        transfer: None,
         view,
         kind,
         a,

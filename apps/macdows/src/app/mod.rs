@@ -3,7 +3,9 @@
 mod cli;
 #[cfg(windows)]
 mod extension;
+mod language;
 mod layout;
+use language::Language;
 #[cfg(target_os = "macos")]
 mod self_test;
 mod ui;
@@ -76,7 +78,17 @@ pub fn run() -> std::process::ExitCode {
 }
 
 type Connecting = Receiver<Result<Link, String>>;
+#[derive(Default, Copy, Clone, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Home,
+    Settings,
+    Windows,
+}
+
 struct App {
+    page: Page,
+    language: Language,
     #[cfg(windows)]
     missing: Option<Vec<recovery::Candidate>>,
     discovery: Receiver<Ipv4Addr>,
@@ -103,7 +115,7 @@ impl App {
         let mut msg = String::new();
         let incoming = if MAC {
             wire::listen()
-                .map_err(|e| msg = format!("端口不可用，检查是否已经打开 Macdows。{e}"))
+                .map_err(|_| msg = "端口不可用，检查是否已经打开 Macdows。".into())
                 .ok()
         } else {
             None
@@ -111,6 +123,8 @@ impl App {
         Self {
             #[cfg(windows)]
             missing: None,
+            page: Page::Home,
+            language: Language::load(),
             discovery: wire::discover(),
             found: vec![],
             addr: String::new(),
@@ -145,6 +159,9 @@ impl App {
         self.service = None;
         #[cfg(windows)]
         self.extension.end();
+        if self.page == Page::Windows {
+            self.page = Page::Home;
+        }
         self.status = None;
         self.note(s);
     }
@@ -170,7 +187,13 @@ impl App {
             return;
         }
         self.layout = layout::update(self.layout, edge);
-        layout::save(self.layout);
+        self.publish_settings();
+    }
+
+    fn publish_settings(&mut self) {
+        if !layout::save(self.layout) {
+            self.note("设置未能保存。");
+        }
         self.command(Command::Layout(self.layout));
     }
 
@@ -214,6 +237,7 @@ impl App {
             self.pending = None;
             match result {
                 Ok(link) if self.link.is_none() && !self.paired() => {
+                    self.page = Page::Home;
                     self.link = Some(link);
                     self.msg.clear();
                     ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(
@@ -241,7 +265,9 @@ impl App {
             if let Some(s) = service.snapshot() {
                 if s.layout.revision >= self.layout.revision && s.layout != self.layout {
                     self.layout = s.layout;
-                    layout::save(self.layout);
+                    if !layout::save(self.layout) {
+                        self.note("设置未能保存。");
+                    }
                 }
                 if let Some((stamp, n)) = s.notice
                     && stamp > self.notice
@@ -260,6 +286,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.page = Page::Home;
             self.command(Command::Local);
         }
         self.draw(ctx);

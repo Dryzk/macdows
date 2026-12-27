@@ -26,8 +26,9 @@ pub mod service;
 #[cfg(test)]
 mod tests;
 mod transfer;
+mod windows;
 
-pub use service::{Activity, Command, Status};
+pub use service::{Activity, Command, Status, WindowAction};
 use transfer::*;
 
 // Opt-in support diagnostics. Only fixed transition names and elapsed times
@@ -174,6 +175,10 @@ pub(crate) struct Session<D: Desktop> {
     checked: Instant,
     checked_lock: Instant,
     notice: Option<(Instant, &'static str)>,
+    // Keep the interaction targets hot. Other windows have independent
+    // capture, geometry, minimization, caret and rendering state.
+    other_sources: Vec<Outgoing<D::Feed>>,
+    other_views: Vec<Portal>,
     out: Option<Outgoing<D::Feed>>,
     view: Option<Portal>,
     probe: Option<Probe>,
@@ -184,6 +189,7 @@ pub(crate) struct Session<D: Desktop> {
 impl<D: Desktop> Session<D> {
     pub(crate) fn new(d: D, link: Link, layout: Layout, mac: bool) -> Self {
         let here = Display::read(&d);
+        link.video.set_fps(layout.options.fps);
         let session = Self {
             last_buttons: d.sample().1,
             seam_release: None,
@@ -206,6 +212,8 @@ impl<D: Desktop> Session<D> {
             checked: Instant::now(),
             checked_lock: Instant::now() - Duration::from_secs(1),
             notice: None,
+            other_sources: Vec::new(),
+            other_views: Vec::new(),
             out: None,
             view: None,
             probe: None,
@@ -253,10 +261,7 @@ impl<D: Desktop> Session<D> {
             native_pointer: matches!(self.role,Role::Drive(d) if d.direct.is_some()),
             peer_video: self.peer.is_some_and(|p| p.video),
             layout: self.layout,
-            sending: self.out.as_ref().map(|o| o.title.clone()),
-            receiving: self.view.as_ref().map(|v| v.title.clone()),
-            minimized: self.view.as_ref().is_some_and(|v| v.minimized),
-            zoomed: self.view.as_ref().is_some_and(|v| v.zoomed()),
+            windows: self.window_list(),
             notice: self
                 .notice
                 .filter(|(t, _)| t.elapsed() < Duration::from_secs(7)),
@@ -283,10 +288,18 @@ impl<D: Desktop> Session<D> {
 
     fn command(&mut self, c: Command) {
         match c {
+            Command::Window(id, action) => self.window_command(id, action),
             Command::Layout(l) => {
+                if !l.options.valid() {
+                    return;
+                }
+                self.link.video.set_fps(l.options.fps);
                 let same_edge = l.mac == self.layout.mac;
                 if self.layout.mac != l.mac {
                     self.stop_motion(true);
+                }
+                if same_edge && self.ready() {
+                    self.peer_ready = Some(l);
                 }
                 self.layout = l;
                 self.waiting = Instant::now();
@@ -294,18 +307,6 @@ impl<D: Desktop> Session<D> {
                 self.send(Msg::Layout(l));
                 if same_edge && self.arranged.is_some() {
                     self.send(Msg::Prepared(l));
-                }
-            }
-            Command::Recall => {
-                if let Some(id) = self.out.as_ref().map(|o| o.id) {
-                    self.end(id, None, true);
-                }
-            }
-            Command::Reveal => self.reveal(),
-            Command::Zoom => self.zoom(),
-            Command::Return => {
-                if let Some(id) = self.view.as_ref().map(|v| v.id) {
-                    self.end(id, None, true);
                 }
             }
             Command::Local => self.stop_motion(true),
@@ -447,15 +448,20 @@ impl<D: Desktop> Session<D> {
     }
 
     fn merge(&mut self, layout: Layout) {
+        if !layout.options.valid() {
+            return;
+        }
         if layout.revision > self.layout.revision
-            || (layout.revision == self.layout.revision
-                && self.mac
-                && self.layout.mac != layout.mac)
+            || (layout.revision == self.layout.revision && self.mac && self.layout != layout)
         {
             if self.layout.mac != layout.mac {
                 self.stop_motion(true);
             }
             let same_edge = layout.mac == self.layout.mac;
+            if same_edge && self.ready() {
+                self.peer_ready = Some(layout);
+            }
+            self.link.video.set_fps(layout.options.fps);
             self.layout = layout;
             self.waiting = Instant::now();
             if same_edge && self.arranged.is_some() {
@@ -504,8 +510,12 @@ impl<D: Desktop> Session<D> {
 
     fn reset(&mut self) {
         self.stop_motion(true);
-        self.command(Command::Recall);
-        self.command(Command::Return);
+        while let Some(src) = &self.out {
+            self.end(src.id, None, true);
+        }
+        while let Some(view) = &self.view {
+            self.end(view.id, None, true);
+        }
     }
 }
 

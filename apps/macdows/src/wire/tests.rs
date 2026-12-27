@@ -73,6 +73,45 @@ fn image(w: usize, h: usize, seed: usize) -> Vec<u8> {
 }
 
 #[test]
+fn interleaved_deltas_never_reuse_a_sibling_frame() {
+    let pool = frames::Incoming::default();
+    let mut encoders = [Encoder::default(), Encoder::default()];
+    let (w, h) = (200, 100);
+    for step in 0..4 {
+        for (i, enc) in encoders.iter_mut().enumerate() {
+            let id = 1 + 2 * i as u64;
+            let base = if i == 0 { 36 } else { 208 };
+            let mut bytes = vec![base; w * h * 4];
+            for pixel in bytes.as_chunks_mut::<4>().0 {
+                pixel[3] = 255;
+            }
+            bytes[1000..1200].fill(45 + step);
+            let packet = enc
+                .encode(&Shot {
+                    bytes: &bytes,
+                    w,
+                    h,
+                    stride: w * 4,
+                })
+                .unwrap()
+                .unwrap();
+            assert!(pool.decode(id, &packet));
+        }
+        if step == 2 {
+            continue;
+        }
+        for id in [3, 1] {
+            let f = pool.take(id).unwrap();
+            assert_eq!(f.pixels[0], if id == 1 { 36 } else { 208 });
+            assert_eq!(f.pixels[1000], 45 + step);
+        }
+    }
+    pool.retire(1);
+    assert!(pool.decode(1, &[]));
+    assert!(pool.take(1).is_none());
+}
+
+#[test]
 fn interleaves_small_commands_and_full_images() {
     let (a, b) = paired();
     // Keep the synthetic keyframe larger than a full media fragment.

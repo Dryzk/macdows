@@ -101,6 +101,7 @@ pub trait Desktop {
         None
     }
 
+    fn select_view(&mut self, _id: u64) {}
     fn grab(&mut self) -> bool;
     fn continuous_pointer(&self) -> bool {
         false
@@ -172,7 +173,7 @@ pub trait Desktop {
         true
     }
 
-    fn protected(&mut self) -> bool {
+    fn protected(&mut self, _src: Source) -> bool {
         true
     }
 
@@ -236,7 +237,7 @@ pub struct System {
     #[cfg(target_os = "macos")]
     prepared: Option<PreparedCapture>,
     #[cfg(windows)]
-    guard: Option<recovery::Guard>,
+    guards: Vec<(Source, recovery::Guard)>,
 }
 
 impl System {
@@ -247,7 +248,7 @@ impl System {
             #[cfg(target_os = "macos")]
             prepared: None,
             #[cfg(windows)]
-            guard: None,
+            guards: Vec::new(),
         }
     }
 }
@@ -312,6 +313,10 @@ impl Desktop for System {
     #[cfg(windows)]
     fn view_motion(&self, age: Duration) -> Option<bool> {
         native::view_motion(age)
+    }
+
+    fn select_view(&mut self, id: u64) {
+        native::select_view(id)
     }
 
     fn grab(&mut self) -> bool {
@@ -453,8 +458,14 @@ impl Desktop for System {
 
     #[cfg(windows)]
     fn protect(&mut self, src: Source, home: Rect) -> bool {
-        self.guard = recovery::Guard::start(src, home);
-        self.guard.is_some()
+        if self.guards.iter().any(|(s, _)| *s == src) {
+            return self.protected(src);
+        }
+        let Some(guard) = recovery::Guard::start(src, home) else {
+            return false;
+        };
+        self.guards.push((src, guard));
+        true
     }
 
     #[cfg(target_os = "macos")]
@@ -464,8 +475,10 @@ impl Desktop for System {
     }
 
     #[cfg(windows)]
-    fn protected(&mut self) -> bool {
-        self.guard.as_mut().is_some_and(|g| g.running())
+    fn protected(&mut self, src: Source) -> bool {
+        self.guards
+            .iter_mut()
+            .any(|(s, g)| *s == src && g.running())
     }
 
     fn end_drag(&mut self, src: Source) {
@@ -502,7 +515,7 @@ impl Desktop for System {
         src.forget();
         #[cfg(windows)]
         {
-            self.guard.take();
+            self.guards.retain(|(s, _)| *s != src);
         }
     }
 

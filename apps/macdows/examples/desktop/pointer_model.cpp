@@ -189,6 +189,10 @@ void md_shortcut(int, int) {
 #define CreateSyntheticPointerDevice(...) ((HSYNTHETICPOINTERDEVICE)(uintptr_t)(++penCount))
 #define DestroySyntheticPointerDevice(...) ((void)0)
 #define InjectSyntheticPointerInput touch
+
+void exposeSource(MdSource, POINT, MdRect) {
+}
+
 #include "../../src/native/windows/pointer.hpp"
 
 int md_pad_owns_source(MdSource s) {

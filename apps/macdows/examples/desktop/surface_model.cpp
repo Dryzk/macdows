@@ -198,6 +198,8 @@ BOOL toScreen(HWND, LPPOINT) {
 }
 } // namespace model
 
+static int expectedViewer = MD_VIEW;
+
 void md_emit(int which, int kind, int value, int, int, int, const char *valueText) {
     if (kind == MD_TEXT) {
         assert(which == MD_VIEW && valueText && std::string(valueText) == "窗口🙂");
@@ -205,7 +207,7 @@ void md_emit(int which, int kind, int value, int, int, int, const char *valueTex
     } else if (kind == MD_PHYSICAL || kind == MD_PAUSE_KEYS)
         assert(which == MD_PAD);
     else
-        assert(which == MD_VIEW);
+        assert(which == expectedViewer);
     model::events.push_back({kind, value});
 }
 
@@ -294,16 +296,16 @@ MdScreen md_display() {
 static void testButtonOrigin() {
     using namespace model;
     const LPARAM point = MAKELPARAM(170, 125);
-    assert(st.phase == MD_WINDOW && !captured && events.empty());
+    assert(surface->phase == MD_WINDOW && !captured && events.empty());
     for (auto marker : {LPARAM(0), LPARAM(MD_OWN_POINTER), LPARAM(33)}) {
         extra = marker;
         int expected = marker == MD_OWN_POINTER ? MD_RELAY_BUTTON : MD_BUTTON;
         for (auto down : {WM_LBUTTONDOWN, WM_LBUTTONDBLCLK, WM_RBUTTONDOWN, WM_MBUTTONDOWN}) {
             int index = (down - WM_LBUTTONDOWN) / 3;
             windowProc(viewer, down, 0, point);
-            assert(captured == viewer && st.held == (1 << index));
+            assert(captured == viewer && surface->held == (1 << index));
             windowProc(viewer, WM_LBUTTONUP + 3 * index, 0, point);
-            assert(!captured && !st.held && events.size() == 2);
+            assert(!captured && !surface->held && events.size() == 2);
             for (auto e : events)
                 assert(e.kind == expected && e.value == index);
             events.clear();
@@ -399,21 +401,21 @@ static void testViewerIme() {
     md_view_caret({30, 142, 1, 26});
     assert(caretSize == 26 && systemCaret.x == 30 && systemCaret.y == 142);
     windowProc(viewer, WM_IME_NOTIFY, IMN_OPENCANDIDATE, 0);
-    assert(st.composing && composingAt.x == 30 && composingAt.y == 142 && candidatesAt.y == 168);
+    assert(surface->composing && composingAt.x == 30 && composingAt.y == 142 && candidatesAt.y == 168);
     md_view_caret({-1, 32, 1, 9});
     md_view_caret({8000, 84, 1, 21});
     assert(candidatesAt.y == 168 && candidatesAt.x == 30);
     windowProc(viewer, WM_IME_COMPOSITION, 0, GCS_COMPSTR);
-    assert(st.composing && !committed && events.empty());
+    assert(surface->composing && !committed && events.empty());
     assert(!windowProc(viewer, WM_IME_COMPOSITION, 0, GCS_RESULTSTR));
     windowProc(viewer, WM_IME_ENDCOMPOSITION, 0, 0);
-    assert(!st.composing && committed == 1 && events.size() == 1);
+    assert(!surface->composing && committed == 1 && events.size() == 1);
     windowProc(viewer, WM_IME_STARTCOMPOSITION, 0, 0);
     focus = nullptr;
     windowProc(viewer, WM_KILLFOCUS, 0, 0);
-    assert(!md_view_focused() && !st.composing && discarded == 1);
+    assert(!md_view_focused() && !surface->composing && discarded == 1);
     md_view_caret({129, 20, 1, 23});
-    assert(!caretSize && st.insertion.x == 30 && st.insertion.y == 142);
+    assert(!caretSize && surface->insertion.x == 30 && surface->insertion.y == 142);
     windowProc(viewer, WM_IME_COMPOSITION, 0, GCS_RESULTSTR);
     windowProc(viewer, WM_CHAR, 'x', 0);
     foreground = pad;
@@ -559,7 +561,7 @@ static void testDelayedKeyboard() {
 
 int main() {
     using namespace model;
-    st.view = viewer;
+    surface->view = viewer;
     const char *title = "Blank";
     md_view_position({-300, 55, 700, 460}, MD_TRANSIT, title);
     assert(visible && topmost && !front && !raised && full == 1);
@@ -569,7 +571,7 @@ int main() {
         md_view_position({i - 300, 55, 700, 460}, MD_TRANSIT, title);
     assert(fast == 256 && full == 1 && titles == 1 && current.x == -44);
     md_view_position({180, 55, 700, 460}, MD_DROP, title);
-    assert(!topmost && st.phase == MD_WINDOW && raised == 1 && front == 1 && full == 2);
+    assert(!topmost && surface->phase == MD_WINDOW && raised == 1 && front == 1 && full == 2);
     for (int i = 1; i <= 256; i++)
         md_view_position({i + 180, 55, 700, 460}, MD_WINDOW, title);
     assert(fast == 512 && raised == 1 && front == 1 && titles == 1);
@@ -586,11 +588,12 @@ int main() {
     md_view_pixels(frame, 2, 2);
     frame[0] = 95;
     md_view_pixels(frame, 2, 2);
-    assert(st.renderer.minimized.size() == sizeof(frame) && st.renderer.minimized.front() == 95);
+    assert(surface->renderer.minimized.size() == sizeof(frame) &&
+           surface->renderer.minimized.front() == 95);
     assert(windowProc(viewer, WM_SYSCOMMAND, SC_MAXIMIZE, 0) == 0);
     assert(events.size() == 2 && events[1].kind == MD_ZOOM && events[1].value == 1);
     md_view_position({0, 0, 2560, 1380}, MD_DROP, title);
-    assert(!minimized && wakes == 1 && !st.iconic && st.renderer.minimized.empty());
+    assert(!minimized && wakes == 1 && !surface->iconic && surface->renderer.minimized.empty());
     assert(windowProc(viewer, WM_SYSCOMMAND, SC_RESTORE, 0) == 0);
     assert(events.size() == 3 && events.back().kind == MD_ZOOM && events.back().value == 2);
     md_view_minimize();
@@ -609,4 +612,17 @@ int main() {
     testDirectKeyboard();
     testInitialKeyboard();
     testDelayedKeyboard();
+
+    // A nested message may belong to a sibling HWND. Its event must carry
+    // its own transfer number and must not change the caller's selection.
+    HWND sibling = reinterpret_cast<HWND>(uintptr_t(0x7070));
+    windows[8].view = sibling;
+    windows[8].token = 8;
+    expectedViewer = 8;
+    auto *selected = surface;
+    assert(windowProc(sibling, WM_CLOSE, 0, 0) == 0);
+    assert(events.back().kind == MD_DISMISS && surface == selected);
+    expectedViewer = MD_VIEW;
+    windows.erase(8);
+    printf("Win viewer: sibling events retain their own token and restore selection\n");
 }

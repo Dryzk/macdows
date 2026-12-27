@@ -7,13 +7,18 @@
 #include <oleacc.h>
 #include <algorithm>
 #include <atomic>
+#include <mutex>
+#include <unordered_set>
+#include <unordered_map>
 #include "owned_windows.hpp"
 #include <string>
 #include <cwchar>
 #include <vector>
 
 namespace {
-std::atomic<uint64_t> placedSource{};
+// Capture workers also verify membership before sampling caret geometry.
+std::mutex placedLock;
+std::unordered_set<uint64_t> placedSources;
 
 uint64_t identity(MdSource s) {
     return (uint64_t(s.pid) << 32) | s.window;
@@ -85,6 +90,22 @@ struct Route {
 };
 
 thread_local Route route;
+thread_local uint64_t activeRoute{};
+thread_local std::unordered_map<uint64_t, Route> savedRoutes;
+
+// Hover can visit another exported HWND while a text field is editing.
+// Preserve each window's verified keyboard target across these visits.
+void selectRoute(MdSource s, HWND root) {
+    auto key = identity(s);
+    if (key == activeRoute && route.root == root)
+        return;
+    if (activeRoute && route.root && savedRoutes.size() < 6)
+        savedRoutes[activeRoute] = route;
+    activeRoute = key;
+    auto prior = savedRoutes.extract(key);
+    route = (!prior.empty() && prior.mapped().root == root) ? prior.mapped() : Route{};
+    route.root = root;
+}
 
 UINT winKey(int v) {
     if (v >= 0x20 && v <= 0x7e)
@@ -296,7 +317,16 @@ static bool restoreWindow(HWND h, MdRect r, bool background = false) {
 }
 
 int md_display_source(MdSource s) {
-    return s.pid && s.window && placedSource.load() == identity(s);
+    std::lock_guard lock(placedLock);
+    return s.pid && s.window && placedSources.contains(identity(s));
+}
+
+static void setPlaced(MdSource s, bool present) {
+    std::lock_guard lock(placedLock);
+    if (present)
+        placedSources.insert(identity(s));
+    else
+        placedSources.erase(identity(s));
 }
 
 int md_place(MdSource s, MdRect r, int mode) {
@@ -304,7 +334,7 @@ int md_place(MdSource s, MdRect r, int mode) {
     if (!h)
         return 0;
     if (mode == MD_RESTORE || mode == MD_FOLLOW)
-        placedSource.store(0);
+        setPlaced(s, false);
     if (mode == MD_RESTORE)
         return restoreWindow(h, r);
     if (IsIconic(h))
@@ -360,8 +390,25 @@ int md_place(MdSource s, MdRect r, int mode) {
                       y + raw.top - visible.top, width, height, flags))
         return 0;
     if (live && mode == MD_PARK)
-        placedSource.store(identity(s));
+        setPlaced(s, true);
     return 1;
+}
+
+// On the leased display, bring forward only a source covered by another
+// transferred window. Never displace an unrelated app or its dialog.
+static void exposeSource(MdSource s, POINT at, MdRect slot) {
+    if (!md_display_source(s) || at.x < slot.x || at.y < slot.y || at.x >= slot.x + slot.w ||
+        at.y >= slot.y + slot.h)
+        return;
+    HWND root = checked(s), top = GetAncestor(WindowFromPoint(at), GA_ROOT);
+    if (!root || !top || top == root || IsIconic(root))
+        return;
+    DWORD pid{};
+    GetWindowThreadProcessId(top, &pid);
+    auto r = bounds(root);
+    if (md_display_source({(uint32_t)(uintptr_t)top, pid}) && PtInRect(&r, at) && md_unlocked())
+        SetWindowPos(root, HWND_TOP, 0, 0, 0, 0,
+                     SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
 }
 
 #include "controls.hpp"
@@ -465,10 +512,7 @@ void md_remember_focus(MdSource s) {
     if (!root || GetForegroundWindow() != root)
         return;
     edit::browser.acquired(s);
-    if (route.root != root) {
-        route = {};
-        route.root = root;
-    }
+    selectRoute(s, root);
     HWND content = controls::bridge.keyboardRoot(root);
     GUITHREADINFO g{sizeof(g)};
     route.keyboardRoot = content;
@@ -483,6 +527,8 @@ void md_remember_focus(MdSource s) {
 // focus from that handoff is eligible. The desktop focus stays on the pad.
 void md_resume_edit(MdSource s) {
     auto root = checked(s);
+    if (root)
+        selectRoute(s, root);
     if (root && route.root == root && route.keyboardRoot == root && route.keyboard &&
         md_pad_owns_source(s))
         edit::browser.ready(s, root, route.keyboard);
@@ -492,10 +538,7 @@ int md_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, const c
     HWND root = checked(s);
     if (!root || !IsWindowVisible(root) || IsIconic(root))
         return 0;
-    if (route.root != root) {
-        route = {};
-        route.root = root;
-    }
+    selectRoute(s, root);
     RECT r = bounds(root);
     const bool pointer = kind == MD_MOVE || kind == MD_BUTTON || kind == MD_SCROLL;
     if (pointer && (pos.x < 0 || pos.y < 0 || pos.x >= r.right - r.left || pos.y >= r.bottom - r.top))
@@ -505,6 +548,8 @@ int md_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, const c
         md_interacting(s);
     MdRect aux{};
     bool live = md_windows_slot(&aux) != 0;
+    if (live && pointer && !route.grab)
+        exposeSource(s, p, aux);
     int handled = -1;
     bool projected = route.projected && route.grab && pointer;
     if (projected &&
@@ -682,11 +727,13 @@ int md_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, const c
 void md_forget(MdSource s) {
     md_end_edit(s);
     if (md_display_source(s))
-        placedSource.store(0);
-    extension::cancel();
-    md_interacting({});
-    controls::bridge.clear();
-    if (route.root == checked(s)) {
+        setPlaced(s, false);
+    savedRoutes.erase(identity(s));
+    if (activeRoute == identity(s)) {
+        activeRoute = 0;
+        extension::cancel();
+        md_interacting({});
+        controls::bridge.clear();
         if (owned(route.root, route.grab))
             PostMessageW(route.grab, WM_CANCELMODE, 0, 0);
         route = {};

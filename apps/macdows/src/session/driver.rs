@@ -79,7 +79,6 @@ impl<D: Desktop> Session<D> {
             && self.gesture.is_none()
             && self.probe.is_none()
             && at_seam
-            && self.out.is_none()
         {
             self.catch_native_move(raw);
         }

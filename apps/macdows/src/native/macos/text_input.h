@@ -1,6 +1,7 @@
 // Input context for an imported window. Only locally composed text exists
 // here. There is no access to the source document or its surrounding text.
 @interface MDTextSurface : NSView <NSTextInputClient>
+@property int transferToken;
 @property(copy) NSString *marked;
 @property NSRange selection;
 @property NSPoint insertion;
@@ -88,7 +89,7 @@ static NSString *plainText(id string) {
     [self unmarkText];
     if (!self.canCompose || !s.length || s.length > 256)
         return;
-    md_emit(MD_VIEW, MD_TEXT, 0, 0, 0, 0, s.UTF8String);
+    md_emit(self.transferToken ?: MD_VIEW, MD_TEXT, 0, 0, 0, 0, s.UTF8String);
 }
 
 - (void)doCommandBySelector:(SEL)selector {
@@ -112,7 +113,7 @@ static NSString *plainText(id string) {
     else if (selector == @selector(moveDown:))
         code = 40;
     if (code)
-        md_emit(MD_VIEW, MD_KEY, 256 + code, 0, 0, 0, NULL);
+        md_emit(self.transferToken ?: MD_VIEW, MD_KEY, 256 + code, 0, 0, 0, NULL);
 }
 
 - (void)setMarkedText:(id)string
@@ -206,4 +207,3 @@ static NSString *plainText(id string) {
 }
 
 @end
-static MDTextSurface *textView;

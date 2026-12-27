@@ -8,7 +8,7 @@ pub(super) fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
 
 pub(super) fn text(ui: &Ui, at: Pos2, align: Align2, s: impl AsRef<str>, size: f32, color: C) {
     ui.painter()
-        .text(at, align, s.as_ref(), Font::proportional(size), color);
+        .text(at, align, tr(s.as_ref()), Font::proportional(size), color);
 }
 
 pub(super) fn label(ui: &Ui, x: f32, y: f32, s: impl AsRef<str>, size: f32, color: C) {
@@ -171,7 +171,7 @@ fn device(ui: &Ui, x: f32, y: f32, mac: bool, local: bool, active: bool) {
         x,
         if mac { y + 28. } else { y + 37. },
         if local {
-            format!("{name}  ·  本机")
+            format!("{name}  ·  {}", tr("本机"))
         } else {
             name.into()
         },
@@ -262,7 +262,7 @@ pub(super) fn vertical(ui: &Ui, x: f32, y: f32, mac_top: bool, remote: bool) {
             cx + 78.,
             cy,
             if local {
-                format!("{name}  ·  本机")
+                format!("{name}  ·  {}", tr("本机"))
             } else {
                 name.into()
             },

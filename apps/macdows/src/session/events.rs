@@ -42,7 +42,7 @@ impl<D: Desktop> Session<D> {
             return;
         }
         if e.view {
-            self.view_event(e);
+            self.native_view_event(e);
             return;
         }
         if let Role::Drive(mut a) = self.role {

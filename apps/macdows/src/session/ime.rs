@@ -70,7 +70,7 @@ impl<D: Desktop> Session<D> {
 
     pub(super) fn cancel_view_keys(&mut self) {
         if let Role::Guest(mut g) = self.role
-            && matches!(g.keyboard, Target::View(_))
+            && matches!(g.keyboard, Target::View(id) if self.view.as_ref().is_some_and(|v|v.id==id))
         {
             self.block_keys(&mut g);
             self.role = Role::Guest(g);

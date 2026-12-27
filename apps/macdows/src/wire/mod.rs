@@ -3,6 +3,7 @@
 
 mod discovery;
 mod feedback;
+mod frames;
 mod motion;
 mod protocol;
 #[cfg(test)]
@@ -19,7 +20,7 @@ use std::{
     net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     thread,
@@ -30,8 +31,8 @@ use std::{
 const PORT: u16 = 45967;
 #[cfg(test)]
 const PORT: u16 = 45969;
-const PROBE: &[u8] = b"macdows/discover/10";
-const ANSWER: &[u8] = b"macdows/mac/10";
+const PROBE: &[u8] = b"macdows/discover/11";
+const ANSWER: &[u8] = b"macdows/mac/11";
 const FRAGMENT: usize = 32 * 1024;
 const CONTROL: u8 = 1;
 const START: u8 = 2;
@@ -83,14 +84,21 @@ enum Out {
     Credit,
 }
 
-type Incoming = Arc<Mutex<Option<(u64, Frame)>>>;
+use frames::Incoming;
 #[derive(Clone)]
 pub struct Video {
     pending: Feedback,
+    fps: Arc<AtomicU8>,
     queue: SyncSender<Out>,
 }
 
 impl Video {
+    pub fn fps(&self) -> u8 {
+        self.fps.load(Ordering::Relaxed)
+    }
+    pub fn set_fps(&self, fps: u8) {
+        self.fps.store(fps.clamp(30, 60), Ordering::Relaxed);
+    }
     pub fn ready(&self) -> bool {
         self.pending.ready()
     }
@@ -107,7 +115,7 @@ impl Video {
         if packet.is_empty() || packet.len() > MAX_BODY || id == 0 {
             return false;
         }
-        self.pending.enqueue(&self.queue, Out::Frame(id, packet))
+        self.pending.send_frame(&self.queue, Out::Frame(id, packet))
     }
 }
 
@@ -315,7 +323,7 @@ pub struct Link {
     pub sent: bool,
     pub agreed: bool,
     approved: Arc<AtomicBool>,
-    pub incoming: Incoming,
+    incoming: Incoming,
     pub video: Video,
     commands: SyncSender<Out>,
     sockets: Arc<Duplex>,
@@ -327,7 +335,7 @@ impl Link {
     }
 
     fn open(socket: TcpStream, listener: Option<&TcpListener>) -> Result<Self> {
-        Self::open_with_context(socket, listener, b"macdows-pair-v10")
+        Self::open_with_context(socket, listener, b"macdows-pair-v11")
     }
 
     pub(crate) fn open_with_context(
@@ -372,6 +380,7 @@ impl Link {
             wake: wake.clone(),
             commands: commands.clone(),
             video: Video {
+                fps: Arc::new(AtomicU8::new(60)),
                 queue: uploads,
                 pending: pending.clone(),
             },
@@ -403,24 +412,9 @@ impl Link {
             });
         }
         thread::spawn(move || {
-            let mut decoder = Decoder::default();
-            let mut stream = 0;
             while let Ok((id, packet)) = frames.recv() {
-                if id != stream {
-                    decoder = Decoder::default();
-                    stream = id;
-                }
-                let Some(mut frame) = decoder.decode(&packet) else {
+                if !incoming.decode(id, &packet) {
                     break;
-                };
-                {
-                    let mut slot = incoming.lock().unwrap();
-                    // A skipped patch is already present in the CPU canvas.
-                    // Upload the complete canvas to recover the GPU copy.
-                    if slot.is_some() {
-                        frame.dirty = None;
-                    }
-                    *slot = Some((id, frame));
                 }
                 notify(&wake);
                 if commands.try_send(Out::Credit).is_err() {
@@ -457,17 +451,16 @@ impl Link {
     }
 
     pub fn frame_for(&self, id: u64) -> Option<Frame> {
-        let mut frame = self.incoming.lock().unwrap();
-        if frame.as_ref().is_some_and(|(n, _)| *n == id) {
-            frame.take().map(|(_, f)| f)
-        } else {
-            None
-        }
+        self.incoming.take(id)
+    }
+
+    pub fn forget_frame(&self, id: u64) {
+        self.incoming.retire(id);
     }
 
     #[cfg(test)]
     pub fn take_frame(&self) -> Option<(u64, Frame)> {
-        self.incoming.lock().unwrap().take()
+        self.incoming.take_any()
     }
 }
 

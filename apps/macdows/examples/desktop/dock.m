@@ -57,7 +57,7 @@ static BOOL checkDock(void) {
     MdRect second = {220, 200, 420, 240};
     md_view_position(first, MD_DROP, "Macdows Dock A");
     pump(0.35);
-    MDPanel *original = view;
+    MDPanel *original = selectedSurface->view;
     if (!original.isVisible)
         return NO;
 
@@ -68,7 +68,8 @@ static BOOL checkDock(void) {
         return NO;
     md_view_position(first, MD_DROP, NULL);
     pump(0.8);
-    if (view != original || !view.isVisible || view.isMiniaturized || restores != 1)
+    if (selectedSurface->view != original || !selectedSurface->view.isVisible ||
+        selectedSurface->view.isMiniaturized || restores != 1)
         return NO;
 
     // End the transfer while minimized. Queue the first pixels and position
@@ -82,12 +83,14 @@ static BOOL checkDock(void) {
     md_view_pixels(pixel, 1, 1);
     md_view_position(second, MD_TRANSIT, "Macdows Dock B");
     pump(0.25);
-    if (view == original || !view.isVisible || view.isMiniaturized || !textView.imageLayer.contents)
+    if (selectedSurface->view == original || !selectedSurface->view.isVisible ||
+        selectedSurface->view.isMiniaturized || !selectedSurface->textView.imageLayer.contents)
         return NO;
     md_view_position(second, MD_DROP, NULL);
     pump(0.8);
-    return restores == 1 && miniaturizations == 2 && view.isVisible && !view.isMiniaturized &&
-           !original.isVisible && NSEqualRects(view.frame, nsRect(second));
+    return restores == 1 && miniaturizations == 2 && selectedSurface->view.isVisible &&
+           !selectedSurface->view.isMiniaturized && !original.isVisible &&
+           NSEqualRects(selectedSurface->view.frame, nsRect(second));
 }
 
 int main(void) {

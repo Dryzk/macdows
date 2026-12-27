@@ -2,28 +2,26 @@
 // resample from the original (never the previously sharpened output) into
 // physical backing pixels. A late render cannot replace a newer image.
 #import <CoreImage/CoreImage.h>
-static NSUInteger pictureRevision;
-static id sourcePicture;
 
-static void clearPicture(void) {
-    ++pictureRevision;
-    sourcePicture = nil;
-    textView.imageLayer.contents = nil;
+static void clearPicture(MDSurface *slot) {
+    ++slot->pictureRevision;
+    slot->sourcePicture = nil;
+    slot->textView.imageLayer.contents = nil;
 }
 
-static void stillDetail(void) {
-    NSUInteger revision = ++pictureRevision;
-    if (!sourcePicture || view.phase != MD_WINDOW)
+static void stillDetail(MDSurface *slot) {
+    NSUInteger revision = ++slot->pictureRevision;
+    if (!slot->sourcePicture || slot->view.phase != MD_WINDOW)
         return;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 115 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         @autoreleasepool {
-            if (revision != pictureRevision || !sourcePicture || !view.visible || view.miniaturized ||
-                view.phase != MD_WINDOW)
+            if (revision != slot->pictureRevision || !slot->sourcePicture || !slot->view.visible ||
+                slot->view.miniaturized || slot->view.phase != MD_WINDOW)
                 return;
-            CGFloat density = MAX(view.backingScaleFactor, 1.);
-            int w = (int)round(NSWidth(textView.bounds) * density);
-            int h = (int)round(NSHeight(textView.bounds) * density);
-            CGImageRef image = (__bridge CGImageRef)sourcePicture;
+            CGFloat density = MAX(slot->view.backingScaleFactor, 1.);
+            int w = (int)round(NSWidth(slot->textView.bounds) * density);
+            int h = (int)round(NSHeight(slot->textView.bounds) * density);
+            CGImageRef image = (__bridge CGImageRef)slot->sourcePicture;
             const double sx = (double)w / CGImageGetWidth(image),
                          sy = (double)h / CGImageGetHeight(image);
             if (w < 2 || h < 2 || w > 4096 || h > 4096 || (long long)w * h > 8847360 ||
@@ -34,7 +32,7 @@ static void stillDetail(void) {
             dispatch_once(&once, ^{
                 rendering = dispatch_queue_create("dev.macdows.retina", DISPATCH_QUEUE_SERIAL);
             });
-            id original = sourcePicture;
+            id original = slot->sourcePicture;
             dispatch_async(rendering, ^{
                 @autoreleasepool {
                     static CIContext *ci;
@@ -58,10 +56,11 @@ static void stillDetail(void) {
                     if (!result)
                         return;
                     dispatch_async(dispatch_get_main_queue(), ^{
-                        if (revision == pictureRevision && view.phase == MD_WINDOW && view.visible) {
+                        if (revision == slot->pictureRevision && slot->view.phase == MD_WINDOW &&
+                            slot->view.visible) {
                             [CATransaction begin];
                             [CATransaction setDisableActions:YES];
-                            textView.imageLayer.contents = (__bridge id)result;
+                            slot->textView.imageLayer.contents = (__bridge id)result;
                             [CATransaction commit];
                         }
                         CGImageRelease(result);

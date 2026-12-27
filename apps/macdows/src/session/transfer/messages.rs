@@ -4,19 +4,61 @@ use super::*;
 
 impl<D: Desktop> Session<D> {
     pub(in crate::session) fn window_message(&mut self, m: Msg) {
+        use Msg::*;
+        let transfer = match &m {
+            Place(id, ..)
+            | Presented(id)
+            | ViewBlur(id)
+            | WatchCaret(id, ..)
+            | Caret(id, ..)
+            | Shape(id, ..)
+            | Hover(id, ..)
+            | Point(id, ..)
+            | Resize(id, ..)
+            | Size(id, ..)
+            | SourceMinimized(id, ..)
+            | RestoreSource(id)
+            | MinimizeSource(id)
+            | CloseSource(id)
+            | CloseBlocked(id) => Some(*id),
+            _ => None,
+        };
+        if let Some(id) = transfer {
+            self.visit(id, |s| s.apply_window_message(m));
+        } else {
+            self.apply_window_message(m);
+        }
+    }
+
+    fn apply_window_message(&mut self, m: Msg) {
         match m {
             Msg::Offer { id, title, source } => {
-                if self.view.is_some()
+                if self
+                    .view
+                    .iter()
+                    .chain(&self.other_views)
+                    .any(|v| v.id == id)
+                {
+                    return;
+                }
+                if self.other_views.len() + usize::from(self.view.is_some())
+                    >= self.layout.options.capacity()
                     || !self.other_id(id)
+                    || id >= i32::MAX as u64
                     || !source.valid()
                     || !good_size(source.w, source.h)
                     || title.len() > 768
                     || title.chars().any(|c| c.is_control())
                     || !self.peer.is_some_and(|p| p.video)
                 {
+                    self.link.forget_frame(id);
                     self.send(Msg::Unavailable(id));
                     return;
                 }
+                if let Some(previous) = self.view.take() {
+                    self.other_views.push(previous);
+                }
+                self.d.select_view(id);
                 self.view = Some(Portal {
                     id,
                     title,

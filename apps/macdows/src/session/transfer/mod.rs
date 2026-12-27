@@ -38,6 +38,9 @@ pub(super) struct Outgoing<F> {
 }
 
 impl<F> Outgoing<F> {
+    pub(super) fn asleep(&self) -> bool {
+        self.state.asleep
+    }
     pub(super) fn controller_point(&self, portal: Rect, p: Point) -> Option<Point> {
         (self.detached && self.presented && self.parked).then(|| portal.map(p, self.size.at(0, 0)))
     }

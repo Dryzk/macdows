@@ -148,7 +148,9 @@ int md_next_frame(void *camera, MdPixels *frame);
 void md_close_camera(void *camera);
 
 // Desktop clients create these windows lazily, only after mutual approval.
+void md_language(int english);
 void md_init(void);
+void md_select_view(int token);
 void md_poll(void);
 void md_shutdown(void);
 int md_start_pad(void);

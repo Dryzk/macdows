@@ -92,6 +92,14 @@ impl<D: Desktop> Session<D> {
                 g.pending_shift = None;
                 if down {
                     self.change_input_target(g);
+                    if g.over_view == 0
+                        && let Some(id) = self.hit_portal(p)
+                        && self.view.as_ref().is_some_and(|v| v.id != id)
+                    {
+                        self.release_keys(g);
+                        self.blur_view();
+                        self.select_portal(id);
+                    }
                     if self.on_view(p) || g.over_view != 0 {
                         if let Some(v) = &self.view {
                             g.keyboard = ime::Target::View(v.id);
@@ -120,15 +128,16 @@ impl<D: Desktop> Session<D> {
                     }
                 }
             }
-            Input::Scroll(_, _) if self.on_view(p) => {
-                g.last_motion = Instant::now();
-                g.pending_shift = None;
-                wheel_route("scroll-over-view");
-                self.view_send(p, Some(input));
-            }
             Input::Scroll(_, _) => {
-                wheel_route("scroll-desktop");
-                self.d.input(p, g.injected, Some(&input));
+                if let Some(id) = self.hit_portal(p) {
+                    g.last_motion = Instant::now();
+                    g.pending_shift = None;
+                    wheel_route("scroll-over-view");
+                    self.visit(id, |s| s.view_send(p, Some(input)));
+                } else {
+                    wheel_route("scroll-desktop");
+                    self.d.input(p, g.injected, Some(&input));
+                }
             }
             // A driver cannot submit its own composition. These inputs
             // are only accepted from a viewer via a transfer-scoped Point.
@@ -173,12 +182,12 @@ impl<D: Desktop> Session<D> {
         self.send(Msg::Returned(g.seq, carry));
     }
 
-    pub(super) fn takeover_motion(&self, g: &mut Guest, actual: Point, age: Duration) -> bool {
+    pub(super) fn takeover_motion(&mut self, g: &mut Guest, actual: Point, age: Duration) -> bool {
         if actual.distance(g.actual) <= 2 || actual.distance(g.point) <= 2 {
             g.pending_shift = None;
             return false;
         }
-        if self.mac || !self.on_view(g.point) {
+        if self.mac || self.hit_portal(g.point).is_none() {
             route_event("takeover-motion");
             return true;
         }

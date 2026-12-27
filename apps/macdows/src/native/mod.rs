@@ -131,6 +131,7 @@ unsafe extern "C" {
     fn md_next_frame(cam: *mut c_void, out: *mut Pixels) -> i32;
     fn md_close_camera(cam: *mut c_void);
     fn md_init();
+    fn md_select_view(token: i32);
     fn md_poll();
     fn md_shutdown();
     fn md_start_pad() -> i32;
@@ -412,6 +413,8 @@ impl Drop for Camera {
 
 #[derive(Debug)]
 pub struct NativeEvent {
+    /// None is the control strip or the standalone single-window test host.
+    pub transfer: Option<u64>,
     pub view: bool,
     pub kind: i32,
     pub a: i32,
@@ -439,13 +442,18 @@ unsafe extern "C" fn md_emit(
             .into_owned()
     };
     let Ok(mut q) = QUEUE.lock() else { return };
-    let view = target == 1;
-    if kind == MOVE && q.back().is_some_and(|v| v.view == view && v.kind == MOVE) {
+    let view = target > 0;
+    let transfer = (target > 1).then(|| (target - 1) as u64);
+    if kind == MOVE
+        && q.back()
+            .is_some_and(|v| v.view == view && v.transfer == transfer && v.kind == MOVE)
+    {
         q.pop_back();
     }
     if q.len() >= 512 {
         q.clear();
         q.push_back(NativeEvent {
+            transfer: None,
             view: false,
             kind: WATCHDOG,
             a: 0,
@@ -457,6 +465,7 @@ unsafe extern "C" fn md_emit(
         return;
     }
     q.push_back(NativeEvent {
+        transfer,
         view,
         kind,
         a,
@@ -469,6 +478,13 @@ unsafe extern "C" fn md_emit(
 
 pub fn next_event() -> Option<NativeEvent> {
     QUEUE.lock().ok()?.pop_front()
+}
+
+pub fn select_view(id: u64) {
+    // 0 is the shared controller. 1 is reserved for standalone native tests.
+    if let Ok(token) = i32::try_from(id.saturating_add(1)) {
+        unsafe { md_select_view(token) }
+    }
 }
 
 pub fn init() {

@@ -404,7 +404,10 @@ int md_borrowing_pointer() {
 
 int md_over_source(MdSource s, MdPoint p) {
     MdRect slot{};
-    return md_windows_slot(&slot) && extension::atRoot(checked(s), {p.x, p.y}, slot);
+    if (!md_windows_slot(&slot))
+        return 0;
+    exposeSource(s, {p.x, p.y}, slot);
+    return extension::atRoot(checked(s), {p.x, p.y}, slot);
 }
 
 // The viewer already owns title drags, double clicks, sizing and caption
@@ -458,6 +461,8 @@ int md_local_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, c
             POINT p{r.left + pos.x, r.top + pos.y};
             if (!PtInRect(&r, p))
                 return 0;
+            if (!extension::mouse.buttons)
+                exposeSource(s, p, slot);
             int ret = extension::mouse.send(s, root, p, slot, kind, a, b);
             if (ret >= 0)
                 return ret;

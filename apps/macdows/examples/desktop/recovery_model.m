@@ -190,7 +190,7 @@ static void reconnect(void) {
     assert(!bindDisplay());
     active = YES;
     assert(bindDisplay());
-    assert(watch.homes.count == 0 && !watch.selected.window);
+    assert(watch.homes.count == 0 && watch.selected.count == 0);
     publish(original, saved);
     tick();
     assert(moves == before);

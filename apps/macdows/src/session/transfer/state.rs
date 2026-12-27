@@ -425,7 +425,7 @@ impl<D: Desktop> Session<D> {
             o.state.restore_after_minimize = false;
             self.link.send(Msg::SourceMinimized(id, false));
         }
-        if !self.d.protected() {
+        if !self.d.protected(o.src) {
             self.failed(id);
             return false;
         }

@@ -386,7 +386,8 @@ static void sourceTest(void) {
 static void viewerTest(void) {
     ModelPanel *panel = [ModelPanel new];
     panel.frame = NSMakeRect(0, 0, 640, 400);
-    view = (id)panel;
+    md_select_view(MD_VIEW);
+    selectedSurface->view = (id)panel;
     lock = [NSObject new];
     for (int i = 0; i < 120; i++)
         md_view_position((MdRect){i, 80, 640, 400}, MD_TRANSIT, "test");
@@ -399,7 +400,7 @@ static void viewerTest(void) {
     drain();
     assert(panel.frame.origin.x == 119 && panel.phase == MD_TRANSIT && !panel.drops &&
            panel.moves == 1);
-    assert(sourcePicture && !queued && !delayed);
+    assert(selectedSurface->sourcePicture && !selectedSurface->queued && !delayed);
     printf("Viewer: 120 moves produced %lu queued jobs and %u position writes, 120 images queued one "
            "draw\n",
            (unsigned long)queuedMoves, panel.moves);
@@ -445,16 +446,33 @@ static void viewerTest(void) {
     md_view_pixels(pixels, 8, 8);
     md_view_hide();
     drain();
-    assert(!view && !textView && !sourcePicture && !pending && !queued);
+    assert(!selectedSurface->view && !selectedSurface->textView && !selectedSurface->sourcePicture &&
+           !selectedSurface->pending && !selectedSurface->queued);
     assert(panel.stopping && panel.closed && panel.restored == 1);
     ModelPanel *fresh = [ModelPanel new];
-    view = (id)fresh;
+    selectedSurface->view = (id)fresh;
     md_view_position((MdRect){40, 90, 660, 400}, MD_DROP, "new");
     drain();
     assert(fresh.drops == 1 && !fresh.restored && panel.restored == 1);
     printf("Dock: one restore, no inherited minimization or delayed pixels on replacement\n");
-    clearPicture();
-    view = nil;
+    // Post work for both panels, retire one and change the selected target
+    // before the queued AppKit tasks run.
+    md_select_view(8);
+    ModelPanel *second = [ModelPanel new];
+    selectedSurface->view = (id)second;
+    md_view_position((MdRect){210, 92, 620, 400}, MD_DROP, "second");
+    md_view_pixels(pixels, 8, 8);
+    md_select_view(MD_VIEW);
+    md_view_position((MdRect){130, 85, 600, 410}, MD_DROP, "first");
+    md_select_view(8);
+    md_view_hide();
+    drain();
+    assert(second.closed && second.drops == 1 && fresh.drops == 2);
+    assert(fresh.frame.origin.x == 130 && !fresh.closed && selectedSurface->view == (id)fresh);
+    assert(surfaces.count == 1);
+    printf("Viewer: queued positions and retirement isolated between two panels\n");
+    clearPicture(selectedSurface);
+    selectedSurface->view = nil;
 }
 
 int main(void) {

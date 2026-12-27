@@ -24,7 +24,7 @@
 @property(nonatomic) CGRect space;
 @property(nonatomic, strong) NSDictionary<NSNumber *, NSValue *> *initial;
 @property(nonatomic, strong) NSMutableDictionary<NSNumber *, MDHome *> *homes;
-@property(nonatomic) MdSource selected;
+@property(nonatomic, strong) NSMutableDictionary<NSNumber *, NSNumber *> *selected;
 @property(nonatomic) uint64_t nextPoll;
 @property(atomic) NSUInteger version;
 @property(atomic) BOOL busy;
@@ -199,6 +199,7 @@ void md_recovery_prepare(uint32_t onlyPID) {
     @autoreleasepool {
         md_recovery_stop();
         MDReturnWatch *w = [MDReturnWatch new];
+        w.selected = [NSMutableDictionary dictionary];
         w.onlyPID = onlyPID;
         w.primary = CGMainDisplayID();
         w.homes = [NSMutableDictionary dictionary];
@@ -232,10 +233,10 @@ static BOOL bindDisplay(void) {
 }
 
 static void scan(MDReturnWatch *w, NSUInteger version, NSDictionary<NSNumber *, MDHome *> *homes,
-                 MdSource selected) {
+                 NSDictionary<NSNumber *, NSNumber *> *selected) {
     if (!sameDisplay(w) || md_buttons() || !md_unlocked() || version != w.version)
         return;
-    // The leased display is private to Macdows. Only its selected source
+    // The leased display is private to Macdows. Only its selected sources
     // may stay there. Never touch a window crossing a seam or a real screen.
     NSMutableDictionary *next = [NSMutableDictionary dictionary];
     int result = 0;
@@ -247,7 +248,7 @@ static void scan(MDReturnWatch *w, NSUInteger version, NSDictionary<NSNumber *, 
             continue;
         MdSource s;
         CGRect f;
-        if (!candidate(d, w.space, selected, &s, &f))
+        if (!candidate(d, w.space, (MdSource){0}, &s, &f) || selected[identity(s)])
             continue;
         NSNumber *key = identity(s);
         NSValue *frame = [NSValue valueWithRect:f];
@@ -264,7 +265,7 @@ static void scan(MDReturnWatch *w, NSUInteger version, NSDictionary<NSNumber *, 
                     h.home = (MdRect){r.origin.x, r.origin.y, r.size.width, r.size.height};
                 }
             }
-            result = rescue(w, version, h, s, f, s.pid != selected.pid);
+            result = rescue(w, version, h, s, f, ![selected.allValues containsObject:@(s.pid)]);
         } else
             next[key] = frame;
     }
@@ -284,7 +285,7 @@ void md_recovery_watch(MdSource source, MdRect home) {
             return;
         @synchronized(watch) {
             watch.version++;
-            watch.selected = source;
+            watch.selected[identity(source)] = @(source.pid);
         }
         MDHome *h = [MDHome new];
         h.app = [NSRunningApplication runningApplicationWithProcessIdentifier:source.pid];
@@ -295,11 +296,11 @@ void md_recovery_watch(MdSource source, MdRect home) {
 }
 
 void md_recovery_release(MdSource source) {
-    if (!watch || source.window != watch.selected.window || source.pid != watch.selected.pid)
+    if (!watch || !watch.selected[identity(source)])
         return;
     @synchronized(watch) {
         watch.version++;
-        watch.selected = (MdSource){0};
+        [watch.selected removeObjectForKey:identity(source)];
         watch.nextPoll = 0;
     }
 }
@@ -328,7 +329,7 @@ void md_recovery_poll(void) {
         }
         w.busy = YES;
         NSDictionary *homes = [w.homes copy];
-        MdSource selected = w.selected;
+        NSDictionary *selected = [w.selected copy];
         NSUInteger version = w.version;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
             @autoreleasepool {

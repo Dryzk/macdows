@@ -158,7 +158,7 @@ fn native_resize_zoom_and_return_keep_application_usable() {
     assert_eq!(p.b.d.visible.unwrap().0, p.b.d.s.work);
     p.b.event(event(true, native::ZOOM, 0, 0, ZERO, ""));
     assert_eq!(p.b.d.visible.unwrap().0, bigger);
-    p.b.command(Command::Return);
+    p.b.single_command(WindowAction::Return);
     p.until(|p| p.a.out.is_none() && p.b.view.is_none());
     assert!(p.a.d.s.work.contains(p.a.d.foreground.unwrap().origin()));
 }
@@ -192,13 +192,13 @@ fn quick_minimize_and_reveal_keep_the_same_session_and_image() {
         p.steer(focus);
         p.hold(true);
         p.hold(false);
-        assert!(p.b.status().minimized);
+        assert!(p.b.single().minimized);
         assert!(p.b.d.visible.is_none());
         assert!(!p.b.view.as_ref().unwrap().interactive());
         let sent = p.a.d.targets.len();
         p.b.event(event(true, native::TEXT, 0, 0, ZERO, "ignored"));
-        p.b.command(Command::Reveal);
-        assert!(!p.b.status().minimized);
+        p.b.single_command(WindowAction::Reveal);
+        assert!(!p.b.single().minimized);
         assert_eq!(p.b.d.visible, Some((r, ViewState::Drop)));
         assert_eq!(p.b.view.as_ref().unwrap().id, id);
         p.steer(Point::new(r.x + 108, r.y + 120));
@@ -210,7 +210,7 @@ fn quick_minimize_and_reveal_keep_the_same_session_and_image() {
         p.b.event(event(true, native::MINIMIZED, 0, 0, ZERO, ""));
         assert!(p.b.view.as_ref().unwrap().interactive());
         p.b.event(event(true, native::MINIMIZED, 1, 0, ZERO, ""));
-        p.b.command(Command::Return);
+        p.b.single_command(WindowAction::Return);
         p.until(|p| p.a.out.is_none() && p.b.view.is_none());
         let back = p.a.d.foreground.unwrap();
         assert_eq!(back.fit(p.a.d.s.work), back);
@@ -241,7 +241,7 @@ fn a_dpi_change_during_landing_does_not_shrink_the_original_on_recall() {
     let parked = p.a.d.foreground.unwrap();
     p.a.d.foreground = Some(Rect::new(parked.x, parked.y, 488, 288));
     p.until(|p| p.b.view.as_ref().is_some_and(|v| v.original.w == 488));
-    p.b.command(Command::Return);
+    p.b.single_command(WindowAction::Return);
     p.until(|p| p.a.out.is_none());
     let actual = p.a.d.foreground.unwrap();
     assert_eq!((actual.w, actual.h), (EDITOR.w, EDITOR.h));

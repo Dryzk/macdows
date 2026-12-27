@@ -9,6 +9,7 @@ impl<D: Desktop> Session<D> {
         if self.here.video
             && !self.mac
             && let Some(src) = self.d.pick(p)
+            && !self.exporting(src)
             && self.d.moving(src)
             && let Some(window) = self.d.geometry(src)
             && window.contains(p)
@@ -28,10 +29,11 @@ impl<D: Desktop> Session<D> {
 
     pub(in crate::session) fn press(&mut self, p: Point) {
         self.probe = None;
-        if !self.here.video || self.out.is_some() || self.on_view(p) {
+        if !self.here.video || self.hit_portal(p).is_some() {
             return;
         }
         if let Some(src) = self.d.pick(p)
+            && !self.exporting(src)
             && let Some(window) = self.d.geometry(src)
             && window.contains(p)
             && good_size(window.w, window.h)
@@ -106,7 +108,7 @@ impl<D: Desktop> Session<D> {
         test.last = Some((Instant::now(), p));
         self.probe = Some(test);
         let towards = (e.depth(test.start, a) - e.depth(p, a)).max(window_travel);
-        if !test.confirmed || (towards < a.px(4) && !coalesced) || self.out.is_some() {
+        if !test.confirmed || (towards < a.px(4) && !coalesced) || self.exporting(test.src) {
             return;
         }
         let grab = if same_size && !coalesced {
@@ -122,12 +124,39 @@ impl<D: Desktop> Session<D> {
         };
         let spill = e.overflow(grab.under(p), a);
         if spill < a.px(4) && e.depth(p, a) > a.px(1) {
-            if self.mac && !test.prepared && spill >= -a.px(260) && towards >= a.px(12) {
+            if self.can_export()
+                && self.mac
+                && !test.prepared
+                && spill >= -a.px(260)
+                && towards >= a.px(12)
+            {
                 self.d.prepare_capture(test.src);
                 test.prepared = true;
                 self.probe = Some(test);
             }
             return;
+        }
+        if !self.can_export() {
+            // The adjacent virtual desktop can still catch the native drag.
+            // Never let an unshared source disappear onto that desktop.
+            if at_seam {
+                self.probe = None;
+                self.d.end_drag(test.src);
+                self.d.place(
+                    test.src,
+                    r.at(test.window.x, test.window.y).fit(a.work),
+                    Placement::Restore,
+                );
+                self.report(if self.layout.options.enabled {
+                    "已达窗口上限，可在设置中调整。"
+                } else {
+                    "已关闭窗口传送，可在设置中开启。"
+                });
+            }
+            return;
+        }
+        if let Some(previous) = self.out.take() {
+            self.other_sources.push(previous);
         }
         let id = self.id();
         let title = self.d.title(test.src);
@@ -307,7 +336,7 @@ impl<D: Desktop> Session<D> {
     }
 
     pub(in crate::session) fn attach(&mut self, mut c: Carry) -> bool {
-        if !c.valid() || self.hand.is_some() {
+        if !c.valid() || self.hand.is_some() || !self.select_transfer(c.id) {
             return false;
         }
         // The app can finish a pending resize (or a DPI change) between

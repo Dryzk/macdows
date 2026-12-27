@@ -27,7 +27,44 @@ impl Input {
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
     pub mac: Edge,
+    #[serde(default)]
+    pub options: TransferOptions,
     pub revision: u64,
+}
+
+/// Each computer can export this many independent windows. Keep the hard
+/// ceiling in sync with the decoder pool and the native recovery registry.
+pub const MAX_WINDOWS: usize = 6;
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(default)]
+pub struct TransferOptions {
+    pub limit: u8,
+    pub fps: u8,
+    pub enabled: bool,
+}
+
+impl Default for TransferOptions {
+    fn default() -> Self {
+        Self {
+            limit: 3,
+            fps: 60,
+            enabled: true,
+        }
+    }
+}
+
+impl TransferOptions {
+    pub fn valid(self) -> bool {
+        (1..=MAX_WINDOWS as u8).contains(&self.limit) && matches!(self.fps, 30 | 45 | 60)
+    }
+
+    pub fn capacity(self) -> usize {
+        if self.enabled {
+            usize::from(self.limit).min(MAX_WINDOWS)
+        } else {
+            0
+        }
+    }
 }
 
 impl Layout {

@@ -19,6 +19,11 @@ app="$stage/Macdows.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$stage/Macdows.iconset"
 cp "${CARGO_TARGET_DIR:-target}/release/macdows" "$app/Contents/MacOS/Macdows"
 cp packaging/Info.plist "$app/Contents/Info.plist"
+for locale in en zh-Hans; do
+  mkdir -p "$app/Contents/Resources/$locale.lproj"
+  plutil -lint "packaging/$locale.lproj/InfoPlist.strings"
+  cp "packaging/$locale.lproj/InfoPlist.strings" "$app/Contents/Resources/$locale.lproj/"
+done
 for size in 16 32 128 256 512; do
   sips -z "$size" "$size" packaging/macdows.png --out "$stage/Macdows.iconset/icon_${size}x$size.png" >/dev/null
   sips -z "$((2*size))" "$((2*size))" packaging/macdows.png --out "$stage/Macdows.iconset/icon_${size}x${size}@2x.png" >/dev/null

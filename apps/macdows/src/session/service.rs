@@ -11,6 +11,15 @@ pub enum Activity {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowInfo {
+    pub id: u64,
+    pub title: String,
+    pub outgoing: bool,
+    pub minimized: bool,
+    pub zoomed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
     pub activity: Activity,
     pub layout: Layout,
@@ -19,15 +28,12 @@ pub struct Status {
     pub preparing: bool,
     pub native_pointer: bool,
     pub peer_video: bool,
-    pub sending: Option<String>,
-    pub receiving: Option<String>,
-    pub minimized: bool,
-    pub zoomed: bool,
+    pub windows: Vec<WindowInfo>,
     pub notice: Option<(Instant, &'static str)>,
 }
 
 impl Status {
-    pub(super) fn new(layout: Layout) -> Self {
+    pub(crate) fn new(layout: Layout) -> Self {
         Self {
             layout,
             ready: false,
@@ -36,10 +42,7 @@ impl Status {
             native_pointer: false,
             activity: Activity::Local,
             peer_video: false,
-            sending: None,
-            receiving: None,
-            minimized: false,
-            zoomed: false,
+            windows: Vec::new(),
             notice: None,
         }
     }
@@ -48,12 +51,17 @@ impl Status {
 #[derive(Copy, Clone)]
 pub enum Command {
     Layout(Layout),
+    Window(u64, WindowAction),
+    Local,
+    Stop,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum WindowAction {
     Recall,
     Reveal,
     Zoom,
     Return,
-    Local,
-    Stop,
 }
 
 pub struct Service {

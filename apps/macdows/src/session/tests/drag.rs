@@ -202,7 +202,7 @@ fn dragging_a_maximized_view_restores_the_original_layout_on_drop() {
         p.transfer();
         p.back();
         let initial = p.b.d.visible.unwrap().0;
-        p.b.command(Command::Zoom);
+        p.b.single_command(WindowAction::Zoom);
         p.until(|p| {
             p.a.d.foreground.unwrap().w > EDITOR.w + 300
                 && p.b.view.as_ref().unwrap().original.w > EDITOR.w + 300
@@ -213,7 +213,7 @@ fn dragging_a_maximized_view_restores_the_original_layout_on_drop() {
         p.b.view_press(start, 0, false, false);
         p.b.drag(finish);
         p.b.view_release(finish, 0);
-        assert!(!p.b.status().zoomed);
+        assert!(!p.b.single().zoomed);
         let visible = p.b.d.visible.unwrap().0;
         assert_eq!((visible.w, visible.h), (initial.w, initial.h));
         p.until(|p| {

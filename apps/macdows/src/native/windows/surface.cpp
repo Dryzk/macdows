@@ -7,24 +7,24 @@
 #include <imm.h>
 #include <dwmapi.h>
 #include <algorithm>
+#include <atomic>
 #include <iterator>
 #include <string>
+#include <map>
 #include "renderer.hpp"
 #include "wheel.hpp"
 #include "owned_windows.hpp"
 
 namespace {
+std::atomic<bool> englishUi{false};
 using macdows::Renderer;
 
 struct State {
-    HWND pad{}, view{}, prev{};
-    int phase = MD_TRANSIT;
-    MdRect bounds{};
-    std::string caption;
+    HWND pad{}, prev{};
     POINT anchor{};
     POINT drift{};
     bool active = false, focused = false, closing = false, clipped = false;
-    bool requested = false, direct = false, iconic = false;
+    bool requested = false, direct = false;
     MdSource source{};
     ULONGLONG started{}, interacted{}, lost{};
 
@@ -34,53 +34,89 @@ struct State {
         unsigned attempt{};
     } keyboard;
 
-    bool composing = false, cancelling = false;
-    POINT insertion{32, 44};
-    int lineHeight = 20;
-    int caretHeight = 0;
     RECT limit{};
-    int held = 0;
-    int shape = MD_ARROW;
     WheelInput wheel;
-    wchar_t high = 0;
-    Renderer renderer;
 };
 
 thread_local State st;
 
+struct Surface {
+    HWND view{};
+    int token = MD_VIEW;
+    int phase = MD_TRANSIT;
+    MdRect bounds{};
+    std::string caption;
+    bool iconic = false;
+    bool composing = false, cancelling = false;
+    POINT insertion{32, 44};
+    int lineHeight = 20, caretHeight = 0;
+    int held = 0, shape = MD_ARROW;
+    wchar_t high = 0;
+    Renderer renderer;
+};
+
+thread_local Surface standalone;
+thread_local std::map<int, Surface> windows;
+thread_local Surface *surface = &standalone;
+
+Surface *lookupSurface(HWND h) {
+    if (!h)
+        return nullptr;
+    if (h == standalone.view)
+        return &standalone;
+    for (auto &entry : windows)
+        if (entry.second.view == h)
+            return &entry.second;
+    return nullptr;
+}
+
+// SetForegroundWindow and ShowWindow can synchronously dispatch messages
+// to a sibling. Always restore the caller's selected surface on return.
+struct DispatchSurface {
+    Surface *previous = surface;
+
+    explicit DispatchSurface(HWND h) {
+        if (h != st.pad && h != surface->view)
+            if (auto *owner = lookupSurface(h))
+                surface = owner;
+    }
+
+    ~DispatchSurface() { surface = previous; }
+};
+
 // Windows input services can also ask for the focused HWND's system
 // caret. Keep it hidden: the frame already contains the real Mac caret.
 void forgetCaret() {
-    if (st.caretHeight) {
+    if (surface->caretHeight) {
         DestroyCaret();
-        st.caretHeight = 0;
+        surface->caretHeight = 0;
     }
 }
 
 void updateCaret() {
     if (!md_view_focused())
         return;
-    if (st.caretHeight != st.lineHeight) {
+    if (surface->caretHeight != surface->lineHeight) {
         forgetCaret();
-        if (!CreateCaret(st.view, nullptr, 1, st.lineHeight))
+        if (!CreateCaret(surface->view, nullptr, 1, surface->lineHeight))
             return;
-        st.caretHeight = st.lineHeight;
+        surface->caretHeight = surface->lineHeight;
     }
-    SetCaretPos(st.insertion.x, st.insertion.y);
+    SetCaretPos(surface->insertion.x, surface->insertion.y);
 }
 
 void cancelComposition() {
     forgetCaret();
-    st.high = 0;
-    if (!st.composing)
+    surface->high = 0;
+    if (!surface->composing)
         return;
-    st.composing = false;
-    st.cancelling = true;
-    if (auto im = ImmGetContext(st.view)) {
+    surface->composing = false;
+    surface->cancelling = true;
+    if (auto im = ImmGetContext(surface->view)) {
         ImmNotifyIME(im, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
-        ImmReleaseContext(st.view, im);
+        ImmReleaseContext(surface->view, im);
     }
-    st.cancelling = false;
+    surface->cancelling = false;
 }
 
 bool original(HWND h) {
@@ -106,12 +142,12 @@ void positionComposition(HWND hwnd) {
     if (auto im = ImmGetContext(hwnd)) {
         COMPOSITIONFORM f{};
         f.dwStyle = CFS_POINT;
-        f.ptCurrentPos = st.insertion;
+        f.ptCurrentPos = surface->insertion;
         ImmSetCompositionWindow(im, &f);
         CANDIDATEFORM c{};
         c.dwStyle = CFS_CANDIDATEPOS;
-        c.ptCurrentPos = st.insertion;
-        c.ptCurrentPos.y += st.lineHeight;
+        c.ptCurrentPos = surface->insertion;
+        c.ptCurrentPos.y += surface->lineHeight;
         ImmSetCandidateWindow(im, &c);
         ImmReleaseContext(hwnd, im);
     }
@@ -212,29 +248,31 @@ void drawPad(HWND hwnd, HDC dc) {
     HGDIOBJ prev = SelectObject(dc, font);
     SetTextColor(dc, RGB(224, 239, 255));
     SetBkMode(dc, TRANSPARENT);
-    const auto label =
-        padHasKeys() ? L"键盘在 Mac    ·    Esc 返回" : L"键盘在 Windows    ·    Esc 返回";
+    const auto label = englishUi.load() ? (padHasKeys() ? L"Mac keyboard   ·   Esc to return"
+                                                        : L"Windows keyboard   ·   Esc to return")
+                                        : (padHasKeys() ? L"键盘在 Mac    ·    Esc 返回"
+                                                        : L"键盘在 Windows    ·    Esc 返回");
     DrawTextW(dc, label, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     SelectObject(dc, prev);
     DeleteObject(font);
 }
 
 bool key(HWND hwnd, UINT message, WPARAM w) {
-    const int target = hwnd == st.pad ? MD_PAD : MD_VIEW;
-    if (hwnd != st.view || !md_view_focused())
+    const int target = hwnd == st.pad ? MD_PAD : surface->token;
+    if (hwnd != surface->view || !md_view_focused())
         return true;
     if (message == WM_CHAR || message == WM_SYSCHAR) {
         if (w < 32 || w == 127 || message == WM_SYSCHAR)
             return true;
         if (w >= 0xd800 && w <= 0xdbff) {
-            st.high = (wchar_t)w;
+            surface->high = (wchar_t)w;
             return true;
         }
         wchar_t wc[3] = {};
         int n = 0;
-        if (w >= 0xdc00 && w <= 0xdfff && st.high)
-            wc[n++] = st.high;
-        st.high = 0;
+        if (w >= 0xdc00 && w <= 0xdfff && surface->high)
+            wc[n++] = surface->high;
+        surface->high = 0;
         wc[n++] = (wchar_t)w;
         char utf8[12] = {};
         if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wc, n, utf8, 11, nullptr, nullptr) > 0)
@@ -263,12 +301,13 @@ bool key(HWND hwnd, UINT message, WPARAM w) {
 }
 
 LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+    DispatchSurface dispatch(hwnd);
     bool pad = hwnd == st.pad;
-    int target = pad ? MD_PAD : MD_VIEW;
-    if (hwnd != st.pad && hwnd != st.view)
+    int target = pad ? MD_PAD : surface->token;
+    if (hwnd != st.pad && hwnd != surface->view)
         return DefWindowProcW(hwnd, msg, w, l);
     if (msg == WM_INPUT) {
-        if (pad ? st.active && !st.direct : st.phase == MD_WINDOW && !st.iconic)
+        if (pad ? st.active && !st.direct : surface->phase == MD_WINDOW && !surface->iconic)
             st.wheel.input(hwnd, target, reinterpret_cast<HRAWINPUT>(l));
         // Required cleanup for foreground raw-input messages.
         return DefWindowProcW(hwnd, msg, w, l);
@@ -282,19 +321,20 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     if (!pad && msg == WM_IME_STARTCOMPOSITION) {
         if (!md_view_focused())
             return 0;
-        st.high = 0;
-        st.composing = true;
+        surface->high = 0;
+        surface->composing = true;
         updateCaret();
         positionComposition(hwnd);
     }
-    if (!pad && msg == WM_IME_NOTIFY && w == IMN_OPENCANDIDATE && st.composing && md_view_focused())
+    if (!pad && msg == WM_IME_NOTIFY && w == IMN_OPENCANDIDATE && surface->composing &&
+        md_view_focused())
         positionComposition(hwnd);
     if (!pad && msg == WM_IME_ENDCOMPOSITION)
-        st.composing = false;
+        surface->composing = false;
     if (!pad && msg == WM_IME_COMPOSITION && (l & GCS_RESULTSTR)) {
         if (!md_view_focused()) {
-            st.composing = false;
-            st.high = 0;
+            surface->composing = false;
+            surface->high = 0;
             return 0;
         }
         // Consume the committed string once. DefWindowProc would otherwise
@@ -308,7 +348,7 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                     if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, result, n / 2, text, 1024,
                                             nullptr, nullptr) > 0 &&
                         md_view_focused())
-                        md_emit(MD_VIEW, MD_TEXT, 0, 0, 0, 0, text);
+                        md_emit(surface->token, MD_TEXT, 0, 0, 0, 0, text);
                 }
             }
             ImmReleaseContext(hwnd, im);
@@ -317,7 +357,7 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         if (!l)
             return 0;
     }
-    if (!pad && st.composing && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN))
+    if (!pad && surface->composing && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN))
         return DefWindowProcW(hwnd, msg, w, l);
     if (msg == WM_PAINT) {
         PAINTSTRUCT ps{};
@@ -325,24 +365,24 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         if (pad)
             drawPad(hwnd, dc);
         else
-            st.renderer.paint(hwnd);
+            surface->renderer.paint(hwnd);
         EndPaint(hwnd, &ps);
         return 0;
     }
-    if (msg == WM_NCHITTEST && !pad && st.phase == MD_TRANSIT)
+    if (msg == WM_NCHITTEST && !pad && surface->phase == MD_TRANSIT)
         return HTTRANSPARENT;
-    if (msg == WM_MOUSEACTIVATE && !pad && st.phase == MD_TRANSIT)
+    if (msg == WM_MOUSEACTIVATE && !pad && surface->phase == MD_TRANSIT)
         return MA_NOACTIVATE;
     if (msg == WM_SETCURSOR && LOWORD(l) == HTCLIENT) {
         HCURSOR shape = LoadCursorW(nullptr, IDC_ARROW);
         if (pad && st.active)
             shape = nullptr;
         else if (!pad) {
-            if (st.shape == MD_IBEAM)
+            if (surface->shape == MD_IBEAM)
                 shape = LoadCursorW(nullptr, IDC_IBEAM);
-            if (st.shape == MD_HAND)
+            if (surface->shape == MD_HAND)
                 shape = LoadCursorW(nullptr, IDC_HAND);
-            if (st.shape == MD_CROSS)
+            if (surface->shape == MD_CROSS)
                 shape = LoadCursorW(nullptr, IDC_CROSS);
             POINT p{};
             GetCursorPos(&p);
@@ -364,20 +404,20 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         SetCursor(shape);
         return TRUE;
     }
-    if (msg == WM_SIZE && !pad && st.phase == MD_WINDOW) {
-        const bool wasMinimized = st.iconic;
-        st.iconic = w == SIZE_MINIMIZED;
-        if (st.iconic)
+    if (msg == WM_SIZE && !pad && surface->phase == MD_WINDOW) {
+        const bool wasMinimized = surface->iconic;
+        surface->iconic = w == SIZE_MINIMIZED;
+        if (surface->iconic)
             cancelComposition();
-        if (wasMinimized != st.iconic) {
-            md_emit(MD_VIEW, MD_MINIMIZED, st.iconic, 0, 0, 0, nullptr);
-            if (!st.iconic)
-                st.renderer.restore(hwnd);
+        if (wasMinimized != surface->iconic) {
+            md_emit(surface->token, MD_MINIMIZED, surface->iconic, 0, 0, 0, nullptr);
+            if (!surface->iconic)
+                surface->renderer.restore(hwnd);
         }
     }
     if (msg == WM_SETFOCUS) {
-        if (!pad && st.phase != MD_TRANSIT)
-            md_emit(MD_VIEW, MD_ACTIVATE, 0, 0, 0, 0, nullptr);
+        if (!pad && surface->phase != MD_TRANSIT)
+            md_emit(surface->token, MD_ACTIVATE, 0, 0, 0, 0, nullptr);
     }
     if (msg == WM_KILLFOCUS && !st.closing) {
         if (!pad) {
@@ -387,7 +427,7 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             pauseKeyboard(GetTickCount64());
         }
     }
-    if ((pad && !st.active) || (!pad && st.phase == MD_TRANSIT))
+    if ((pad && !st.active) || (!pad && surface->phase == MD_TRANSIT))
         return DefWindowProcW(hwnd, msg, w, l);
     if (pad && st.direct && msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST)
         return 0;
@@ -441,41 +481,41 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
         ClientToScreen(hwnd, &p);
         if (msg == WM_MOUSEMOVE) {
-            md_emit(MD_VIEW, MD_MOVE, 0, 0, p.x, p.y, nullptr);
+            md_emit(surface->token, MD_MOVE, 0, 0, p.x, p.y, nullptr);
             return 0;
         }
         if (msg >= WM_LBUTTONDOWN && msg <= WM_MBUTTONDBLCLK) {
             const int button = (msg - WM_LBUTTONDOWN) / 3;
             const int i = (msg - WM_LBUTTONDOWN) % 3;
             if (i == 1) {
-                st.held &= ~(1 << button);
-                if (st.held == 0 && GetCapture() == hwnd)
+                surface->held &= ~(1 << button);
+                if (surface->held == 0 && GetCapture() == hwnd)
                     ReleaseCapture();
             } else {
                 cancelComposition();
-                st.insertion = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
-                st.lineHeight = 20;
-                st.held |= 1 << button;
+                surface->insertion = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+                surface->lineHeight = 20;
+                surface->held |= 1 << button;
                 SetCapture(hwnd);
             }
             bool relay = GetMessageExtraInfo() == static_cast<LPARAM>(MD_OWN_POINTER);
-            md_emit(MD_VIEW, relay ? MD_RELAY_BUTTON : MD_BUTTON, button,
+            md_emit(surface->token, relay ? MD_RELAY_BUTTON : MD_BUTTON, button,
                     i == 1   ? 0
                     : i == 2 ? 2
                              : 1,
                     p.x, p.y, nullptr);
             return 0;
         }
-        if (msg == WM_CAPTURECHANGED && st.held) {
-            st.held = 0;
-            md_emit(MD_VIEW, MD_BLUR, 0, 0, 0, 0, nullptr);
+        if (msg == WM_CAPTURECHANGED && surface->held) {
+            surface->held = 0;
+            md_emit(surface->token, MD_BLUR, 0, 0, 0, 0, nullptr);
         }
         if (msg == WM_SYSCOMMAND && (w & 0xfff0) == SC_MAXIMIZE) {
-            md_emit(MD_VIEW, MD_ZOOM, 1, 0, 0, 0, nullptr);
+            md_emit(surface->token, MD_ZOOM, 1, 0, 0, 0, nullptr);
             return 0;
         }
         if (msg == WM_SYSCOMMAND && (w & 0xfff0) == SC_RESTORE && !IsIconic(hwnd) && !IsZoomed(hwnd)) {
-            md_emit(MD_VIEW, MD_ZOOM, 2, 0, 0, 0, nullptr);
+            md_emit(surface->token, MD_ZOOM, 2, 0, 0, 0, nullptr);
             return 0;
         }
     }
@@ -483,7 +523,7 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
 }
 
 void makeWindows() {
-    if (st.pad && st.view)
+    if (st.pad && surface->view)
         return;
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -494,15 +534,16 @@ void makeWindows() {
     wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCE(1));
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     RegisterClassExW(&wc);
-    st.pad = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, wc.lpszClassName, L"Macdows · Esc",
-                             WS_POPUP, 0, 0, 100, 40, nullptr, nullptr, wc.hInstance, nullptr);
+    if (!st.pad)
+        st.pad = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, wc.lpszClassName, L"Macdows · Esc",
+                                 WS_POPUP, 0, 0, 100, 40, nullptr, nullptr, wc.hInstance, nullptr);
     // Local IME remains intact for the dashboard and the imported window.
     if (st.pad)
         ImmAssociateContext(st.pad, nullptr);
-    st.view = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"Macdows",
-                              WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX, 0, 0, 400, 300,
-                              nullptr, nullptr, wc.hInstance, nullptr);
-    for (auto h : {st.pad, st.view}) {
+    surface->view = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"Macdows",
+                                    WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX, 0, 0, 400,
+                                    300, nullptr, nullptr, wc.hInstance, nullptr);
+    for (auto h : {st.pad, surface->view}) {
         BOOL skip = TRUE;
         DwmSetWindowAttribute(h, DWMWA_TRANSITIONS_FORCEDISABLED, &skip, sizeof skip);
         int corner = 2;
@@ -511,17 +552,39 @@ void makeWindows() {
 }
 } // namespace
 
+void md_select_view(int token) {
+    if (token <= MD_VIEW) {
+        surface = &standalone;
+        return;
+    }
+    surface = &windows[token];
+    surface->token = token;
+    if (!surface->view)
+        makeWindows();
+}
+
 void md_init() {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     timeBeginPeriod(1);
     makeWindows();
 }
 
+void md_language(int english) {
+    englishUi.store(english != 0);
+}
+
 void md_poll() {
+    static thread_local bool previous = false;
+    if (previous != englishUi.load()) {
+        previous = !previous;
+        if (st.pad)
+            InvalidateRect(st.pad, nullptr, FALSE);
+    }
     md_poll_pointer();
     HWND active = GetForegroundWindow();
+    auto *hovered = lookupSurface(active);
     bool own = active && ((active == st.pad && st.active && !st.direct) ||
-                          (active == st.view && st.phase == MD_WINDOW && !st.iconic));
+                          (hovered && hovered->phase == MD_WINDOW && !hovered->iconic));
     st.wheel.focus(own ? active : nullptr);
     MSG m{};
     for (int n = 0; n < 400 && PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE); n++) {
@@ -550,9 +613,9 @@ int md_pad_owns_source(MdSource s) {
 }
 
 int md_view_motion(uint32_t age) {
-    if (st.phase != MD_WINDOW || st.iconic)
+    if (surface->phase != MD_WINDOW || surface->iconic)
         return -1;
-    return st.wheel.localMotion(st.view, age);
+    return st.wheel.localMotion(surface->view, age);
 }
 
 int md_direct_begin(MdSource src, MdPoint at) {
@@ -606,8 +669,8 @@ int md_direct_end() {
 int md_start_pad() {
     if (!st.pad || st.active)
         return 0;
-    if (GetCapture() == st.view) {
-        st.held = 0;
+    if (GetCapture() == surface->view) {
+        surface->held = 0;
         ReleaseCapture();
     }
     auto s = md_display();
@@ -781,23 +844,23 @@ MdPoint md_delta() {
 }
 
 void md_view_position(MdRect r, int phase, const char *name) {
-    auto h = st.view;
+    auto h = surface->view;
     if (!h)
         return;
-    auto prev = st.phase;
-    st.phase = phase;
+    auto prev = surface->phase;
+    surface->phase = phase;
     if (phase == MD_TRANSIT)
         cancelComposition();
-    if (name && *name && st.caption != name && SetWindowTextW(h, utf16(name).c_str()))
-        st.caption = name;
+    if (name && *name && surface->caption != name && SetWindowTextW(h, utf16(name).c_str()))
+        surface->caption = name;
     // Moving a slice must not change Z order, re-run sizing handlers or
     // resize the render target for every pointer sample.
-    if (prev == phase && phase != MD_DROP && r.w == st.bounds.w && r.h == st.bounds.h &&
+    if (prev == phase && phase != MD_DROP && r.w == surface->bounds.w && r.h == surface->bounds.h &&
         IsWindowVisible(h) && !IsIconic(h) &&
         SetWindowPos(h, nullptr, r.x, r.y, 0, 0,
                      SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER |
                          SWP_NOSENDCHANGING)) {
-        st.bounds = r;
+        surface->bounds = r;
         return;
     }
     if ((phase == MD_DROP || (prev == MD_TRANSIT && phase == MD_TRANSIT)) && IsIconic(h))
@@ -807,100 +870,112 @@ void md_view_position(MdRect r, int phase, const char *name) {
     if (prev == MD_WINDOW && phase == MD_WINDOW)
         mask |= SWP_NOZORDER;
     if (SetWindowPos(h, top ? HWND_TOPMOST : HWND_NOTOPMOST, r.x, r.y, r.w, r.h, mask))
-        st.bounds = r;
+        surface->bounds = r;
     else
-        st.bounds = {};
+        surface->bounds = {};
     if (phase == MD_DROP) {
-        st.phase = MD_WINDOW;
+        surface->phase = MD_WINDOW;
         BringWindowToTop(h);
         SetForegroundWindow(h);
-        st.iconic = false;
-        st.renderer.restore(h);
+        surface->iconic = false;
+        surface->renderer.restore(h);
     }
 }
 
 void md_view_pixels(const uint8_t *pixels, int width, int height) {
-    if (st.view)
-        st.renderer.put(st.view, pixels, width, height);
+    if (surface->view)
+        surface->renderer.put(surface->view, pixels, width, height);
 }
 
 void md_view_patch(const uint8_t *pixels, int width, int height, MdRect dirty) {
-    if (st.view)
-        st.renderer.put(st.view, pixels, width, height, dirty);
+    if (surface->view)
+        surface->renderer.put(surface->view, pixels, width, height, dirty);
 }
 
 int md_view_at(MdPoint p) {
-    return st.view && st.phase != MD_TRANSIT && WindowFromPoint(POINT{p.x, p.y}) == st.view;
+    return surface->view && surface->phase != MD_TRANSIT &&
+           WindowFromPoint(POINT{p.x, p.y}) == surface->view;
 }
 
 void md_view_shape(int shape) {
-    st.shape = shape;
+    surface->shape = shape;
     POINT p{};
-    if (st.view && st.phase == MD_WINDOW && GetCursorPos(&p) && WindowFromPoint(p) == st.view)
-        SendMessageW(st.view, WM_SETCURSOR, (WPARAM)st.view, MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
+    if (surface->view && surface->phase == MD_WINDOW && GetCursorPos(&p) &&
+        WindowFromPoint(p) == surface->view)
+        SendMessageW(surface->view, WM_SETCURSOR, (WPARAM)surface->view,
+                     MAKELPARAM(HTCLIENT, WM_MOUSEMOVE));
 }
 
 void md_view_hide() {
-    if (st.view) {
+    if (surface->view) {
         cancelComposition();
-        st.held = 0;
-        if (GetCapture() == st.view)
+        surface->held = 0;
+        if (GetCapture() == surface->view)
             ReleaseCapture();
-        ShowWindow(st.view, SW_HIDE);
-        st.phase = MD_TRANSIT;
-        st.renderer.clear();
+        ShowWindow(surface->view, SW_HIDE);
+        surface->phase = MD_TRANSIT;
+        surface->renderer.clear();
+    }
+    if (surface != &standalone) {
+        int token = surface->token;
+        surface->renderer.close();
+        if (surface->view)
+            DestroyWindow(surface->view);
+        surface = &standalone;
+        windows.erase(token);
     }
 }
 
 void md_view_focus(MdPoint p) {
-    if (!st.view || st.phase != MD_WINDOW || IsIconic(st.view))
+    if (!surface->view || surface->phase != MD_WINDOW || IsIconic(surface->view))
         return;
     cancelComposition();
-    st.insertion = {p.x, p.y};
-    ScreenToClient(st.view, &st.insertion);
-    st.lineHeight = 20;
-    if (GetForegroundWindow() != st.view)
-        SetForegroundWindow(st.view);
-    if (GetForegroundWindow() == st.view)
-        SetFocus(st.view);
+    surface->insertion = {p.x, p.y};
+    ScreenToClient(surface->view, &surface->insertion);
+    surface->lineHeight = 20;
+    if (GetForegroundWindow() != surface->view)
+        SetForegroundWindow(surface->view);
+    if (GetForegroundWindow() == surface->view)
+        SetFocus(surface->view);
 }
 
 void md_view_caret(MdRect r) {
-    if (!md_view_focused() || r.x < 0 || r.y < 0 || r.h < 1 || r.h > 1024 || r.x >= st.bounds.w ||
-        r.y + r.h > st.bounds.h)
+    if (!md_view_focused() || r.x < 0 || r.y < 0 || r.h < 1 || r.h > 1024 || r.x >= surface->bounds.w ||
+        r.y + r.h > surface->bounds.h)
         return;
-    st.insertion = {r.x, r.y};
-    st.lineHeight = r.h;
+    surface->insertion = {r.x, r.y};
+    surface->lineHeight = r.h;
     updateCaret();
-    if (st.composing)
-        positionComposition(st.view);
+    if (surface->composing)
+        positionComposition(surface->view);
 }
 
 int md_view_focused() {
-    return st.view && st.phase == MD_WINDOW && !st.iconic && !st.closing && !st.cancelling &&
-           IsWindowVisible(st.view) && !IsIconic(st.view) && GetForegroundWindow() == st.view &&
-           GetFocus() == st.view;
+    return surface->view && surface->phase == MD_WINDOW && !surface->iconic && !st.closing &&
+           !surface->cancelling && IsWindowVisible(surface->view) && !IsIconic(surface->view) &&
+           GetForegroundWindow() == surface->view && GetFocus() == surface->view;
 }
 
 void md_view_minimize() {
-    if (st.view)
-        ShowWindow(st.view, SW_MINIMIZE);
+    if (surface->view)
+        ShowWindow(surface->view, SW_MINIMIZE);
 }
 #ifdef MD_DESKTOP_TEST
 extern "C" MdSource md_lab_view() {
-    if (!st.view || !IsWindowVisible(st.view) || (GetWindowLongPtrW(st.view, GWL_STYLE) & WS_CAPTION))
+    if (!surface->view || !IsWindowVisible(surface->view) ||
+        (GetWindowLongPtrW(surface->view, GWL_STYLE) & WS_CAPTION))
         return {};
-    return {(uint32_t)(uintptr_t)st.view, GetCurrentProcessId()};
+    return {(uint32_t)(uintptr_t)surface->view, GetCurrentProcessId()};
 }
 #endif
 void md_view_conceal() {
-    if (st.view) {
-        st.phase = MD_TRANSIT;
-        st.held = 0;
+    if (surface->view) {
+        surface->phase = MD_TRANSIT;
+        surface->held = 0;
         cancelComposition();
-        if (GetCapture() == st.view)
+        if (GetCapture() == surface->view)
             ReleaseCapture();
-        ShowWindow(st.view, SW_HIDE);
+        ShowWindow(surface->view, SW_HIDE);
     }
 }
 
@@ -908,12 +983,18 @@ void md_shutdown() {
     st.wheel.focus(nullptr);
     md_stop_pad({md_display().w / 2, md_display().h / 2});
     st.closing = true;
+    while (!windows.empty()) {
+        surface = &windows.begin()->second;
+        md_view_hide();
+    }
+    surface = &standalone;
     forgetCaret();
-    st.renderer.close();
-    if (st.view)
-        DestroyWindow(st.view);
+    surface->renderer.close();
+    if (surface->view)
+        DestroyWindow(surface->view);
     if (st.pad)
         DestroyWindow(st.pad);
+    standalone.view = nullptr;
     st = State{};
     timeEndPeriod(1);
 }

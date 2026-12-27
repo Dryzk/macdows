@@ -15,6 +15,14 @@ Start at [main.rs](src/main.rs). The dashboard and the desktop session run indep
 | Native interface | [native](src/native/mod.rs) | Rust bindings and the [shared C header](src/native/native.h) |
 | Operating systems | [Windows](src/native/windows) and [macOS](src/native/macos) | Window placement, display leases, capture, rendering and input |
 
+## Window identity and preferences
+
+[windows.rs](src/session/windows.rs) routes each native event, dashboard action and transfer message by ID. A single gesture owns the pointer. Background updates temporarily select a sibling and then restore the original selection. Each endpoint keeps a separate pool of incoming and outgoing windows. A change in the transfer limit affects admission only. Shutdown drains both pools before releasing the display.
+
+The [frame pool](src/wire/frames.rs) keeps a decoder and pending image per ID. Retiring an ID discards late packets from the independent media socket. All capture workers share the two transport credits. Native views use a token derived from the transfer ID, reserving 0 for the control panel and 1 for standalone tests.
+
+The [settings page](src/app/ui/settings.rs) stores the [language](src/app/language.rs) in a device-local file. Screen arrangement, capacity, frame rate and transfer enablement use the same versioned layout on both endpoints. Protocol v11 requires both endpoints to upgrade.
+
 ## Following a window across screens
 
 1. [driver.rs](src/session/driver.rs) handles the local pointer crossing an edge. [guest.rs](src/session/guest.rs) applies incoming motion and detects when a local device takes over. [direct.rs](src/session/direct.rs) deals with a pointer returning to a window that originated on its own machine.

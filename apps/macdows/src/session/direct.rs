@@ -32,15 +32,22 @@ fn inside_content(r: Rect, p: Point, s: Screen, mac: bool, entering: bool) -> bo
 }
 
 impl<D: Desktop> Session<D> {
-    pub(super) fn advertise_surface(&self, g: &mut Guest) {
-        let candidate = self.view.as_ref().and_then(|v| {
-            (v.interactive()
-                && v.rect.contains(g.point)
-                && g.buttons == 0
-                && self.hand.is_none()
-                && self.gesture.is_none())
-            .then_some((v.id, v.rect))
-        });
+    pub(super) fn advertise_surface(&mut self, g: &mut Guest) {
+        let available = g.buttons == 0 && self.hand.is_none() && self.gesture.is_none();
+        if available && g.checked.elapsed() < Duration::from_millis(14) {
+            return;
+        }
+        let candidate = if available {
+            self.hit_portal(g.point).and_then(|id| {
+                self.view
+                    .iter()
+                    .chain(&self.other_views)
+                    .find(|v| v.id == id)
+                    .map(|v| (id, v.rect))
+            })
+        } else {
+            None
+        };
         if candidate.is_none() && g.surface.is_none() {
             return;
         }
@@ -52,7 +59,7 @@ impl<D: Desktop> Session<D> {
             return;
         }
         g.checked = Instant::now();
-        let actual = candidate.filter(|_| self.d.hit(g.point));
+        let actual = candidate;
         if actual.is_some() || g.surface.is_some() {
             self.send(Msg::Over(g.seq, actual));
         }

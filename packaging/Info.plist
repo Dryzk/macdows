@@ -6,13 +6,13 @@
     <key>CFBundleName</key><string>Macdows</string>
     <key>CFBundleExecutable</key><string>Macdows</string>
     <key>CFBundleIconFile</key><string>Macdows.icns</string>
-    <key>CFBundleVersion</key><string>23</string>
-    <key>CFBundleShortVersionString</key><string>0.4.8</string>
+    <key>CFBundleVersion</key><string>24</string>
+    <key>CFBundleShortVersionString</key><string>0.5.0</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSLocalNetworkUsageDescription</key><string>在局域网中发现并连接你的另一台电脑，用于共享键鼠和窗口。</string>
-    <key>NSScreenCaptureUsageDescription</key><string>将你选择的应用窗口共享给已配对的电脑。</string>
-    <key>NSAccessibilityUsageDescription</key><string>允许已配对的电脑向此 Mac 发送鼠标和键盘操作。</string>
+    <key>NSLocalNetworkUsageDescription</key><string>Find and connect to your other computer on the local network to share your mouse, keyboard and windows.</string>
+    <key>NSScreenCaptureUsageDescription</key><string>Share selected windows with your paired computer.</string>
+    <key>NSAccessibilityUsageDescription</key><string>Allow your paired computer to send mouse and keyboard input to this Mac.</string>
 </dict></plist>

@@ -1,8 +1,12 @@
 //! Connection, permission and live session screens.
 
+mod settings;
+#[cfg(test)]
+mod tests;
 mod widgets;
 use super::*;
 use egui::{Align2, Color32 as C, FontId as Font, Pos2, Rect, Stroke, Ui, pos2, vec2};
+use language::{english, tr};
 use widgets::*;
 
 const INK: C = C::from_rgb(25, 37, 61);
@@ -128,13 +132,26 @@ impl App {
                     },
                     self.paired(),
                 );
+                let home = self.page == Page::Home;
+                if button(
+                    ui,
+                    rect(w - 225., 18., 86., 32.),
+                    if home { "设置" } else { "返回" },
+                    INK,
+                ) {
+                    self.page = if home { Page::Settings } else { Page::Home };
+                }
                 #[cfg(windows)]
-                if button(ui, rect(w - 287., 18., 145., 32.), "找回屏外窗口", INK) {
+                if home && button(ui, rect(w - 382., 18., 145., 32.), "找回屏外窗口", INK) {
                     self.missing = Some(recovery::scan());
                 }
                 let bottom = h - 34.;
 
-                if self.paired() {
+                if self.page == Page::Settings {
+                    self.settings_page(ui, w);
+                } else if self.page == Page::Windows {
+                    self.window_page(ui, w, h);
+                } else if self.paired() {
                     if self.layout.mac.horizontal() {
                         diagram(
                             ui,
@@ -161,7 +178,14 @@ impl App {
                     Stroke::new(1.0f32, BORDER),
                 );
                 if !self.msg.is_empty() {
-                    label(ui, 28., bottom + 4., trim(&self.msg, 44), 13., RED);
+                    label(
+                        ui,
+                        28.,
+                        bottom + 4.,
+                        trim(tr(&self.msg), if english() { 60 } else { 32 }),
+                        13.,
+                        RED,
+                    );
                 } else {
                     label(
                         ui,
@@ -180,7 +204,7 @@ impl App {
                     ui,
                     pos2(w - 28., bottom + 4.),
                     Align2::RIGHT_CENTER,
-                    format!("本机   {}", self.local),
+                    format!("{}   {}", tr("本机"), tr(&self.local)),
                     13.,
                     GRAY,
                 );
@@ -196,12 +220,12 @@ impl App {
                 ui.spacing_mut().button_padding = vec2(12., 7.);
                 ui.style_mut().override_font_id = Some(Font::proportional(15.));
                 ui.add_space(6.);
-                ui.heading("找回屏外窗口");
+                ui.heading(tr("找回屏外窗口"));
                 ui.add_space(5.);
-                ui.label("只把选中的窗口移到 Windows 主屏中央。");
+                ui.label(tr("只把选中的窗口移到 Windows 主屏中央。"));
                 ui.separator();
                 if items.is_empty() {
-                    ui.label("没有发现可找回的屏外窗口。");
+                    ui.label(tr("没有发现可找回的屏外窗口。"));
                 }
                 egui::ScrollArea::vertical()
                     .max_height(265.)
@@ -220,7 +244,7 @@ impl App {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui.button("移回主屏").clicked() {
+                                        if ui.button(tr("移回主屏")).clicked() {
                                             result = Some(item.bring_back());
                                         }
                                     },
@@ -230,10 +254,10 @@ impl App {
                     });
                 ui.separator();
                 ui.horizontal(|ui| {
-                    if ui.button("刷新").clicked() {
+                    if ui.button(tr("刷新")).clicked() {
                         refresh = true;
                     }
-                    if ui.button("关闭").clicked() {
+                    if ui.button(tr("关闭")).clicked() {
                         close = true;
                     }
                 });
@@ -266,7 +290,7 @@ impl App {
                 14.,
                 GRAY,
             );
-            center(ui, x, 385., &self.local, 29., BLUE);
+            center(ui, x, 385., tr(&self.local), 29., BLUE);
             if !self.access || !self.screen {
                 center(
                     ui,
@@ -331,7 +355,7 @@ impl App {
                     .font(Font::proportional(18.))
                     .frame(false)
                     .char_limit(15)
-                    .hint_text("Mac 的局域网地址"),
+                    .hint_text(tr("Mac 的局域网地址")),
             );
             if self.pending.is_none() {
                 if button(ui, rect(x + 68., 368., 143., 48.), "发起配对", BLUE)
@@ -377,7 +401,7 @@ impl App {
             ui,
             x,
             285.,
-            format!("核对两台电脑的配对码   ·   {}", l.ip),
+            format!("{}   ·   {}", tr("核对两台电脑的配对码"), l.ip),
             20.,
             INK,
         );
@@ -481,11 +505,34 @@ impl App {
             let live = match s.activity {
                 Activity::Local => "鼠标越过相邻边缘就能切换电脑".into(),
                 Activity::Driving if s.native_pointer => "正在直接操作移出的原窗口".into(),
+                Activity::Driving if english() => {
+                    format!("Using {PEER}. Move back across the edge to return.")
+                }
+                Activity::Receiving if english() => {
+                    format!("Using the keyboard and mouse from {PEER}")
+                }
                 Activity::Driving => format!("正在使用 {PEER}，沿原路移回即可返回"),
                 Activity::Receiving => format!("{PEER} 的键鼠正在这里使用"),
             };
             center(ui, x, 366., live, 17., INK);
-            if MAC && !self.screen {
+            if s.windows.len() > 1 {
+                let sent = s.windows.iter().filter(|v| v.outgoing).count();
+                let received = s.windows.len() - sent;
+                center(
+                    ui,
+                    x,
+                    404.,
+                    format!(
+                        "{}  {sent}     ·     {}  {received}",
+                        tr("已移出"),
+                        tr("已移入")
+                    ),
+                    14.,
+                    BLUE,
+                );
+            } else if !self.layout.options.enabled && s.windows.is_empty() {
+                center(ui, x, 404., "只共享键鼠，窗口保留在原电脑。", 14., GRAY);
+            } else if MAC && !self.screen {
                 text(
                     ui,
                     pos2(x - 10., 410.),
@@ -506,29 +553,33 @@ impl App {
                     14.,
                     GRAY,
                 );
-            } else if s.sending.is_some() || s.receiving.is_some() {
-                let mut labels = Vec::new();
-                if let Some(ref t) = s.sending {
-                    labels.push(format!("已移出  {}", trim(t, 16)));
-                }
-                if let Some(ref t) = s.receiving {
-                    labels.push(format!(
-                        "{}  {}",
-                        if s.minimized {
-                            "已最小化"
-                        } else {
-                            "已移入"
-                        },
-                        trim(t, 16)
-                    ));
-                }
-                center(ui, x, 404., labels.join("    ·    "), 14., BLUE);
+            } else if let Some(row) = s.windows.first() {
+                let state = if row.minimized {
+                    "已最小化"
+                } else if row.outgoing {
+                    "已移出"
+                } else {
+                    "已移入"
+                };
+                center(
+                    ui,
+                    x,
+                    404.,
+                    format!("{}   {}", tr(state), trim(&row.title, 30)),
+                    14.,
+                    BLUE,
+                );
             } else {
                 center(
                     ui,
                     x,
                     405.,
-                    if let Some(r) = s.display {
+                    if let Some(r) = s.display.filter(|_| english()) {
+                        format!(
+                            "{} × {}   ·   Drag a title bar across. Press Esc to return.",
+                            r.w, r.h
+                        )
+                    } else if let Some(r) = s.display {
                         format!(
                             "临时扩展屏 {} × {}   ·   拖动标题栏跨屏，按 Esc 返回本机",
                             r.w, r.h
@@ -543,34 +594,32 @@ impl App {
                 );
             }
         }
-        let n = 1 + usize::from(s.sending.is_some()) + 3 * usize::from(s.receiving.is_some());
-        let step = ((w - 40.) / n as f32).min(136.);
-        let mut left = x - n as f32 * step / 2. + 5.;
-        for (enabled, label, cmd) in [
-            (s.sending.is_some(), "取回窗口", Command::Recall),
-            (
-                s.receiving.is_some(),
-                if s.minimized {
-                    "恢复窗口"
-                } else {
-                    "显示窗口"
-                },
-                Command::Reveal,
-            ),
-            (
-                s.receiving.is_some(),
-                if s.zoomed && !s.minimized {
-                    "还原大小"
-                } else {
-                    "最大化"
-                },
-                Command::Zoom,
-            ),
-            (s.receiving.is_some(), "送回窗口", Command::Return),
-        ] {
-            if enabled {
+        if s.windows.len() > 1 {
+            if button(
+                ui,
+                rect(x - 167., 450., 183., 38.),
+                &format!("{}  ({})", tr("窗口管理"), s.windows.len()),
+                BLUE,
+            ) {
+                self.page = Page::Windows;
+            }
+            if button(ui, rect(x + 26., 450., 141., 38.), "断开连接", RED) {
+                self.disconnect("已断开连接。");
+            }
+            return;
+        }
+        let row = s.windows.first();
+        let count = match row {
+            None => 1,
+            Some(w) if w.outgoing => 2,
+            _ => 4,
+        };
+        let step = ((w - 40.) / count as f32).min(136.);
+        let mut left = x - count as f32 * step / 2. + 5.;
+        if let Some(row) = row {
+            for (label, action) in settings::actions(row) {
                 if button(ui, rect(left, 450., step - 10., 38.), label, INK) {
-                    self.command(cmd);
+                    self.command(Command::Window(row.id, action));
                 }
                 left += step;
             }

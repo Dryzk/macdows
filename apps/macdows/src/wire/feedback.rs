@@ -50,7 +50,7 @@ impl Window {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Feedback(Arc<Mutex<Window>>);
+pub(super) struct Feedback(Arc<Mutex<Window>>, Arc<Mutex<()>>);
 impl Feedback {
     pub fn acknowledge(&self) -> bool {
         self.0.lock().unwrap().acknowledge(Instant::now())
@@ -66,6 +66,21 @@ impl Feedback {
 
     pub fn idle(&self) -> bool {
         self.0.lock().unwrap().sent.is_empty()
+    }
+
+    // Encoders share two credits. A competing encoder can finish while
+    // another is still encoding. Dropping a delta would desync that stream.
+    // Wait only on the media workers, never on the input or decoder thread.
+    pub fn send_frame(&self, queue: &SyncSender<Out>, message: Out) -> bool {
+        let _turn = self.1.lock().unwrap();
+        let start = Instant::now();
+        while !self.ready() {
+            if start.elapsed() >= Duration::from_secs(2) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.enqueue(queue, message)
     }
 
     pub fn enqueue(&self, queue: &SyncSender<Out>, message: Out) -> bool {

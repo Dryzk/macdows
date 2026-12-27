@@ -93,8 +93,31 @@ impl<D: Desktop> Session<D> {
     }
 
     pub(in crate::session) fn update_windows(&mut self) {
-        self.flush_follow();
-        self.settle();
+        let mut ids = [0u64; crate::wire::MAX_WINDOWS * 2];
+        let mut count = 0;
+        for id in self
+            .other_sources
+            .iter()
+            .map(|o| o.id)
+            .chain(self.other_views.iter().map(|v| v.id))
+        {
+            ids[count] = id;
+            count += 1;
+        }
+        self.update_view();
+        self.update_source();
+        for &id in &ids[..count] {
+            self.visit(id, |s| {
+                if s.other_id(id) {
+                    s.update_view()
+                } else {
+                    s.update_source()
+                }
+            });
+        }
+    }
+
+    fn update_view(&mut self) {
         self.poll_hover();
         if let Some(v) = &mut self.view
             && let Some(f) = self.link.frame_for(v.id)
@@ -111,6 +134,10 @@ impl<D: Desktop> Session<D> {
                 }
             }
         }
+    }
+    fn update_source(&mut self) {
+        self.flush_follow();
+        self.settle();
         if !self.track_source() {
             return;
         }
@@ -150,7 +177,7 @@ impl<D: Desktop> Session<D> {
         }
         if o.checked.elapsed() > Duration::from_millis(220) {
             o.checked = Instant::now();
-            if o.detached && !self.d.protected() {
+            if o.detached && !self.d.protected(o.src) {
                 self.failed(id);
                 return;
             }
@@ -182,6 +209,12 @@ impl<D: Desktop> Session<D> {
     }
 
     pub(in crate::session) fn end(&mut self, id: u64, position: Option<Rect>, notify: bool) {
+        if self.other_sources.iter().any(|o| o.id == id)
+            || self.other_views.iter().any(|v| v.id == id)
+        {
+            self.visit(id, |s| s.end(id, position, notify));
+            return;
+        }
         let mut found = false;
         self.leave_source(id);
         if self.out.as_ref().is_some_and(|o| o.id == id) {
@@ -223,6 +256,7 @@ impl<D: Desktop> Session<D> {
                 }
             }
             self.d.forget(o.src);
+            self.out = self.other_sources.pop();
         }
         if self.view.as_ref().is_some_and(|v| v.id == id) {
             self.cancel_view_keys();
@@ -230,6 +264,11 @@ impl<D: Desktop> Session<D> {
             self.d.view_shape(0);
             self.gesture = None;
             self.d.hide(true);
+            self.link.forget_frame(id);
+            self.view = self.other_views.pop();
+            if let Some(v) = &self.view {
+                self.d.select_view(v.id);
+            }
             found = true;
         }
         if self.hand.is_some_and(|h| h.c.id == id) {
