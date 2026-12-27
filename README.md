@@ -70,7 +70,7 @@ cargo clippy --release --workspace --all-targets --all-features --locked -- -D w
 
 ### 无需接入显示器的检查
 
-在 Visual Studio 的 x64 开发者 PowerShell 中运行 `./apps/macdows/examples/desktop/windows-tests.ps1`。`display_model.cpp` 和 `pointer_model.cpp` 分别用模拟接口检查显示器与输入，不操作桌面。显示器测试覆盖四个方向、驱动拒绝设置、主屏变化、出现其他虚拟屏以及清理失败时的保护。加上 `-BuildManualWindow` 还会编译 Windows 空白测试窗口，脚本不会打开它。
+在 Visual Studio 的 x64 开发者 PowerShell 中运行 `./apps/macdows/examples/desktop/windows-tests.ps1`。`display_model.cpp`、`pointer_model.cpp` 和 `surface_model.cpp` 分别用模拟接口检查显示器、输入和接收窗口，不操作桌面。接收窗口测试覆盖移动、最小化、直接最大化和任务栏还原。显示器测试覆盖四个方向、驱动拒绝设置、主屏变化、出现其他虚拟屏以及清理失败时的保护。加上 `-BuildManualWindow` 还会编译 Windows 空白测试窗口，脚本不会打开它。
 
 Mac 在仓库根目录运行 `sh apps/macdows/examples/desktop/mac-tests.sh`。三个模型分别验证失焦和连续拖动、窗口位置与悬浮、采集尺寸变化。加上 `--sanitize` 可启用地址和未定义行为检查。模型用合成事件和图像，不会接入临时屏或操作桌面上的应用。
 
