@@ -1,6 +1,9 @@
 //! Geometry shared by the Windows and macOS clients.
 #![forbid(unsafe_code)]
 
+mod desktop;
+pub use desktop::*;
+
 /// Map a zero-based position between two full screen edges, preserving endpoints.
 /// Both edges must start at the same end (top or left). A single source position
 /// maps to the middle of the destination. Empty edges and invalid offsets fail.
