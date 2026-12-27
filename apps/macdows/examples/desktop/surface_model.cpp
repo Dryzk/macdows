@@ -17,6 +17,8 @@ const HWND viewer=reinterpret_cast<HWND>(uintptr_t(0x5050));
 const HWND pad=reinterpret_cast<HWND>(uintptr_t(0x6060));
 const HWND origin=reinterpret_cast<HWND>(uintptr_t(0x7070));
 HWND foreground=pad;
+HWND captured{};
+LPARAM extra{};
 POINT position{};
 ULONGLONG tick=4000;
 unsigned rebases=0;
@@ -92,8 +94,10 @@ MdScreen md_display(){return {2560,1440,1250,{0,0,2560,1380}};}
 #define DefWindowProcW model::fallback
 #define ClientToScreen model::toScreen
 #define D2D1CreateFactory(...) E_FAIL
-#define GetCapture() ((HWND)nullptr)
-#define ReleaseCapture() abort()
+#define GetCapture() model::captured
+#define SetCapture(hwnd) (model::captured=(hwnd))
+#define ReleaseCapture() (model::captured=nullptr)
+#define GetMessageExtraInfo() model::extra
 #define GetForegroundWindow() model::foreground
 #define GetWindowThreadProcessId model::owner
 #define GetAncestor(w,kind) (w)
@@ -105,6 +109,26 @@ MdScreen md_display(){return {2560,1440,1250,{0,0,2560,1380}};}
 #define SetFocus(h) ((void)(h))
 #define GetAsyncKeyState model::keyState
 #include "../../src/surface.cpp"
+static void testButtonOrigin(){
+    using namespace model;
+    const LPARAM point=MAKELPARAM(170,125);
+    assert(st.phase==MD_WINDOW && !captured && events.empty());
+    for(auto marker:{LPARAM(0),LPARAM(MD_OWN_POINTER),LPARAM(33)}){
+        extra=marker;
+        int expected=marker==MD_OWN_POINTER?MD_RELAY_BUTTON:MD_BUTTON;
+        for(auto down:{WM_LBUTTONDOWN,WM_LBUTTONDBLCLK,WM_RBUTTONDOWN,WM_MBUTTONDOWN}){
+            int index=(down-WM_LBUTTONDOWN)/3;
+            windowProc(viewer,down,0,point);
+            assert(captured==viewer && st.held==(1<<index));
+            windowProc(viewer,WM_LBUTTONUP+3*index,0,point);
+            assert(!captured && !st.held && events.size()==2);
+            for(auto e:events)assert(e.kind==expected && e.value==index);
+            events.clear();
+        }
+    }
+    extra=0;
+    puts("Win viewer: local and returned clicks, double clicks, right and middle buttons distinguished");
+}
 static void testFocusReturn(){
     using namespace model;
     st.pad=pad;st.active=true;st.focused=true;st.started=1;
@@ -149,6 +173,7 @@ int main(){
     assert(!topmost&&st.phase==MD_WINDOW&&raised==1&&front==1&&full==2);
     for(int i=1;i<=256;i++)md_view_position({i+180,55,700,460},MD_WINDOW,title);
     assert(fast==512&&raised==1&&front==1&&titles==1);
+    testButtonOrigin();
     md_view_position({450,55,810,510},MD_WINDOW,title);
     assert(current.w==810&&current.h==510&&full==3&&front==1);
     md_view_minimize();
