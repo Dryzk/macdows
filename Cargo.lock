@@ -1379,7 +1379,7 @@ checksum = "fd299669dda1653203f6964918007a601ac97198f71d3db01c6037f32f0c15db"
 
 [[package]]
 name = "macdows"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "cc",
  "eframe",
@@ -1397,7 +1397,7 @@ dependencies = [
 
 [[package]]
 name = "macdows-core"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "serde",
 ]

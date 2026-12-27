@@ -71,7 +71,7 @@ BOOL discard(HIMC im, DWORD action, DWORD type, DWORD) {
 
 HWND captured{};
 bool menu = false;
-bool busy = false, denied = false, locked = false;
+bool busy = false, denied = false, locked = false, noFocus = false;
 int buttons = 0;
 unsigned remembered = 0;
 
@@ -202,7 +202,7 @@ void md_emit(int which, int kind, int value, int, int, int, const char *valueTex
     if (kind == MD_TEXT) {
         assert(which == MD_VIEW && valueText && std::string(valueText) == "窗口🙂");
         ++model::committed;
-    } else if (kind == MD_PHYSICAL)
+    } else if (kind == MD_PHYSICAL || kind == MD_PAUSE_KEYS)
         assert(which == MD_PAD);
     else
         assert(which == MD_VIEW);
@@ -286,7 +286,7 @@ MdScreen md_display() {
 #define SetCursorPos(x, y) (model::rebases++, model::position = POINT{x, y}, TRUE)
 #define ClipCursor model::clip
 #define GetClipCursor(p) FALSE
-#define SetFocus(h) (model::focus = (h))
+#define SetFocus(h) (model::noFocus ? nullptr : (model::focus = (h)))
 #define InvalidateRect(...) TRUE
 #define GetAsyncKeyState model::keyState
 #include "../../src/native/windows/surface.cpp"
@@ -457,11 +457,11 @@ static void testDirectKeyboard() {
     foreground = origin;
     st.focused = false;
     denied = true;
-    for (int i = 0; i < 100; i++) {
+    for (int i = 0; i < 200; i++) {
         tick += 10;
         md_delta();
     }
-    assert(st.direct && !st.clipped && oldWarps == rebases && restoredPad == prior + 4 && !st.focused);
+    assert(st.direct && !st.clipped && oldWarps == rebases && restoredPad == prior + 9 && !st.focused);
     assert(resumedEditing == 1);
     denied = false;
     buttons = 1;
@@ -469,7 +469,7 @@ static void testDirectKeyboard() {
     buttons = 0;
     md_delta();
     md_delta();
-    assert(st.focused && foreground == pad && remembered == 5 && !st.clipped);
+    assert(st.focused && foreground == pad && remembered == 10 && !st.clipped);
     assert(resumedEditing == 2);
     events.clear();
     windowProc(pad, WM_KEYDOWN, 'N', 0x31 << 16);
@@ -478,6 +478,83 @@ static void testDirectKeyboard() {
     assert(events.size() == 2 && events[0].kind == MD_PHYSICAL && events[1].kind == MD_PHYSICAL);
     assert(events[0].value == 0x31 && events[1].value == 0x31 && committed == 1);
     puts("Win direct keyboard: verified release only, no rebase or clip, bounded foreground retries");
+}
+
+static void testInitialKeyboard() {
+    using namespace model;
+    // The foreground request at the seam can still be pending when the
+    // first mouse-down arrives. Do not depend on a prior WM_KILLFOCUS.
+    st.direct = false;
+    st.focused = false;
+    st.clipped = false;
+    st.keyboard = {};
+    st.lost = 0;
+    st.started = st.interacted = tick;
+    st.source = {0x7070, 23};
+    position = st.anchor;
+    foreground = focus = origin;
+    const auto prior = restoredPad;
+    buttons = 1;
+    md_delta();
+    tick += 70;
+    md_delta();
+    assert(!st.focused && restoredPad == prior);
+    buttons = 0;
+    md_delta();
+    assert(padHasKeys() && st.focused && restoredPad == prior + 1);
+    assert(!st.lost && !st.keyboard.pending.window);
+    st.direct = true;
+    puts("Win first click: keyboard acquired on release before any prior foreground notification");
+}
+
+static void testDelayedKeyboard() {
+    using namespace model;
+    const unsigned initial = resumedEditing, moved = rebases;
+    const auto before = restoredPad;
+    events.clear();
+    foreground = focus = origin;
+    windowProc(pad, WM_KILLFOCUS, WPARAM(origin), 0);
+    assert(!st.focused && events.size() == 1 && events.back().kind == MD_PAUSE_KEYS);
+    denied = true;
+    for (int i = 0; i < 22; ++i) {
+        tick += 10;
+        md_delta();
+    }
+    assert(restoredPad > before + 3 && !st.focused && resumedEditing == initial);
+    denied = false;
+    noFocus = true;
+    tick += 280;
+    md_delta();
+    assert(foreground == pad && !st.focused && resumedEditing == initial);
+    windowProc(pad, WM_KEYDOWN, 'N', 0x31 << 16);
+    assert(events.size() == 1);
+    noFocus = false;
+    md_delta();
+    md_delta();
+    assert(st.focused && padHasKeys() && resumedEditing == initial + 1);
+    assert(st.direct && !st.clipped && rebases == moved);
+
+    // A late activation needs to finish even when no further mouse input arrives.
+    foreground = focus = origin;
+    denied = true;
+    md_delta();
+    foreground = focus = pad;
+    denied = false;
+    md_delta();
+    assert(st.focused && resumedEditing == initial + 2);
+
+    // A late notification for an ended transfer cannot resume the next field.
+    foreground = focus = origin;
+    denied = true;
+    md_delta();
+    assert(st.keyboard.pending.window);
+    md_interacting({});
+    foreground = focus = pad;
+    denied = false;
+    md_delta();
+    assert(!st.keyboard.pending.window && resumedEditing == initial + 2);
+    puts("Win delayed keyboard: foreground and focus verified independently, late and stale returns "
+         "passed");
 }
 
 int main() {
@@ -530,4 +607,6 @@ int main() {
            "restore and new view passed\n");
     testFocusReturn();
     testDirectKeyboard();
+    testInitialKeyboard();
+    testDelayedKeyboard();
 }

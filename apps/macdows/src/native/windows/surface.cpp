@@ -7,6 +7,7 @@
 #include <imm.h>
 #include <dwmapi.h>
 #include <algorithm>
+#include <iterator>
 #include <string>
 #include "renderer.hpp"
 #include "wheel.hpp"
@@ -25,8 +26,14 @@ struct State {
     bool active = false, focused = false, closing = false, clipped = false;
     bool requested = false, direct = false, iconic = false;
     MdSource source{};
-    ULONGLONG started{}, interacted{}, lost{}, retryKeys{};
-    unsigned keyAttempts = 0;
+    ULONGLONG started{}, interacted{}, lost{};
+
+    struct {
+        MdSource pending{};
+        ULONGLONG next{};
+        unsigned attempt{};
+    } keyboard;
+
     bool composing = false, cancelling = false;
     POINT insertion{32, 44};
     int lineHeight = 20;
@@ -110,35 +117,78 @@ void positionComposition(HWND hwnd) {
     }
 }
 
-// Don't end direct pointer delivery, rebase, or clip the physical mouse.
-// Only the exact activated source can yield the keyboard. Leave popups,
-// menus, native drags and unrelated foreground windows alone.
-void resumeKeys(HWND h, ULONGLONG now) {
-    if (!h || h != (HWND)(uintptr_t)st.source.window || !original(h) || now < st.retryKeys ||
-        st.keyAttempts >= 3 || md_buttons())
-        return;
-    GUITHREADINFO gui{sizeof(gui)};
-    if (!GetGUIThreadInfo(GetWindowThreadProcessId(h, nullptr), &gui) || gui.hwndCapture ||
-        (gui.flags & (GUI_INMOVESIZE | GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE)))
-        return;
-    if (!md_unlocked() || GetForegroundWindow() != h)
-        return;
-    md_remember_focus(st.source);
-    st.retryKeys = now + 55;
-    ++st.keyAttempts;
-    SetForegroundWindow(st.pad);
-    if (GetForegroundWindow() == st.pad) {
-        SetFocus(st.pad);
-        md_resume_edit(st.source);
-    }
-}
-
 void releaseClip() {
     st.drift = {};
     RECT active{};
     if (st.clipped && GetClipCursor(&active) && EqualRect(&active, &st.limit))
         ClipCursor(nullptr);
     st.clipped = false;
+}
+
+// Activation may complete after SetForegroundWindow returns. Check both
+// pieces of state on this thread before advertising or forwarding keys.
+bool padHasKeys() {
+    return st.active && st.pad && GetForegroundWindow() == st.pad && GetFocus() == st.pad;
+}
+
+void pauseKeyboard(ULONGLONG now) {
+    if (!st.lost)
+        st.lost = now;
+    if (!st.focused)
+        return;
+    st.focused = false;
+    releaseClip();
+    InvalidateRect(st.pad, nullptr, FALSE);
+    md_emit(MD_PAD, MD_PAUSE_KEYS, 0, 0, 0, 0, nullptr);
+}
+
+bool finishKeyboardReturn() {
+    if (GetForegroundWindow() != st.pad)
+        return false;
+    if (st.focused && GetFocus() == st.pad && !st.keyboard.pending.window)
+        return true;
+    if (GetFocus() != st.pad)
+        SetFocus(st.pad);
+    if (!padHasKeys())
+        return false;
+    const auto pending = st.keyboard.pending;
+    st.keyboard = {};
+    st.lost = 0;
+    if (!st.focused) {
+        st.focused = true;
+        InvalidateRect(st.pad, nullptr, FALSE);
+    }
+    if (pending.window && pending.window == st.source.window && pending.pid == st.source.pid)
+        md_resume_edit(pending);
+    return true;
+}
+
+// A click on a transferred application may activate its thread several
+// frames after release. Retry without sleeping on the pointer thread.
+// A fresh press or a change of source starts a separate handoff.
+void resumeKeys(HWND h, ULONGLONG now) {
+    static constexpr unsigned delays[] = {12, 24, 48, 90, 160, 280, 460, 0};
+    if (!h || h != (HWND)(uintptr_t)st.source.window || !original(h))
+        return;
+    if (md_buttons()) {
+        st.keyboard = {};
+        return;
+    }
+    if (now < st.keyboard.next || st.keyboard.attempt >= std::size(delays))
+        return;
+    GUITHREADINFO gui{sizeof(gui)};
+    if (!GetGUIThreadInfo(GetWindowThreadProcessId(h, nullptr), &gui) || gui.hwndCapture ||
+        (gui.flags & (GUI_INMOVESIZE | GUI_INMENUMODE | GUI_POPUPMENUMODE | GUI_SYSTEMMENUMODE))) {
+        st.keyboard = {};
+        return;
+    }
+    if (!md_unlocked() || GetForegroundWindow() != h)
+        return;
+    md_remember_focus(st.source);
+    st.keyboard.pending = st.source;
+    st.keyboard.next = now + delays[st.keyboard.attempt++];
+    SetForegroundWindow(st.pad);
+    finishKeyboardReturn();
 }
 
 std::wstring utf16(const char *s) {
@@ -162,7 +212,8 @@ void drawPad(HWND hwnd, HDC dc) {
     HGDIOBJ prev = SelectObject(dc, font);
     SetTextColor(dc, RGB(224, 239, 255));
     SetBkMode(dc, TRANSPARENT);
-    const auto label = st.focused ? L"正在使用 Mac    ·    Esc 返回" : L"鼠标在 Mac   ·   单击接入键盘";
+    const auto label =
+        padHasKeys() ? L"键盘在 Mac    ·    Esc 返回" : L"键盘在 Windows    ·    Esc 返回";
     DrawTextW(dc, label, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     SelectObject(dc, prev);
     DeleteObject(font);
@@ -332,11 +383,8 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         if (!pad) {
             cancelComposition();
             md_emit(target, MD_BLUR, 0, 0, 0, 0, nullptr);
-        } else if (st.active && st.focused) {
-            releaseClip();
-            st.focused = false;
-            st.lost = GetTickCount64();
-            md_emit(MD_PAD, MD_PAUSE_KEYS, 0, 0, 0, 0, nullptr);
+        } else if (st.active) {
+            pauseKeyboard(GetTickCount64());
         }
     }
     if ((pad && !st.active) || (!pad && st.phase == MD_TRANSIT))
@@ -364,7 +412,7 @@ LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             // Forward make/break positions before local IME translation. No
             // process-global hook, and only the foreground control owns them.
             const int scan = int((l >> 16) & 0x1ff);
-            if (scan && GetForegroundWindow() == hwnd)
+            if (scan && padHasKeys())
                 md_emit(MD_PAD, MD_PHYSICAL, scan, down ? 1 : 0, 0, 0, nullptr);
             return 0;
         }
@@ -484,8 +532,11 @@ void md_poll() {
 }
 
 void md_interacting(MdSource s) {
-    if (st.source.window && (s.window != st.source.window || s.pid != st.source.pid))
-        md_end_edit(st.source);
+    if (s.window != st.source.window || s.pid != st.source.pid) {
+        if (st.source.window)
+            md_end_edit(st.source);
+        st.keyboard = {};
+    }
     st.source = s;
     st.interacted = s.window ? GetTickCount64() : 0;
 }
@@ -495,8 +546,7 @@ int md_pad_active() {
 }
 
 int md_pad_owns_source(MdSource s) {
-    return st.active && st.pad && s.pid && s.pid == st.source.pid && s.window &&
-           s.window == st.source.window && GetForegroundWindow() == st.pad && GetFocus() == st.pad;
+    return s.pid && s.pid == st.source.pid && s.window && s.window == st.source.window && padHasKeys();
 }
 
 int md_view_motion(uint32_t age) {
@@ -512,8 +562,6 @@ int md_direct_begin(MdSource src, MdPoint at) {
     if (!SetCursorPos(at.x, at.y))
         return 0;
     st.direct = true;
-    st.keyAttempts = 0;
-    st.retryKeys = 0;
     md_interacting(src);
     POINT p{};
     if (!GetCursorPos(&p) || abs(p.x - at.x) > 2 || abs(p.y - at.y) > 2 || !md_over_source(src, at)) {
@@ -541,20 +589,15 @@ int md_direct_end() {
     if (!md_unlocked() || !SetCursorPos(st.anchor.x, st.anchor.y))
         return 0;
     auto foreground = GetForegroundWindow();
-    if ((original(foreground) || foreground == st.pad || !foreground) && !sourceMenu()) {
-        bool handoff = original(foreground);
-        if (handoff)
-            md_remember_focus(st.source);
-        SetForegroundWindow(st.pad);
-        if (GetForegroundWindow() == st.pad) {
-            SetFocus(st.pad);
-            if (handoff)
-                md_resume_edit(st.source);
-        }
+    if (foreground != st.pad) {
+        pauseKeyboard(st.started);
+        if (original(foreground))
+            resumeKeys(foreground, st.started);
+        else if (!foreground && !sourceMenu())
+            SetForegroundWindow(st.pad);
     }
-    st.focused = GetForegroundWindow() == st.pad;
-    if (!st.focused)
-        st.lost = st.started;
+    if (!finishKeyboardReturn())
+        pauseKeyboard(st.started);
     SetCursor(nullptr);
     InvalidateRect(st.pad, nullptr, FALSE);
     return 1;
@@ -578,8 +621,7 @@ int md_start_pad() {
     st.source = {};
     st.active = true;
     st.direct = false;
-    st.keyAttempts = 0;
-    st.retryKeys = 0;
+    st.keyboard = {};
     st.anchor = {x + w / 2, y + h / 2};
     st.limit = {x + 2, y + 2, x + w - 2, y + h - 2};
     if (!SetWindowPos(st.pad, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW) ||
@@ -589,10 +631,7 @@ int md_start_pad() {
         return 0;
     }
     SetForegroundWindow(st.pad);
-    if (GetForegroundWindow() == st.pad) {
-        SetFocus(st.pad);
-        st.focused = true;
-    }
+    finishKeyboardReturn();
     UpdateWindow(st.pad);
     SetCursor(nullptr);
     return IsWindowVisible(st.pad) != 0;
@@ -609,6 +648,7 @@ void md_stop_pad(MdPoint p) {
     releaseClip();
     st.lost = st.interacted = 0;
     st.source = {};
+    st.keyboard = {};
     SetCursor(LoadCursorW(nullptr, IDC_ARROW));
     ShowWindow(st.pad, SW_HIDE);
     if (wasActive && st.prev && IsWindowVisible(st.prev) && !IsIconic(st.prev)) {
@@ -628,23 +668,16 @@ MdPoint md_delta() {
         return {};
     if (st.direct) {
         HWND h = GetForegroundWindow();
+        const auto now = GetTickCount64();
+        if (h != st.pad)
+            pauseKeyboard(now);
         if (GetAsyncKeyState(VK_ESCAPE) < 0)
             md_emit(MD_PAD, MD_DISMISS, 0, 0, 0, 0, nullptr);
         else if (h == st.pad) {
-            st.keyAttempts = 0;
-            st.retryKeys = 0;
-            st.lost = 0;
-            if (!st.focused) {
-                st.focused = true;
-                SetFocus(st.pad);
-                InvalidateRect(st.pad, nullptr, FALSE);
-            }
+            if (!finishKeyboardReturn())
+                pauseKeyboard(now);
         } else if (original(h)) {
-            if (md_buttons()) {
-                st.keyAttempts = 0;
-                st.retryKeys = 0;
-            } else
-                resumeKeys(h, GetTickCount64());
+            resumeKeys(h, now);
         } else if (h && h != st.pad && !original(h) && h != st.prev)
             md_emit(MD_PAD, MD_BLUR, 1, 0, 0, 0, nullptr);
         return {};
@@ -656,8 +689,6 @@ MdPoint md_delta() {
     auto now = GetTickCount64();
     bool returning = st.interacted && now - st.interacted < 150;
     if (foreground == st.pad) {
-        st.keyAttempts = 0;
-        st.retryKeys = 0;
         // ClipCursor snaps a point from the virtual display to the nearest
         // corner of the pad. Rebase it before the clip, or that snap looks
         // like a deliberate fast move across the seam.
@@ -669,26 +700,27 @@ MdPoint md_delta() {
                 return {};
             }
         }
-        st.lost = 0;
-        if (!st.focused) {
-            st.focused = true;
-            SetFocus(st.pad);
-            InvalidateRect(st.pad, nullptr, FALSE);
-        }
-        if (!st.clipped)
+        if (!finishKeyboardReturn()) {
+            pauseKeyboard(now);
+        } else if (!st.clipped) {
             st.clipped = ClipCursor(&st.limit) != 0;
+        }
     }
     if (GetAsyncKeyState(VK_ESCAPE) < 0) {
         md_emit(MD_PAD, MD_DISMISS, 0, 0, 0, 0, nullptr);
         return {};
     }
-    if (foreground != st.pad && (st.focused || st.lost)) {
-        if (st.focused) {
-            st.focused = false;
-            st.lost = now;
-            releaseClip();
-            md_emit(MD_PAD, MD_PAUSE_KEYS, 0, 0, 0, 0, nullptr);
-        }
+    if (foreground != st.pad && !st.focused && !st.lost && !st.interacted && foreground &&
+        foreground == st.prev && now - st.started < 450 && now >= st.keyboard.next && !md_buttons() &&
+        md_unlocked() && GetForegroundWindow() == foreground) {
+        // The first activation can be deferred until a native title drag
+        // finishes. Retry only against the original pre-crossing foreground.
+        st.keyboard.next = now + 55;
+        SetForegroundWindow(st.pad);
+        finishKeyboardReturn();
+    } else if (foreground != st.pad &&
+               (st.focused || st.lost || (st.interacted && original(foreground)))) {
+        pauseKeyboard(now);
         // A click on the actual transferred window can transiently move
         // foreground ownership. This isn't a keyboard shortcut or a local
         // takeover. A switch to any unrelated app still ends the handoff.

@@ -1,4 +1,4 @@
-// Manual regression fixture. No sockets, capture, keyboard hooks or files.
+// Manual regression fixture. No sockets, desktop capture or keyboard hooks.
 // All counters are local to the controls of this one blank window.
 // cl /nologo /std:c++20 /utf-8 /O2 /MT /EHsc /DUNICODE /D_UNICODE /DNOMINMAX interactive.cpp user32.lib gdi32.lib /link /subsystem:windows
 #include <windows.h>
@@ -22,6 +22,55 @@ int scale = 96;
 // Optional test output goes only to an explicitly redirected stdout.
 // Never inspect text or report pointer positions, input events or key codes.
 static HANDLE report{};
+
+// Scope the IME check to this fixture's own EDIT. Retain only the path used
+// since the last click. Never inspect character data, scan codes or text.
+struct InputReport {
+    WNDPROC original{};
+    unsigned trial{};
+    bool localKey{}, localIme{}, replacement{};
+} input;
+
+LRESULT CALLBACK checkInput(HWND h, UINT msg, WPARAM w, LPARAM l) {
+    if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
+        ++input.trial;
+        input.localKey = input.localIme = input.replacement = false;
+    } else if (msg == WM_IME_STARTCOMPOSITION || msg == WM_IME_COMPOSITION) {
+        input.localIme = true;
+    } else if (msg == WM_KEYDOWN && GetForegroundWindow() == GetParent(h)) {
+        input.localKey = true;
+    } else if (msg == EM_REPLACESEL && (InSendMessageEx(nullptr) & ISMEX_SEND)) {
+        input.replacement = true;
+    }
+    return CallWindowProcW(input.original, h, msg, w, l);
+}
+
+void reportInput(HWND h) {
+    if (!report)
+        return;
+    HWND pad = FindWindowW(L"MacdowsDesktopSurface", L"Macdows · Esc");
+    HWND front = GetForegroundWindow();
+    MONITORINFO monitor{sizeof(monitor)};
+    if (!GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &monitor))
+        return;
+    bool secondary = !(monitor.dwFlags & MONITORINFOF_PRIMARY);
+    if (!secondary)
+        input.localKey = input.localIme = input.replacement = false;
+    char line[192]{};
+    static char previous[sizeof(line)]{};
+    int n = sprintf_s(line,
+                      "trial=%u secondary=%d editor=%d controller=%d localKey=%d localIme=%d "
+                      "replacement=%d\n",
+                      input.trial, secondary, front == h, pad && front == pad, input.localKey,
+                      input.localIme, input.replacement);
+    if (n <= 0 || !strcmp(previous, line))
+        return;
+    DWORD written = 0;
+    if (!WriteFile(report, line, DWORD(n), &written, nullptr) || written != DWORD(n))
+        report = nullptr;
+    else
+        strcpy_s(previous, line);
+}
 
 void reportChanges(HWND h) {
     if (!report)
@@ -192,6 +241,10 @@ LRESULT CALLBACK handler(HWND h, UINT m, WPARAM w, LPARAM l) {
                 reportChanges(h);
                 return 0;
             }
+            if (w == 2) {
+                reportInput(h);
+                return 0;
+            }
             break;
         case WM_MOUSELEAVE: {
             if (counts.hover) {
@@ -288,12 +341,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
     if (!h)
         return 2;
     ShowWindow(h, SW_SHOWNORMAL);
-    if (args && wcscmp(args, L"--report") == 0) {
+    bool checkIme = args && wcscmp(args, L"--ime-report") == 0;
+    if (checkIme || (args && wcscmp(args, L"--report") == 0)) {
         HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
         if (out && out != INVALID_HANDLE_VALUE && GetFileType(out) == FILE_TYPE_DISK) {
             report = out;
-            reportChanges(h);
-            SetTimer(h, 1, 350, nullptr);
+            if (checkIme) {
+                input.original = reinterpret_cast<WNDPROC>(
+                    SetWindowLongPtrW(edit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(checkInput)));
+                if (!input.original)
+                    return 3;
+                SetTimer(h, 2, 50, nullptr);
+            } else {
+                reportChanges(h);
+                SetTimer(h, 1, 350, nullptr);
+            }
         }
     }
     MSG msg{};
