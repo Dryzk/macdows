@@ -277,6 +277,20 @@ impl<D: Desktop> Session<D> {
         o.landing = None;
         self.link.send(Msg::SourceMinimized(id, true));
     }
+    // A closed window has no valid placement to restore. In particular,
+    // don't wake its application, reuse its video route for a replacement,
+    // or report a capture-permission error to the peer.
+    pub(super) fn source_closed(&mut self, id: u64) {
+        if let Some(o) = &mut self.out
+            && o.id == id
+        {
+            o.detached = false;
+            // The native forget path cancels any outstanding gesture.
+            // Never deliver its release to a newly opened window.
+            o.held = 0;
+            self.end(id, None, true);
+        }
+    }
     /// A minimized native window often disappears from the capture API.
     /// Keep its identity and guard and pause just the capture until restored.
     pub(super) fn track_source(&mut self) -> bool {
@@ -303,7 +317,7 @@ impl<D: Desktop> Session<D> {
         }
         match self.d.minimized(o.src) {
             None => {
-                self.failed(id);
+                self.source_closed(id);
                 false
             }
             Some(true) => {

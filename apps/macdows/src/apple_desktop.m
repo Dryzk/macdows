@@ -266,7 +266,9 @@ int md_source_state(MdSource s){
         if(value)CFRelease(value);
         // The AX flag may clear before WindowServer publishes the bounds
         // again. A live AX window without a current frame is not ready for
-        // capture yet. A destroyed window has neither representation.
+        // capture yet. WindowServer can retain an off-screen entry briefly
+        // after the application's corresponding AX window was destroyed.
+        if(e==kAXErrorInvalidUIElement)return -1;
         if(!w)return current?1:-1;
         return mini?1:0;
     }
@@ -325,7 +327,7 @@ int md_place(MdSource s,MdRect r,int mode){
         AXError err=AXUIElementSetAttributeValue(window,kAXPositionAttribute,position);
         if(mode==MD_FOLLOW)AXUIElementSetMessagingTimeout(window,0.06f);
         CFRelease(position);
-        if(mode==MD_RESTORE){
+        if(mode==MD_RESTORE && err==kAXErrorSuccess){
             AXUIElementPerformAction(window,kAXRaiseAction);
             dispatch_async(dispatch_get_main_queue(),^{
                 [[NSRunningApplication runningApplicationWithProcessIdentifier:s.pid] activateWithOptions:0];

@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn closing_a_window_ends_only_that_transfer_without_reopening_its_app() {
+    for mac in [true, false] {
+        for asleep in [true, false] {
+            let mut p = Pair::new(mac, Edge::Right);
+            p.transfer();
+            p.back();
+            let id = p.b.view.as_ref().unwrap().id;
+            if asleep {
+                p.a.d.source_mini = true;
+                p.until(|p| p.b.status().minimized);
+            } else {
+                // Closing from the initial button press must not send a
+                // release to a stale or re-used native handle.
+                p.a.out.as_mut().unwrap().held = 1;
+            }
+            p.a.d.foreground = None;
+            p.a.d.live.store(false, Ordering::Release);
+            p.until(|p| p.a.out.is_none() && p.b.view.is_none());
+            assert!(p.a.ready() && p.b.ready());
+            assert!(p.a.d.foreground.is_none() && p.b.d.visible.is_none());
+            assert!(!p.a.d.moves.iter().any(|(_, m)| *m == Placement::Restore));
+            assert!(!p.a.d.slot_closed && !p.b.d.slot_closed);
+            p.a.receive(Msg::RestoreSource(id));
+            assert_eq!(p.a.d.reopenings, 0);
+        }
+    }
+}
+
+#[test]
 fn actual_minimize_can_restore_or_maximize_without_recalling() {
     for mac in [true, false] {
         for maximize in [false, true] {

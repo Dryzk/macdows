@@ -79,6 +79,11 @@ int md_on_auxiliary(MdPoint p);
 void md_check_pointer(void);
 int md_auxiliary(MdRect *r);
 void md_remove_auxiliary(void);
+uint32_t md_linked_display(void);
+void md_recovery_watch(MdSource source,MdRect home);
+void md_recovery_release(MdSource source);
+void md_recovery_poll(void);
+void md_recovery_stop(void);
 #endif
 void *md_camera(MdSource s);
 int md_next_frame(void *camera,MdPixels *frame);

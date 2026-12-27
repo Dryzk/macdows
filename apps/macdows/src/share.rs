@@ -937,11 +937,11 @@ impl<D: Desktop> Session<D> {
                 return;
             }
             let Some(now) = self.d.geometry(o.src) else {
-                if o.parked && self.d.minimized(o.src) == Some(true) {
-                    self.suspend_source(id);
-                    return;
+                match self.d.minimized(o.src) {
+                    Some(true) if o.parked => self.suspend_source(id),
+                    None => self.source_closed(id),
+                    _ => self.failed(id),
                 }
-                self.failed(id);
                 return;
             };
             let s = self.here.screen;

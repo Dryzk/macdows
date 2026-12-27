@@ -75,6 +75,14 @@ unsafe extern "C" {
     fn md_moving(src: Source) -> i32;
     fn md_place(src: Source, r: Rect, mode: Placement) -> i32;
     fn md_forget(src: Source);
+    #[cfg(target_os = "macos")]
+    fn md_recovery_watch(src: Source, home: Rect);
+    #[cfg(target_os = "macos")]
+    fn md_recovery_release(src: Source);
+    #[cfg(target_os = "macos")]
+    fn md_recovery_poll();
+    #[cfg(target_os = "macos")]
+    fn md_recovery_stop();
     fn md_hover_state(src: Source, keep: i32);
     fn md_target(
         src: Source,
@@ -182,6 +190,10 @@ pub fn return_cursor(p: Point) {
     unsafe { md_return_cursor(p) }
 }
 pub fn close_slot() {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        md_recovery_stop()
+    }
     unsafe { md_close_slot() }
 }
 pub fn pointer() -> Point {
@@ -257,7 +269,15 @@ impl Source {
     pub fn end_drag(self) {
         unsafe { md_end_drag(self) }
     }
+    #[cfg(target_os = "macos")]
+    pub fn watch_replacements(self, home: Rect) {
+        unsafe { md_recovery_watch(self, home) }
+    }
     pub fn forget(self) {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            md_recovery_release(self)
+        }
         unsafe { md_forget(self) }
     }
     pub fn hover_state(self, keep: bool) {
@@ -382,6 +402,10 @@ pub fn init() {
     unsafe { md_init() }
 }
 pub fn poll() {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        md_recovery_poll()
+    }
     unsafe { md_poll() }
 }
 pub fn shutdown() {

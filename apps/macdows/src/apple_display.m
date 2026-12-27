@@ -136,6 +136,7 @@ int md_on_auxiliary(MdPoint p){
            count==1 && display==active && display!=CGMainDisplayID();
 }
 void md_remove_auxiliary(void){if(!linked){active=0;shelf=nil;}}
+uint32_t md_linked_display(void){return linked&&shelf?active:0;}
 int md_arrange(int edge,int width,int height,MdRect *out){
     if(!out||edge<MD_WEST||edge>MD_SOUTH||shelf)return 0;
     side=edge;

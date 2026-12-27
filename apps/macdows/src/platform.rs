@@ -450,6 +450,11 @@ impl Desktop for System {
         self.guard = recovery::Guard::start(src, home);
         self.guard.is_some()
     }
+    #[cfg(target_os = "macos")]
+    fn protect(&mut self, src: Source, home: Rect) -> bool {
+        src.watch_replacements(home);
+        true
+    }
     #[cfg(windows)]
     fn protected(&mut self) -> bool {
         self.guard.as_mut().is_some_and(|g| g.running())

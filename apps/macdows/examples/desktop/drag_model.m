@@ -234,6 +234,9 @@ static void sourceTest(void){
     assert(md_source_state(fixture)==0);
     absent=destroyed=YES;
     assert(md_source_state(fixture)==-1);
+    absent=NO;minimized=YES; // stale off-screen WindowServer entry
+    assert(md_source_state(fixture)==-1);
+    minimized=NO;
     printf("Source: minimized, waiting for geometry, reopened, destroyed validated separately\n");
     forgetTracked(fixture);
 }

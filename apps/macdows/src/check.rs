@@ -4,7 +4,7 @@ use crate::{
     native::{self, Camera, Placement, Source},
     os,
 };
-use macdows_core::Point;
+use macdows_core::{Edge, Point, Rect};
 use std::{
     io::{BufRead, BufReader, Write},
     process::{Command, ExitCode, Stdio},
@@ -319,6 +319,57 @@ fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
     }
     Ok(())
 }
+fn check_replacement(
+    src: Source,
+    home: Rect,
+    slot: Rect,
+    command: &mut impl Write,
+    reply: &mut impl BufRead,
+) -> Result<(), &'static str> {
+    src.watch_replacements(home);
+    if !src.place(home, Placement::Park) {
+        return Err("could not move the test window again");
+    }
+    advance(920);
+    let protected = src.geometry().is_some_and(|r| slot.contains(r.origin()));
+    if !protected {
+        return Err("active source moved unexpectedly");
+    }
+    command.write_all(b"n").map_err(|_| "editor unavailable")?;
+    advance(200);
+    src.forget();
+    let mut line = String::new();
+    reply.read_line(&mut line).map_err(|_| "no new window")?;
+    let new = Source {
+        pid: src.pid,
+        window: line.trim().parse().map_err(|_| "bad replacement id")?,
+    };
+    if new.window == 0 || new == src {
+        return Err("editor did not create a distinct window");
+    }
+    let began = Instant::now();
+    let mut at_slot = false;
+    let mut returned = false;
+    while began.elapsed() < Duration::from_secs(3) {
+        if let Some(r) = new.geometry() {
+            at_slot |= slot.contains(r.origin());
+            returned = r.origin().distance(home.origin()) <= 5;
+            if returned {
+                break;
+            }
+        }
+        advance(15);
+    }
+    let connected = native::active(slot);
+    println!(
+        "original_protected={protected} replacement_on_aux={at_slot} replacement_returned={returned} same_display={connected} return_ms={}",
+        began.elapsed().as_millis()
+    );
+    if !at_slot || !returned || !connected {
+        return Err("reopened window was not recovered on the live display");
+    }
+    Ok(())
+}
 fn test() -> Result<(), &'static str> {
     if !(native::unlocked() && os::access() && os::screen()) {
         return Err("requires unlocked desktop, Accessibility and Screen Recording");
@@ -335,9 +386,8 @@ fn test() -> Result<(), &'static str> {
         .map_err(|_| "cannot start test window")?;
     let result = (|| {
         let mut line = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut line)
-            .map_err(|_| "no window number")?;
+        let mut reply = BufReader::new(child.stdout.take().unwrap());
+        reply.read_line(&mut line).map_err(|_| "no window number")?;
         let src = Source {
             pid: child.id(),
             window: line.trim().parse().map_err(|_| "invalid window number")?,
@@ -356,7 +406,12 @@ fn test() -> Result<(), &'static str> {
             }
             advance(30);
         };
-        let result = verify(src, child.stdin.as_mut().ok_or("missing editor pipe")?);
+        let screen = native::screen();
+        let slot =
+            native::arrange(Edge::Right, screen, screen).ok_or("test display unavailable")?;
+        let command = child.stdin.as_mut().ok_or("missing editor pipe")?;
+        src.watch_replacements(home);
+        let result = verify(src, command);
         if let Some(actual) = src.geometry() {
             let _ = src.place(home.at(actual.x, actual.y), Placement::Resize);
         }
@@ -373,8 +428,10 @@ fn test() -> Result<(), &'static str> {
         if !restored {
             return Err("not restored");
         }
-        Ok(())
+        check_replacement(src, home, slot, command, &mut reply)
     })();
+    native::close_slot();
+    advance(420);
     let _ = child.kill();
     let _ = child.wait();
     result

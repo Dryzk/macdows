@@ -104,7 +104,7 @@ void md_editor_check(void){
         [test orderFrontRegardless];
         [test display];
         printf("%ld\n",(long)test.windowNumber);fflush(stdout);
-        CFAbsoluteTime deadline=CFAbsoluteTimeGetCurrent()+20;
+        CFAbsoluteTime deadline=CFAbsoluteTimeGetCurrent()+24;
         BOOL ok=NO;
         uint64_t last=0,round=0;
         while(!test.finished && CFAbsoluteTimeGetCurrent()<deadline){
@@ -115,6 +115,26 @@ void md_editor_check(void){
                 char cmd;
                 if(read(fd.fd,&cmd,1)==1){
                     if(cmd=='m')[test miniaturize:nil];
+                    if(cmd=='n'){
+                        // Emulate closing the last tab, then opening a new
+                        // window in this same process at the saved position.
+                        NSRect previous=test.frame;
+                        NSWindowStyleMask style=test.styleMask;
+                        [test close];
+                        test=nil;
+                        CFAbsoluteTime until=CFAbsoluteTimeGetCurrent()+.45;
+                        while(CFAbsoluteTimeGetCurrent()<until)pumpWindow(nil);
+                        test=[[MDCheckWindow alloc] initWithContentRect:NSMakeRect(80,80,570,320)
+                            styleMask:style backing:NSBackingStoreBuffered defer:NO];
+                        test.releasedWhenClosed=NO;
+                        test.animationBehavior=NSWindowAnimationBehaviorNone;
+                        test.title=@"Macdows · 重开窗口自检";
+                        [test setFrame:previous display:NO];
+                        [test orderFrontRegardless];
+                        [test display];
+                        printf("%ld\n",(long)test.windowNumber);fflush(stdout);
+                        continue;
+                    }
                     if(cmd=='w'||cmd=='p'){
                         round++;
                         if(cmd=='p'){canvas.received=0;canvas.wrongButton=NO;}

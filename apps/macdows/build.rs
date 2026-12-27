@@ -45,6 +45,7 @@ fn main() {
         "apple",
         "apple_camera",
         "apple_desktop",
+        "apple_recovery",
         "apple_surface",
         "apple_display",
         "apple_check",
