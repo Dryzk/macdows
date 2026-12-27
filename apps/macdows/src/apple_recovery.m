@@ -6,6 +6,7 @@
 #import <dlfcn.h>
 #import <unistd.h>
 #import "native.h"
+#import "apple_ax.h"
 
 @interface MDHome : NSObject
 @property(nonatomic,strong) NSRunningApplication *app;
@@ -72,16 +73,8 @@ static BOOL exactFrame(AXUIElementRef window,CGRect f){
         fabs(p.x-f.origin.x)<=1&&fabs(p.y-f.origin.y)<=1&&
         fabs(z.width-f.size.width)<=1&&fabs(z.height-f.size.height)<=1;
 }
-// Optional exact AX-to-Quartz match. Where unavailable, require one unique
-// matching frame and no active transfer in this process.
-static CGWindowID nativeNumber(AXUIElementRef window){
-    typedef AXError (*GetID)(AXUIElementRef,CGWindowID *);
-    static GetID get;
-    static dispatch_once_t once;
-    dispatch_once(&once,^{get=(GetID)dlsym(RTLD_DEFAULT,"_AXUIElementGetWindow");});
-    CGWindowID n=0;
-    return get && get(window,&n)==kAXErrorSuccess?n:0;
-}
+// Without an AX-to-Quartz match, require one unique matching frame and
+// no active transfer in this process.
 static id lookup(MdSource s,CGRect f,BOOL allowFrame){
     AXUIElementRef app=AXUIElementCreateApplication(s.pid);
     if(!app)return nil;

@@ -94,6 +94,8 @@ struct State{
     unsigned keyAttempts=0;
     bool composing=false,cancelling=false;
     POINT insertion{32,44};
+    int lineHeight=20;
+    int caretHeight=0;
     RECT limit{};
     int held=0;
     int shape=MD_ARROW;
@@ -102,7 +104,22 @@ struct State{
     Renderer renderer;
 };
 thread_local State st;
+// Windows input services can also ask for the focused HWND's system
+// caret. Keep it hidden: the frame already contains the real Mac caret.
+void forgetCaret(){
+    if(st.caretHeight){DestroyCaret();st.caretHeight=0;}
+}
+void updateCaret(){
+    if(!md_view_focused())return;
+    if(st.caretHeight!=st.lineHeight){
+        forgetCaret();
+        if(!CreateCaret(st.view,nullptr,1,st.lineHeight))return;
+        st.caretHeight=st.lineHeight;
+    }
+    SetCaretPos(st.insertion.x,st.insertion.y);
+}
 void cancelComposition(){
+    forgetCaret();
     st.high=0;
     if(!st.composing)return;
     st.composing=false;
@@ -128,6 +145,15 @@ bool sourceMenu(){
     return GetGUIThreadInfo(GetWindowThreadProcessId(h,nullptr),&g)&&
            (g.flags&GUI_INMENUMODE)&&g.hwndMenuOwner&&original(g.hwndMenuOwner);
 }
+void positionComposition(HWND hwnd){
+    if(auto im=ImmGetContext(hwnd)){
+        COMPOSITIONFORM f{};f.dwStyle=CFS_POINT;f.ptCurrentPos=st.insertion;
+        ImmSetCompositionWindow(im,&f);
+        CANDIDATEFORM c{};c.dwStyle=CFS_CANDIDATEPOS;c.ptCurrentPos=st.insertion;
+        c.ptCurrentPos.y+=st.lineHeight;ImmSetCandidateWindow(im,&c);
+        ImmReleaseContext(hwnd,im);
+    }
+}
 // Don't end direct pointer delivery, rebase, or clip the physical mouse.
 // Only the exact activated source can yield the keyboard. Leave popups,
 // menus, native drags and unrelated foreground windows alone.
@@ -142,7 +168,10 @@ void resumeKeys(HWND h,ULONGLONG now){
     st.retryKeys=now+55;
     ++st.keyAttempts;
     SetForegroundWindow(st.pad);
-    if(GetForegroundWindow()==st.pad)SetFocus(st.pad);
+    if(GetForegroundWindow()==st.pad){
+        SetFocus(st.pad);
+        md_resume_edit(st.source);
+    }
 }
 void releaseClip(){
     RECT active{};
@@ -213,14 +242,11 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
         if(!md_view_focused())return 0;
         st.high=0;
         st.composing=true;
-        if(auto im=ImmGetContext(hwnd)){
-            COMPOSITIONFORM f{};f.dwStyle=CFS_POINT;f.ptCurrentPos=st.insertion;
-            ImmSetCompositionWindow(im,&f);
-            CANDIDATEFORM c{};c.dwStyle=CFS_CANDIDATEPOS;c.ptCurrentPos=st.insertion;
-            c.ptCurrentPos.y+=20;ImmSetCandidateWindow(im,&c);
-            ImmReleaseContext(hwnd,im);
-        }
+        updateCaret();
+        positionComposition(hwnd);
     }
+    if(!pad && msg==WM_IME_NOTIFY && w==IMN_OPENCANDIDATE && st.composing && md_view_focused())
+        positionComposition(hwnd);
     if(!pad && msg==WM_IME_ENDCOMPOSITION)st.composing=false;
     if(!pad && msg==WM_IME_COMPOSITION && (l&GCS_RESULTSTR)){
         if(!md_view_focused()){st.composing=false;st.high=0;return 0;}
@@ -343,6 +369,7 @@ LRESULT CALLBACK windowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
             }else{
                 cancelComposition();
                 st.insertion={GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+                st.lineHeight=20;
                 st.held|=1<<button;SetCapture(hwnd);
             }
             bool relay=GetMessageExtraInfo()==static_cast<LPARAM>(MD_OWN_POINTER);
@@ -433,9 +460,13 @@ int md_direct_end(){
     if(!md_unlocked()||!SetCursorPos(st.anchor.x,st.anchor.y))return 0;
     auto foreground=GetForegroundWindow();
     if((original(foreground)||foreground==st.pad||!foreground)&&!sourceMenu()){
-        if(original(foreground))md_remember_focus(st.source);
+        bool handoff=original(foreground);
+        if(handoff)md_remember_focus(st.source);
         SetForegroundWindow(st.pad);
-        if(GetForegroundWindow()==st.pad)SetFocus(st.pad);
+        if(GetForegroundWindow()==st.pad){
+            SetFocus(st.pad);
+            if(handoff)md_resume_edit(st.source);
+        }
     }
     st.focused=GetForegroundWindow()==st.pad;
     if(!st.focused)st.lost=st.started;
@@ -626,8 +657,17 @@ void md_view_focus(MdPoint p){
     if(!st.view || st.phase!=MD_WINDOW || IsIconic(st.view))return;
     cancelComposition();
     st.insertion={p.x,p.y};ScreenToClient(st.view,&st.insertion);
+    st.lineHeight=20;
     if(GetForegroundWindow()!=st.view)SetForegroundWindow(st.view);
     if(GetForegroundWindow()==st.view)SetFocus(st.view);
+}
+void md_view_caret(MdRect r){
+    if(!md_view_focused()||r.x<0||r.y<0||r.h<1||r.h>1024||
+       r.x>=st.bounds.w||r.y+r.h>st.bounds.h)return;
+    st.insertion={r.x,r.y};
+    st.lineHeight=r.h;
+    updateCaret();
+    if(st.composing)positionComposition(st.view);
 }
 int md_view_focused(){
     return st.view&&st.phase==MD_WINDOW&&!st.iconic&&!st.closing&&!st.cancelling&&
@@ -650,6 +690,7 @@ void md_shutdown(){
     st.wheel.focus(nullptr);
     md_stop_pad({md_display().w/2,md_display().h/2});
     st.closing=true;
+    forgetCaret();
     st.renderer.close();
     if(st.view)DestroyWindow(st.view);
     if(st.pad)DestroyWindow(st.pad);

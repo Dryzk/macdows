@@ -476,6 +476,7 @@ static int specialKey(int vk){
             if(textView.hasMarkedText)[textView cancelComposition];
             if(!self.isKeyWindow)[self makeKeyAndOrderFront:nil];
             textView.insertion=e.locationInWindow;
+            textView.lineHeight=19;
             [self makeFirstResponder:textView];
             textView.suspended=NO;
         }
@@ -756,11 +757,18 @@ void md_view_focus(MdPoint p){
         if(textView.hasMarkedText)[textView cancelComposition];
         NSPoint at=NSMakePoint(p.x,desktopHeight()-p.y);
         textView.insertion=[view convertPointFromScreen:at];
+        textView.lineHeight=19;
         if(!view.isKeyWindow)[view makeKeyAndOrderFront:nil];
         if(!NSApp.active)[NSApp activate];
         [view makeFirstResponder:textView];
         textView.suspended=NO;
         [textView.inputContext invalidateCharacterCoordinates];
+    });
+}
+void md_view_caret(MdRect r){
+    dispatch_async(dispatch_get_main_queue(),^{
+        if(view&&view.phase==MD_WINDOW&&!view.stopping&&view.visible&&!view.miniaturized)
+            [textView followCaret:r];
     });
 }
 static BOOL viewerOwnsKeys(void){

@@ -4,6 +4,7 @@
 #import <dlfcn.h>
 #import <unistd.h>
 #import "native.h"
+#import "apple_ax.h"
 
 static NSDictionary *info(MdSource s){
     NSArray *items=CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow,s.window));
@@ -423,6 +424,50 @@ static AXUIElementRef controlAt(MdSource s,CGPoint p){
         CFRelease(control);return NULL;
     }
     return control;
+}
+// Geometry-only probe. Never read the string, selected text, or attributes
+// of a different window. A missing AX caret leaves the click anchor intact.
+static id caretAttribute(AXUIElementRef e,CFStringRef name){
+    CFTypeRef value=NULL;
+    AXUIElementCopyAttributeValue(e,name,&value);
+    return CFBridgingRelease(value);
+}
+int md_read_caret(MdSource s,MdRect *out){
+    @autoreleasepool{
+        if(!out||!s.pid||!s.window||!AXIsProcessTrusted())return 0;
+        NSDictionary *w=info(s);
+        MdRect r=windowRect(w);
+        if(!w||r.w<=0||r.h<=0)return 0;
+        AXUIElementRef app=AXUIElementCreateApplication(s.pid);
+        if(!app)return 0;
+        AXUIElementSetMessagingTimeout(app,.025f);
+        __attribute__((objc_precise_lifetime)) id focused=caretAttribute(app,kAXFocusedWindowAttribute);
+        __attribute__((objc_precise_lifetime)) id control=caretAttribute(app,kAXFocusedUIElementAttribute);
+        CFRelease(app);
+        if(!focused||!control||CFGetTypeID((__bridge CFTypeRef)focused)!=AXUIElementGetTypeID()||
+           CFGetTypeID((__bridge CFTypeRef)control)!=AXUIElementGetTypeID())return 0;
+        AXUIElementRef window=(__bridge AXUIElementRef)focused;
+        AXUIElementRef el=(__bridge AXUIElementRef)control;
+        AXUIElementSetMessagingTimeout(window,.025f);
+        AXUIElementSetMessagingTimeout(el,.025f);
+        if(nativeNumber(window)!=s.window||!belongsTo(el,window))return 0;
+        id selection=caretAttribute(el,kAXSelectedTextRangeAttribute);
+        if(!selection||CFGetTypeID((__bridge CFTypeRef)selection)!=AXValueGetTypeID())return 0;
+        CFRange range={0};
+        if(!AXValueGetValue((__bridge AXValueRef)selection,kAXValueCFRangeType,&range)||
+           range.location<0||range.length!=0)return 0;
+        CFTypeRef value=NULL;
+        AXError status=AXUIElementCopyParameterizedAttributeValue(el,kAXBoundsForRangeParameterizedAttribute,
+            (__bridge CFTypeRef)selection,&value);
+        CGRect box=CGRectZero;
+        BOOL ok=status==kAXErrorSuccess&&value&&CFGetTypeID(value)==AXValueGetTypeID()&&
+            AXValueGetValue((AXValueRef)value,kAXValueCGRectType,&box);
+        if(value)CFRelease(value);
+        if(!ok||!isfinite(box.origin.x)||!isfinite(box.origin.y)||!isfinite(box.size.height)||
+           box.size.height<2||box.size.height>1024||!CGRectContainsPoint(CGRectMake(r.x,r.y,r.w,r.h),box.origin))return 0;
+        *out=(MdRect){(int)round(box.origin.x-r.x),(int)round(box.origin.y-r.y),1,(int)round(box.size.height)};
+        return 1;
+    }
 }
 int md_shape(MdSource s,MdPoint at){
     @autoreleasepool{

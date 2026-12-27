@@ -233,6 +233,80 @@ fn direct_mouse_updates_the_ibeam_while_moving_and_on_reentry() {
 }
 
 #[test]
+fn direct_release_empty_field_then_typing_newline_and_left_follow_the_caret() {
+    for mac in [false, true] {
+        let mut p = Pair::new(mac, Edge::Left);
+        let (src, view) = point_at_original(&mut p);
+        p.until(|p| p.a.d.direct);
+        let local = src.at(0, 0);
+        let viewer = view.at(0, 0);
+        let at = |x, y| Rect::new(x, y, 1, 23);
+        p.a.d.source_caret = Some(at(51, 131));
+        p.a.d.buttons = 1;
+        p.until(|p| !p.b.d.focus_requests.is_empty());
+        p.a.d.buttons = 0;
+        p.until(|p| !p.b.d.view_carets.is_empty());
+        let first = p.b.d.view_carets[0];
+        assert!(
+            first
+                .origin()
+                .distance(local.map(Point::new(51, 131), viewer))
+                <= 1
+        );
+        let mouse = p.b.d.hardware;
+        for (x, y, kind, key, text) in [
+            (112, 131, native::TEXT, 0, "你好"),
+            (51, 162, native::KEY, 269, ""),
+            (118, 162, native::TEXT, 0, "输入"),
+            (87, 162, native::KEY, 293, ""),
+        ] {
+            p.a.d.source_caret = Some(at(x, y));
+            let count = p.b.d.view_carets.len();
+            p.b.event(event(true, kind, key, 0, ZERO, text));
+            p.until(|p| p.b.d.view_carets.len() > count);
+            let caret = *p.b.d.view_carets.last().unwrap();
+            assert!(caret.origin().distance(local.map(Point::new(x, y), viewer)) <= 1);
+            assert_eq!(p.b.d.hardware, mouse);
+        }
+        assert_eq!(p.a.d.targets.len(), 4);
+        assert!(p.a.d.keyboard.is_empty());
+    }
+}
+
+#[test]
+fn caret_replies_cannot_outlive_a_click_blur_or_minimize() {
+    for mac in [false, true] {
+        let mut p = Pair::new(mac, Edge::Right);
+        p.transfer();
+        let (_, id, _) = target(&p);
+        let ticket = p.b.serial;
+        p.b.watch_caret();
+        let deliver =
+            |p: &mut Pair, id, t| assert!(p.b.receive(Msg::Caret(id, t, 4000, 9000, 15000)));
+        deliver(&mut p, id + 2, ticket);
+        assert!(p.b.d.view_carets.is_empty());
+        deliver(&mut p, id, ticket);
+        assert_eq!(p.b.d.view_carets.len(), 1);
+        let newer = p.b.serial;
+        p.b.watch_caret();
+        deliver(&mut p, id, ticket);
+        assert!(p.b.receive(Msg::Caret(id, newer, 5000, 9000, 8000)));
+        assert_eq!(p.b.d.view_carets.len(), 1);
+        deliver(&mut p, id, newer);
+        assert_eq!(p.b.d.view_carets.len(), 2);
+        p.b.event(event(true, native::BLUR, 0, 0, ZERO, ""));
+        p.b.event(event(true, native::ACTIVATE, 0, 0, ZERO, ""));
+        deliver(&mut p, id, newer);
+        let third = p.b.serial;
+        p.b.watch_caret();
+        p.b.event(event(true, native::MINIMIZED, 1, 0, ZERO, ""));
+        deliver(&mut p, id, third);
+        assert_eq!(p.b.d.view_carets.len(), 2);
+        p.until(|p| p.a.d.ended_edits > 0);
+    }
+}
+
+#[test]
 fn a_focus_timeout_never_replays_typing_after_late_activation() {
     let mut p = Pair::new(true, Edge::Left);
     p.transfer();

@@ -1,10 +1,10 @@
-# Macdows 0.4.3 预览版
+# Macdows 0.4.4 预览版
 
 Windows 和 Mac 各打开一个客户端。配对后把鼠标移过相邻边缘就能操作另一台电脑，按住应用标题栏可以连窗口一起拖过去。应用、文件和进程继续留在原电脑。
 
 ## 从旧版升级
 
-两端都要使用 0.4.3（第 18 版）。客户端左上角显示版本号和构建号，Windows 和 Mac 同步更新。新版增加了窗口失焦通知，与 0.4.2 及更早版本的配对协议不同。升级前先取回窗口并退出两端旧版。保留原来的安装位置和排列，启动新版后重新配对。
+两端都要使用 0.4.4（第 19 版）。客户端左上角显示版本号和构建号，Windows 和 Mac 同步更新。新版支持跟随插入点定位输入法候选框，与 0.4.3 及更早版本的配对协议不同。升级前先取回窗口并退出两端旧版。保留原来的安装位置和排列，启动新版后重新配对。
 
 Mac 首次改用固定签名或更换签名身份时，可能需要重新授权。客户端只显示缺少的权限，已显示「已就绪」时无需操作。如果系统开关已打开，退出重开仍未生效，在对应权限列表选中旧版 Macdows，点减号移除，再从当前客户端重新申请。详情见 [Apple 关于代码身份与隐私授权的说明](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/)。
 
@@ -33,7 +33,7 @@ Mac 首次改用固定签名或更换签名身份时，可能需要重新授权�
 ## 使用方法
 
 - **移动鼠标**。直接穿过相邻边缘。沿原路移回即可返回，也可以按 Esc。两边的鼠标、触控板都能发起跨屏操作。
-- **窗口显示在哪台电脑，就用那台电脑的输入法。** Windows 窗口拖到 Mac 后，用 Windows 键鼠也在 Mac 上组词、选字。Mac 窗口拖到 Windows 后则用 Windows 输入法。点击输入框确定输入位置，移动鼠标不会换输入框。只有确认后的文字和编辑命令会发回原应用。切换窗口、最小化或断开连接时，未确认的组词会取消。若提示键盘尚未接入，请再点一下输入框。受系统保留快捷键、窗口权限和第三方应用实现影响，部分按键可能不可用。
+- **窗口显示在哪台电脑，就用那台电脑的输入法。** Windows 窗口拖到 Mac 后，用 Windows 键鼠也在 Mac 上组词、选字。Mac 窗口拖到 Windows 后则用 Windows 输入法。点击输入框确定输入位置，移动鼠标不会换输入框。只有确认后的文字和编辑命令会发回原应用。输入法候选框跟随文字插入点，切换输入框后会丢弃上一处的位置。原应用不提供插入点位置时，候选框用最近一次点击位置。切换窗口、最小化或断开连接时，未确认的组词会取消。若提示键盘尚未接入，请再点一下输入框。受系统保留快捷键、窗口权限和第三方应用实现影响，部分按键可能不可用。
 - **移动窗口**。按住普通应用标题栏的空白处往相邻边缘拖。Mac 识别到窗口跟随标题栏向接缝移动后，会提前在本机为这个窗口准备采集，窗口到达接缝才开始发送。拖动时两边分别显示对应的部分。指针过界后松手，目标端会显示无额外边框的窗口。反向拖动标题栏可以取回。
 - **操作窗口**。在移入的窗口里悬浮、点击、输入、滚动或拖选。移开指针或遮住窗口时会结束悬浮。点移入窗口的关闭按钮会把窗口送回原电脑，原应用保留。应用自己的退出命令仍会退出原应用。
 - **调整尺寸**。拖动窗口边缘或角落，原应用会按所在显示器的缩放比例跟随调整。松手后再核对实际尺寸。应用有最小尺寸、固定宽高比或拒绝调整时，客户端按原应用允许的大小显示。双击标题栏空白处，或在接收端的 Macdows 里点「最大化」「还原大小」。
@@ -60,6 +60,7 @@ Mac 首次改用固定签名或更换签名身份时，可能需要重新授权�
 - `session.rs` 处理键鼠归属和两端状态，`share.rs` 处理窗口拖动、交互和复位，`window_state.rs` 协调最小化和实际尺寸，`direct.rs` 协调原窗口的直接操作。
 - `windows_display.cpp` 和 `apple_display.m` 管理临时显示器。`windows_pointer.hpp` 与 `apple_desktop.m` 在本机核对原窗口和坐标，处理输入及清理。
 - `wire.rs` 负责发现、双端确认、加密传输及图像分片，`media.rs` 负责差分编码。
+- `caret.rs` 在点击、输入和窗口尺寸变化后短时查询插入点。Windows 读取窗口线程的光标矩形或 Chromium 的 `OBJID_CARET`。Mac 在核对原窗口后向辅助功能接口查询选区的矩形。只传递窗口内的相对位置和高度，不传递控件内容或文本偏移量。
 - `native.rs` 与 `platform.rs` 对接 Win32、Direct2D、AppKit 和 ScreenCaptureKit。自动测试使用桌面模型和专用的屏外测试窗口，不向用户正在使用的应用投递键鼠事件。
 
 Windows 安装 Rust、MSVC 和 Windows SDK，运行 `./packaging/windows.ps1`。Mac 安装 Rust 和 Apple 命令行开发工具，运行 `bash packaging/macos.sh`。构建产物在各自的 `dist` 下。Mac 只保留 `Macdows-macOS-arm64.zip`，打包时会解压验签并清理临时副本。升级时退出旧版，解压后用新版替换原应用。
@@ -85,7 +86,7 @@ Mac 在仓库根目录运行 `sh apps/macdows/examples/desktop/mac-tests.sh`。�
 3. 先让普通应用位于 Macdows 前面。用触控板和鼠标分别过界、停留、返回。然后用同一台电脑的鼠标或触控板从标题栏一次拖过接缝，在另一端松手。先用刚才拖动的设备点击蓝色区域，松开后轻移一点，确认指针从刚才的位置继续移动。点标题栏空白处，移回内容区，确认仍在目标屏。再换用接收端本机设备点按钮、右键、拖选、滚动和输入测试文字。检查每次点击只计一次，输入框有插入光标。
 4. 鼠标悬停时蓝色区域应变绿，移开后恢复蓝色。拖动边缘，观察区域内的实际尺寸读数跟着改变。在接收端最小化，直接点「最大化」再点「还原大小」。再次最小化，用 Dock、任务栏或「恢复窗口」还原。用标题栏拖回，换方向重复。最后将空白窗口留在另一端，断开连接，确认窗口回到原主屏、临时屏消失。
 
-独立的扩展屏检查请与配对测试分开进行。先取回窗口并断开两端连接。`display_probe.cpp` 默认只读，以 `--temporary-left` 启动才会请求管理员许可，短暂接入 Windows 左侧扩展屏，检查自建测试窗口后移除。Mac 安装版以 `--diagnostics` 启动可读取权限状态，以 `--self-test` 启动仅测试自己创建的临时编辑器。传送前先模拟系统在重连时把窗口移到临时屏，检查 `reconnect_on_aux=true` 和 `reconnect_returned=true`。窗口内点击、拖动和右键自检应显示 `roundtrip_mask=31`、`exact=true`、`pointer_stationary=true`。滚轮自检分别在点击后、悬停时和桌面路径检查方向、净移动量和绝对移动量。一格滚轮对应 40 个逻辑点。`observed_ms` 包含编辑器处理和自检轮询时间。最后，编辑器在临时屏关闭并重建窗口，`original_protected`、`replacement_on_aux`、`replacement_returned` 和 `same_display` 都应为 `true`。
+独立的扩展屏检查请与配对测试分开进行。先取回窗口并断开两端连接。`display_probe.cpp` 默认只读，以 `--temporary-left` 启动才会请求管理员许可，短暂接入 Windows 左侧扩展屏，检查自建测试窗口后移除。Mac 安装版以 `--diagnostics` 启动可读取权限状态，以 `--self-test` 启动仅测试自己创建的临时编辑器。传送前先模拟系统在重连时把窗口移到临时屏，检查 `reconnect_on_aux=true` 和 `reconnect_returned=true`。在空白编辑器里的插入点应随输入和换行移动，检查 `caret_empty=true advances=true newline=true chinese=true`。窗口内点击、拖动和右键自检应显示 `roundtrip_mask=31`、`exact=true`、`pointer_stationary=true`。滚轮自检分别在点击后、悬停时和桌面路径检查方向、净移动量和绝对移动量。一格滚轮对应 40 个逻辑点。`observed_ms` 包含编辑器处理和自检轮询时间。最后，编辑器在临时屏关闭并重建窗口，`original_protected`、`replacement_on_aux`、`replacement_returned` 和 `same_display` 都应为 `true`。
 
 排查触控板过界后弹回或滚轮无响应时，先退出 Macdows。Mac 用 `open --stderr "$HOME/Library/Logs/Macdows-routing.log" "$HOME/Applications/Macdows.app" --args --routing-check` 启动。Windows 可在仓库根目录的 PowerShell 中用 `Start-Process -FilePath .\dist\Macdows.exe -ArgumentList '--routing-check' -RedirectStandardError .\target\routing.log` 启动。诊断行以 `route` 开头，包含控制权变更原因、滚动经过的路径与相对时间，不记录坐标、按键、滚动方向和距离、画面或应用名称。按正常方式重开即可停止诊断。排查后可删除该日志。
 

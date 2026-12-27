@@ -94,6 +94,7 @@ END
     }
     println!("cargo:rerun-if-changed=src/apple.m");
     println!("cargo:rerun-if-changed=src/apple_text.h");
+    println!("cargo:rerun-if-changed=src/apple_ax.h");
     println!("cargo:rerun-if-changed=src/apple_detail.h");
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap() != "macos" {
         return;
@@ -200,6 +201,7 @@ fn native_windows() {
         "imm32",
         "gdi32",
         "ole32",
+        "oleacc",
         "cfgmgr32",
         "shell32",
     ] {

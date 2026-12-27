@@ -43,6 +43,7 @@ impl<D: Desktop> Session<D> {
         v.focus = true;
         v.cursor = p;
         self.d.focus_view(p);
+        self.watch_caret();
     }
 
     pub(super) fn release_keys(&mut self, g: &mut Guest) {

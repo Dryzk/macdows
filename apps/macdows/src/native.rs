@@ -112,6 +112,8 @@ unsafe extern "C" {
     fn md_end_edit(s: Source);
     fn md_shape(s: Source, p: Point) -> i32;
     fn md_view_shape(value: i32);
+    fn md_read_caret(s: Source, out: *mut Rect) -> i32;
+    fn md_view_caret(r: Rect);
     fn md_local_target(
         src: Source,
         p: Point,
@@ -165,6 +167,13 @@ pub fn end_edit(s: Source) {
 }
 pub fn shape(s: Source, p: Point) -> u8 {
     unsafe { md_shape(s, p).clamp(0, 3) as u8 }
+}
+pub fn read_caret(src: Source) -> Option<Rect> {
+    let mut r = Rect::default();
+    (unsafe { md_read_caret(src, &mut r) } != 0 && r.valid()).then_some(r)
+}
+pub fn view_caret(r: Rect) {
+    unsafe { md_view_caret(r) }
 }
 pub fn view_shape(value: u8) {
     unsafe { md_view_shape(value.min(3).into()) }

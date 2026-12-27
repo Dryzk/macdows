@@ -208,6 +208,9 @@ impl<D: Desktop> Session<D> {
             self.send(Msg::FocusView(a.seq, c.id, a.path.point()));
         }
         let released = c.buttons != 0 && buttons == 0;
+        if released && let Some(o) = &mut self.out {
+            o.caret.refresh();
+        }
         c.buttons = buttons;
         // A click can deactivate the macOS fallback keyboard panel.
         // Restore it on release. The continuous trackpad path never enters here.

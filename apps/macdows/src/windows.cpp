@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <dwmapi.h>
+#include <oleacc.h>
 #include <algorithm>
 #include <atomic>
 #include "windows_owned.hpp"
@@ -244,6 +245,42 @@ int md_place(MdSource s,MdRect r,int mode){
 #include "windows_pointer.hpp"
 #include "windows_edit.hpp"
 void md_end_edit(MdSource s){edit::browser.end(s);}
+// Runs on the geometry worker, never on the input pump. GetGUIThreadInfo
+// covers native controls. Chromium exposes OBJID_CARET on the exact browser
+// window even when it has no Win32 caret. Never query the desktop, inspect
+// document contents or keep accessibility objects between samples.
+int md_read_caret(MdSource s,MdRect *out){
+    HWND root=checked(s);
+    if(!out||!root||!md_display_source(s)||!IsWindowVisible(root)||IsIconic(root))return 0;
+    GUITHREADINFO gui{sizeof(gui)};
+    if(!GetGUIThreadInfo(GetWindowThreadProcessId(root,nullptr),&gui)||
+       !gui.hwndFocus||GetAncestor(gui.hwndFocus,GA_ROOT)!=root||
+       (gui.flags&(GUI_INMOVESIZE|GUI_INMENUMODE|GUI_SYSTEMMENUMODE|GUI_POPUPMENUMODE)))return 0;
+    POINT at{};
+    LONG height=0;
+    if(gui.hwndCaret&&GetAncestor(gui.hwndCaret,GA_ROOT)==root){
+        at={gui.rcCaret.left,gui.rcCaret.top};
+        height=gui.rcCaret.bottom-gui.rcCaret.top;
+        if(!ClientToScreen(gui.hwndCaret,&at))return 0;
+    }else if(edit::BrowserFocus::supported(root)){
+        struct Apartment {
+            HRESULT status=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+            ~Apartment(){if(SUCCEEDED(status))CoUninitialize();}
+        };
+        static thread_local Apartment apartment;
+        if(FAILED(apartment.status))return 0;
+        Microsoft::WRL::ComPtr<IAccessible> obj;
+        if(AccessibleObjectFromWindow(root,OBJID_CARET,IID_PPV_ARGS(&obj))!=S_OK||!obj)return 0;
+        VARIANT self{};self.vt=VT_I4;self.lVal=CHILDID_SELF;
+        LONG width{};
+        if(obj->accLocation(&at.x,&at.y,&width,&height,self)!=S_OK||width<0)return 0;
+    }else return 0;
+    if(height<2||height>1024||checked(s)!=root||!md_display_source(s)||IsIconic(root))return 0;
+    RECT window=bounds(root);
+    if(!PtInRect(&window,at))return 0;
+    *out={int(at.x-window.left),int(at.y-window.top),1,int(height)};
+    return 1;
+}
 int md_shape(MdSource s,MdPoint pos){
     HWND root=checked(s);if(!root)return MD_ARROW;
     RECT r=bounds(root);
@@ -276,6 +313,14 @@ void md_remember_focus(MdSource s){
     if(GetGUIThreadInfo(GetWindowThreadProcessId(content,nullptr),&g)&&
        owned(content,g.hwndFocus)&&GetForegroundWindow()==root)
         route.keyboard=g.hwndFocus;
+}
+// Keep the clicked field visually focused as soon as the keyboard returns
+// to the pad, before any IME composition or first WM_CHAR. Only the verified
+// focus from that handoff is eligible. The desktop focus stays on the pad.
+void md_resume_edit(MdSource s){
+    auto root=checked(s);
+    if(root&&route.root==root&&route.keyboardRoot==root&&route.keyboard&&md_pad_owns_source(s))
+        edit::browser.ready(s,root,route.keyboard);
 }
 int md_target(MdSource s,MdPoint pos,int kind,int a,int b,int held,const char *utf8){
     HWND root=checked(s);

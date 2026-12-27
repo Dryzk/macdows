@@ -226,6 +226,7 @@ fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
     accepted &= src.local_target(p, native::BUTTON, 0, 1, 1, "");
     accepted &= src.local_target(p, native::BUTTON, 0, 0, 0, "");
     advance(55);
+    let empty = native::read_caret(src);
     let text_sent = src.target(p, native::TEXT, 0, 0, 0, "Macdows 2715");
     let written = Instant::now();
     let mut visible = false;
@@ -248,6 +249,27 @@ fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
     let returned = !native::borrowed();
     println!(
         "text_sent={text_sent} typed_and_focused={visible} frame_updated={changed} pointer_returned={returned}"
+    );
+    // The private editor is the only source under test. Compare changes
+    // relative to its own origin, and never log positions or typed strings.
+    advance(30);
+    let after = native::read_caret(src);
+    let advances = empty
+        .zip(after)
+        .is_some_and(|(a, b)| b.x > a.x && b.y == a.y);
+    let enter = visible && src.target(p, native::KEY, 269, 0, 0, "");
+    advance(95);
+    let line = native::read_caret(src);
+    let newline = enter && after.zip(line).is_some_and(|(a, b)| b.y > a.y && b.x < a.x);
+    let commit = visible && src.target(p, native::TEXT, 0, 0, 0, "中文");
+    advance(75);
+    let chinese = commit
+        && line
+            .zip(native::read_caret(src))
+            .is_some_and(|(a, b)| b.x > a.x && b.y == a.y);
+    println!(
+        "caret_empty={} advances={advances} newline={newline} chinese={chinese}",
+        empty.is_some()
     );
     let mut larger = at;
     larger.w += 110;
@@ -310,6 +332,9 @@ fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
     }
     if !text_sent || !visible || !changed || !returned {
         return Err("window input or redraw missing");
+    }
+    if !advances || !newline || !chinese {
+        return Err("editor insertion point did not follow committed text and newline");
     }
     if !resized || !scaled {
         return Err("source or capture size did not follow");

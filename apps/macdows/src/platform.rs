@@ -10,6 +10,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc,
     },
     thread,
     time::{Duration, Instant},
@@ -262,6 +263,10 @@ pub trait Desktop {
         0
     }
     fn view_shape(&mut self, _shape: u8) {}
+    fn view_caret(&mut self, _r: Rect) {}
+    fn read_caret(&mut self, _src: Source) -> Option<mpsc::Receiver<Rect>> {
+        None
+    }
     fn prepare_capture(&mut self, _src: Source) {}
     fn cancel_capture(&mut self) {}
     fn stream(&mut self, src: Source, id: u64, video: Video) -> Self::Feed;
@@ -298,7 +303,31 @@ pub trait Desktop {
     fn minimize(&mut self);
 }
 
+// AX/MSAA are cross-process calls. One slow provider must never block
+// input or pile up work. Each click can discard its own pending reply.
+struct CaretJob {
+    src: Source,
+    requested: Instant,
+    reply: mpsc::SyncSender<Rect>,
+}
+fn caret_worker() -> Option<mpsc::SyncSender<CaretJob>> {
+    let (tx, rx) = mpsc::sync_channel::<CaretJob>(1);
+    thread::Builder::new()
+        .name("caret".into())
+        .spawn(move || {
+            while let Ok(job) = rx.recv() {
+                if job.requested.elapsed() < Duration::from_millis(80)
+                    && let Some(r) = native::read_caret(job.src)
+                {
+                    let _ = job.reply.try_send(r);
+                }
+            }
+        })
+        .ok()?;
+    Some(tx)
+}
 pub struct System {
+    caret: Option<mpsc::SyncSender<CaretJob>>,
     #[cfg(target_os = "macos")]
     prepared: Option<PreparedCapture>,
     #[cfg(windows)]
@@ -308,6 +337,7 @@ impl System {
     pub fn init() -> Self {
         native::init();
         Self {
+            caret: None,
             #[cfg(target_os = "macos")]
             prepared: None,
             #[cfg(windows)]
@@ -426,6 +456,24 @@ impl Desktop for System {
     }
     fn shape(&self, src: Source, p: Point) -> u8 {
         native::shape(src, p)
+    }
+    fn view_caret(&mut self, r: Rect) {
+        native::view_caret(r);
+    }
+    fn read_caret(&mut self, src: Source) -> Option<mpsc::Receiver<Rect>> {
+        if self.caret.is_none() {
+            self.caret = caret_worker();
+        }
+        let (reply, rx) = mpsc::sync_channel(1);
+        self.caret
+            .as_ref()?
+            .try_send(CaretJob {
+                src,
+                requested: Instant::now(),
+                reply,
+            })
+            .ok()?;
+        Some(rx)
     }
     fn view_shape(&mut self, shape: u8) {
         native::view_shape(shape)

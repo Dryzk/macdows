@@ -80,6 +80,9 @@ struct Mock {
     refuse_reopen: bool,
     slot_closed: bool,
     shape: u8,
+    source_caret: Option<Rect>,
+    view_carets: Vec<Rect>,
+    caret_reads: usize,
     primed: bool,
     preparations: u32,
     reused: u32,
@@ -128,6 +131,9 @@ impl Mock {
             refuse_reopen: false,
             slot_closed: false,
             shape: 0,
+            source_caret: None,
+            view_carets: Vec::new(),
+            caret_reads: 0,
             primed: false,
             preparations: 0,
             reused: 0,
@@ -293,6 +299,17 @@ impl Desktop for Mock {
     }
     fn view_shape(&mut self, shape: u8) {
         self.shape = shape;
+    }
+    fn read_caret(&mut self, src: Source) -> Option<mpsc::Receiver<Rect>> {
+        assert_eq!(src, WINDOW);
+        self.caret_reads += 1;
+        let (tx, rx) = mpsc::sync_channel(1);
+        tx.send(self.source_caret?).unwrap();
+        Some(rx)
+    }
+    fn view_caret(&mut self, r: Rect) {
+        assert!(self.visible.unwrap().0.at(0, 0).contains(r.origin()));
+        self.view_carets.push(r);
     }
     fn prepare_capture(&mut self, src: Source) {
         assert_eq!(src, WINDOW);

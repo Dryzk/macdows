@@ -1,6 +1,8 @@
 //! A dragged window keeps its original process. Each peer owns only local OS
 //! identifiers. The two Grab values describe complementary pieces at the seam.
 use super::*;
+#[path = "caret.rs"]
+mod caret;
 #[path = "window_state.rs"]
 mod state;
 const NORMAL: Rect = Rect::new(0, 0, 65536, 65536);
@@ -29,6 +31,7 @@ pub(super) struct Outgoing<F> {
     revisit: bool,
     hovered: Option<Point>,
     shape: u8,
+    pub(super) caret: caret::Tracker,
 }
 impl<F> Outgoing<F> {
     pub(super) fn inspect_at(&mut self, p: Point, mac: bool, entering: bool) {
@@ -77,6 +80,7 @@ pub(super) struct Portal {
     phase: Option<ViewState>,
     frame: bool,
     pub focus: bool,
+    caret_ticket: Option<u64>,
     pub minimized: bool,
     zoomed: Option<Rect>,
     reflow_on_drop: bool,
@@ -113,6 +117,7 @@ impl Portal {
         if let Some(phase) = self.phase {
             if phase == ViewState::Transit {
                 self.focus = false;
+                self.caret_ticket = None;
             }
             d.show(self.rect, phase, &self.title);
             if phase == ViewState::Drop {
@@ -123,6 +128,7 @@ impl Portal {
         } else {
             d.hide(false);
             self.focus = false;
+            self.caret_ticket = None;
         }
     }
     fn update(&mut self, p: Point, input: Option<Input>) -> Msg {
@@ -382,6 +388,7 @@ impl<D: Desktop> Session<D> {
             revisit: false,
             hovered: None,
             shape: 0,
+            caret: caret::Tracker::default(),
         });
         let c = Carry {
             id,
@@ -628,6 +635,7 @@ impl<D: Desktop> Session<D> {
                     frame: false,
                     minimized: false,
                     focus: false,
+                    caret_ticket: None,
                     zoomed: None,
                     reflow_on_drop: false,
                     held: 0,
@@ -681,8 +689,29 @@ impl<D: Desktop> Session<D> {
                 }
             }
             Msg::ViewBlur(id) => {
-                if let Some(o) = self.out.as_ref().filter(|o| o.id == id) {
+                if let Some(o) = self.out.as_mut().filter(|o| o.id == id) {
+                    o.caret.start(0);
                     self.d.end_edit(o.src);
+                }
+            }
+            Msg::WatchCaret(id, ticket) if self.other_id(ticket) => {
+                if let Some(o) = self
+                    .out
+                    .as_mut()
+                    .filter(|o| o.id == id && o.detached && o.presented && o.parked)
+                {
+                    o.caret.start(ticket);
+                }
+            }
+            Msg::Caret(id, ticket, x, y, bottom) => {
+                if let Some(v) = &self.view
+                    && v.id == id
+                    && v.caret_ticket == Some(ticket)
+                    && v.interactive()
+                    && v.focus
+                    && let Some(r) = caret::decode(v.rect, x, y, bottom)
+                {
+                    self.d.view_caret(r);
                 }
             }
             Msg::Shape(id, value) if value <= 3 => {
@@ -804,6 +833,9 @@ impl<D: Desktop> Session<D> {
                 } else {
                     self.d.target(o.src, pt, o.held, input.as_ref())
                 };
+                if sent && input.is_some() {
+                    o.caret.refresh();
+                }
                 if matches!(input, Some(Input::Scroll(..))) {
                     wheel_route(if sent {
                         "scroll-window"
@@ -936,6 +968,14 @@ impl<D: Desktop> Session<D> {
             return;
         };
         let id = o.id;
+        if o.parked
+            && o.detached
+            && o.presented
+            && o.held == 0
+            && let Some((x, y, bottom)) = o.caret.poll(&mut self.d, o.src, o.size)
+        {
+            self.link.send(Msg::Caret(id, o.caret.ticket, x, y, bottom));
+        }
         if o.parked
             && o.held == 0
             && let Some((t, p)) = o.inspect
@@ -1112,12 +1152,25 @@ impl<D: Desktop> Session<D> {
         let hit = buttons == 0 && v.rect.contains(p) && self.d.hit(p);
         self.hover_point(hit.then_some(p));
     }
+    pub(super) fn watch_caret(&mut self) {
+        let ticket = self.id();
+        if let Some(v) = self.view.as_mut().filter(|v| v.interactive() && v.focus) {
+            v.caret_ticket = Some(ticket);
+            self.link.send(Msg::WatchCaret(v.id, ticket));
+        }
+    }
     pub(super) fn view_send(&mut self, p: Point, input: Option<Input>) {
         if let Some(v) = &mut self.view
             && v.interactive()
         {
+            let watch = matches!(input, Some(Input::Button(0, true)))
+                || (v.caret_ticket.is_none()
+                    && matches!(input, Some(Input::Text(_) | Input::Key(..))));
             let msg = v.update(p, input);
             self.send(msg);
+            if watch {
+                self.watch_caret();
+            }
         }
     }
     pub(super) fn cancel_presses(&mut self) {
@@ -1148,6 +1201,7 @@ impl<D: Desktop> Session<D> {
         if let Some(v) = &mut self.view
             && std::mem::take(&mut v.focus)
         {
+            v.caret_ticket = None;
             self.link.send(Msg::ViewBlur(v.id));
         }
     }

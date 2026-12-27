@@ -59,9 +59,13 @@ int md_direct_end(void);
 enum { MD_ARROW=0, MD_IBEAM=1, MD_HAND=2, MD_CROSS=3 };
 int md_shape(MdSource s,MdPoint point);
 void md_view_shape(int value);
+// Local geometry only. No text, selection offsets or OS handles cross the wire.
+int md_read_caret(MdSource s,MdRect *out);
+void md_view_caret(MdRect r);
 #ifdef _WIN32
 void md_interacting(MdSource s);
 void md_remember_focus(MdSource s);
+void md_resume_edit(MdSource s);
 int md_pad_owns_source(MdSource s);
 void md_end_edit(MdSource s);
 void md_shortcut(int key,int modifiers);

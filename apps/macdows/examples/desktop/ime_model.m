@@ -13,10 +13,11 @@
 @property(weak) NSResponder *firstResponder;
 @end
 @implementation TextOwner
+- (NSRect)convertRectToScreen:(NSRect)r{return NSOffsetRect(r,100,200);}
 @end
 static TextOwner *owner;
 static NSMutableArray<NSString *> *commits;
-static unsigned commands,discarded;
+static unsigned commands,discarded,invalidated;
 void md_emit(int target,int kind,int a,int b,int x,int y,const char *text){
     assert(target==MD_VIEW);
     if(kind==MD_KEY){assert(a==264);commands++;return;}
@@ -41,7 +42,8 @@ void md_emit(int target,int kind,int a,int b,int x,int y,const char *text){
 @implementation ModelText
 - (NSWindow *)window{return (NSWindow *)owner;}
 - (NSTextInputContext *)inputContext{return (NSTextInputContext *)self;}
-- (void)invalidateCharacterCoordinates{}
+- (NSRect)convertRect:(NSRect)rect toView:(NSView *)view{return rect;}
+- (void)invalidateCharacterCoordinates{invalidated++;}
 - (void)discardMarkedText{
     discarded++;
     [self insertText:@"cancelled" replacementRange:NSMakeRange(NSNotFound,0)];
@@ -61,12 +63,24 @@ int main(void){
         assert(v.canCompose&&!v.hasMarkedText);
         [v setMarkedText:@"ni" selectedRange:NSMakeRange(2,0) replacementRange:none];
         assert(v.hasMarkedText&&!preview.hidden&&commits.count==0);
+        unsigned before=invalidated;
+        [v followCaret:(MdRect){160,125,1,21}];
+        NSRect first=[v firstRectForCharacterRange:v.selectedRange actualRange:NULL];
+        assert(invalidated==before+1&&NSEqualRects(first,NSMakeRect(260,464,1,21)));
+        assert(preview.frame.origin.x==160&&preview.frame.origin.y==264);
+        [v followCaret:(MdRect){54,160,1,22}];
+        NSRect next=[v firstRectForCharacterRange:v.selectedRange actualRange:NULL];
+        assert(NSEqualRects(next,NSMakeRect(154,428,1,22)));
+        [v followCaret:(MdRect){600,600,1,30}];
+        assert(v.hasMarkedText&&NSEqualPoints(v.insertion,NSMakePoint(54,228)));
         [v setMarkedText:@"nihao" selectedRange:NSMakeRange(5,0) replacementRange:none];
         assert(v.markedRange.length==5&&commits.count==0);
         [v insertText:[[NSAttributedString alloc] initWithString:@"你好"] replacementRange:none];
         assert(commits.count==1&&[commits[0] isEqualToString:@"你好"]&&!v.hasMarkedText&&preview.hidden);
         [v setMarkedText:@"zhong" selectedRange:NSMakeRange(5,0) replacementRange:none];
         [v cancelComposition];
+        [v followCaret:(MdRect){55,60,1,20}];
+        assert(NSEqualPoints(v.insertion,NSMakePoint(54,228)));
         assert(discarded==1&&commits.count==1&&preview.hidden&&!v.hasMarkedText);
         for(int i=0;i<6;i++){
             v.suspended=i==0;

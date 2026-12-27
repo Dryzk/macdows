@@ -22,6 +22,25 @@ const HWND sibling=reinterpret_cast<HWND>(uintptr_t(0x7072));
 HWND foreground=pad;
 HWND focus{};
 unsigned committed=0,discarded=0;
+unsigned resumedEditing=0;
+POINT composingAt{},candidatesAt{};
+int caretSize=0;
+POINT systemCaret{};
+BOOL startCaret(HWND h,HBITMAP,int width,int height){
+    assert(h==viewer&&width==1&&height>0&&focus==viewer&&foreground==viewer&&!caretSize);
+    caretSize=height;
+    return TRUE;
+}
+BOOL moveCaret(int x,int y){
+    assert(caretSize&&focus==viewer&&foreground==viewer);
+    systemCaret={x,y};
+    return TRUE;
+}
+BOOL stopCaret(){
+    assert(caretSize);
+    caretSize=0;
+    return TRUE;
+}
 HIMC context(HWND h){assert(h==viewer);return reinterpret_cast<HIMC>(h);}
 LONG composition(HIMC im,DWORD kind,void *out,DWORD capacity){
     const wchar_t value[]=L"窗口🙂";
@@ -125,6 +144,10 @@ void md_remember_focus(MdSource s){
     assert(s.window==0x7070&&s.pid==23&&model::foreground==model::origin);
     ++model::remembered;
 }
+void md_resume_edit(MdSource s){
+    assert(s.window==0x7070&&s.pid==23&&model::foreground==model::pad);
+    ++model::resumedEditing;
+}
 void md_end_edit(MdSource){}
 MdScreen md_display(){return {2560,1440,1250,{0,0,2560,1380}};}
 #define SetWindowTextW model::text
@@ -144,10 +167,13 @@ MdScreen md_display(){return {2560,1440,1250,{0,0,2560,1380}};}
 #define GetMessageExtraInfo() model::extra
 #define GetForegroundWindow() model::foreground
 #define GetFocus() model::focus
+#define CreateCaret model::startCaret
+#define SetCaretPos model::moveCaret
+#define DestroyCaret model::stopCaret
 #define ImmGetContext model::context
 #define ImmReleaseContext(...) TRUE
-#define ImmSetCompositionWindow(...) TRUE
-#define ImmSetCandidateWindow(...) TRUE
+#define ImmSetCompositionWindow(im,f) ((void)(model::composingAt=(f)->ptCurrentPos))
+#define ImmSetCandidateWindow(im,c) ((void)(model::candidatesAt=(c)->ptCurrentPos))
 #define ImmGetCompositionStringW model::composition
 #define ImmNotifyIME model::discard
 #define GetWindowThreadProcessId model::owner
@@ -243,7 +269,17 @@ static void testViewerIme(){
     using namespace model;
     foreground=focus=viewer;
     assert(md_view_focused());
+    md_view_caret({70,105,1,23});
+    assert(caretSize==23&&systemCaret.x==70&&systemCaret.y==105);
     windowProc(viewer,WM_IME_STARTCOMPOSITION,0,0);
+    assert(composingAt.x==70&&composingAt.y==105&&candidatesAt.x==70&&candidatesAt.y==128);
+    md_view_caret({30,142,1,26});
+    assert(caretSize==26&&systemCaret.x==30&&systemCaret.y==142);
+    windowProc(viewer,WM_IME_NOTIFY,IMN_OPENCANDIDATE,0);
+    assert(st.composing&&composingAt.x==30&&composingAt.y==142&&candidatesAt.y==168);
+    md_view_caret({-1,32,1,9});
+    md_view_caret({8000,84,1,21});
+    assert(candidatesAt.y==168&&candidatesAt.x==30);
     windowProc(viewer,WM_IME_COMPOSITION,0,GCS_COMPSTR);
     assert(st.composing&&!committed&&events.empty());
     assert(!windowProc(viewer,WM_IME_COMPOSITION,0,GCS_RESULTSTR));
@@ -253,6 +289,8 @@ static void testViewerIme(){
     focus=nullptr;
     windowProc(viewer,WM_KILLFOCUS,0,0);
     assert(!md_view_focused()&&!st.composing&&discarded==1);
+    md_view_caret({129,20,1,23});
+    assert(!caretSize&&st.insertion.x==30&&st.insertion.y==142);
     windowProc(viewer,WM_IME_COMPOSITION,0,GCS_RESULTSTR);
     windowProc(viewer,WM_CHAR,'x',0);
     foreground=pad;focus=viewer;
@@ -267,21 +305,24 @@ static void testDirectKeyboard(){
     foreground=origin;
     position={-1600,740};
     unsigned prior=restoredPad,oldWarps=rebases;
-    remembered=0;
+    remembered=resumedEditing=0;
     buttons=1;md_delta();buttons=0;
     busy=true;md_delta();busy=false;
     menu=true;md_delta();menu=false;
     locked=true;md_delta();locked=false;
     foreground=menuPopup;md_delta();
-    assert(!remembered&&restoredPad==prior);
+    assert(!remembered&&!resumedEditing&&restoredPad==prior);
     foreground=origin;md_delta();md_delta();
     assert(remembered==1&&restoredPad==prior+1&&foreground==pad&&st.focused);
+    assert(resumedEditing==1);
     assert(st.direct&&!st.clipped&&oldWarps==rebases&&position.x==-1600&&position.y==740);
     foreground=origin;st.focused=false;denied=true;
     for(int i=0;i<100;i++){tick+=10;md_delta();}
     assert(st.direct&&!st.clipped&&oldWarps==rebases&&restoredPad==prior+4&&!st.focused);
+    assert(resumedEditing==1);
     denied=false;buttons=1;md_delta();buttons=0;md_delta();md_delta();
     assert(st.focused&&foreground==pad&&remembered==5&&!st.clipped);
+    assert(resumedEditing==2);
     events.clear();
     windowProc(pad,WM_KEYDOWN,'N',0x31<<16);
     windowProc(pad,WM_CHAR,'n',0);

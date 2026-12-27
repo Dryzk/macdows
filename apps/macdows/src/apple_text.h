@@ -4,12 +4,15 @@
 @property(copy) NSString *marked;
 @property NSRange selection;
 @property NSPoint insertion;
+@property CGFloat lineHeight;
 @property(strong) NSTextField *preview;
 @property(strong) CALayer *imageLayer;
 @property BOOL suspended;
 @property(strong) NSCursor *remoteCursor;
 - (BOOL)canCompose;
 - (void)cancelComposition;
+- (void)followCaret:(MdRect)r;
+- (void)positionPreview;
 @end
 
 static NSString *plainText(id string){
@@ -31,6 +34,7 @@ static NSString *plainText(id string){
         self.wantsLayer=YES;
         self.marked=@"";
         self.insertion=NSMakePoint(30,NSMaxY(self.bounds)-55);
+        self.lineHeight=19;
         self.imageLayer=[CALayer layer];
         self.imageLayer.frame=self.bounds;
         self.imageLayer.contentsGravity=kCAGravityResize;
@@ -90,6 +94,10 @@ static NSString *plainText(id string){
         [self addSubview:self.preview];
     }
     self.preview.stringValue=s;
+    [self positionPreview];
+    [self.inputContext invalidateCharacterCoordinates];
+}
+- (void)positionPreview{
     [self.preview sizeToFit];
     NSRect r=self.preview.frame;
     r.size.width=MIN(r.size.width+6,NSWidth(self.bounds));
@@ -97,6 +105,15 @@ static NSString *plainText(id string){
     r.origin.y=MAX(0,MIN(self.insertion.y,NSHeight(self.bounds)-NSHeight(r)));
     self.preview.frame=r;
     self.preview.hidden=NO;
+}
+- (void)followCaret:(MdRect)r{
+    if(self.suspended||r.x<0||r.y<0||r.h<1||r.h>1024||
+       r.x>=NSWidth(self.bounds)||r.y+r.h>NSHeight(self.bounds))return;
+    // The origin in the window stream is top left. AppKit uses bottom left
+    // in points. The viewer already accounted for source DPI and scaling.
+    self.insertion=NSMakePoint(r.x,NSHeight(self.bounds)-r.y-r.h);
+    self.lineHeight=r.h;
+    if(self.hasMarkedText)[self positionPreview];
     [self.inputContext invalidateCharacterCoordinates];
 }
 - (void)unmarkText{
@@ -115,7 +132,7 @@ static NSString *plainText(id string){
 }
 - (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actual{
     if(actual)*actual=self.selectedRange;
-    NSRect r=NSMakeRect(self.insertion.x,self.insertion.y,1,19);
+    NSRect r=NSMakeRect(self.insertion.x,self.insertion.y,1,self.lineHeight);
     return [self.window convertRectToScreen:[self convertRect:r toView:nil]];
 }
 - (NSUInteger)characterIndexForPoint:(NSPoint)p{return NSNotFound;}

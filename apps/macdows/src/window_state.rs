@@ -54,6 +54,7 @@ impl<F> Outgoing<F> {
         self.state.scale = scale;
         self.size = r;
         if changed || revision != 0 {
+            self.caret.resized();
             link.send(Msg::Size(self.id, r.w, r.h, scale, revision));
         }
     }
@@ -267,6 +268,8 @@ impl<D: Desktop> Session<D> {
             }
         }
         o.stream = None;
+        o.caret.start(0);
+        self.d.end_edit(o.src);
         o.state.asleep = true;
         o.state.waking = None;
         o.state.verify = None;
