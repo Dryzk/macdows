@@ -7,7 +7,8 @@
 
 static const MdSource original={501,170001},replacement={502,170001};
 static const MdRect home={5,45,1457,858};
-static const CGRect slot={{1470,0},{2112,1248}},saved={{1797,195},{1457,858}};
+static CGRect slot={{1470,0},{2112,1248}};
+static const CGRect saved={{1797,195},{1457,858}};
 static CGRect axFrame;
 static unsigned moves,resizes,lookups;
 static BOOL locked,pressed,mini,full,dialog,stale,mirrored,allowID,duplicate,interrupted;
@@ -99,6 +100,27 @@ static void unchangedTwice(void){
     unsigned before=moves;
     tick();tick();assert(moves==before);
 }
+static void allEdges(void){
+    const CGPoint origins[]={{-2112,0},{1470,0},{0,-1248},{0,956}};
+    for(unsigned i=0;i<4;i++){
+        slot.origin=origins[i];
+        CGRect f=CGRectMake(slot.origin.x+327,slot.origin.y+195,1457,858);
+        md_recovery_watch(original,home);
+        publish(original,f);unchangedTwice();
+        // The app can create another window before the original disappears.
+        // Exact identity keeps the two separate, even at the same position.
+        unsigned before=moves;
+        publish(replacement,f);tick();assert(moves==before);
+        tick();assert(moves==before+1 && axFrame.origin.x==home.x && axFrame.origin.y==home.y);
+        md_recovery_watch(replacement,home);
+        md_recovery_release(original); // late cleanup of the older transfer
+        publish(replacement,f);unchangedTwice();
+        md_recovery_release(replacement);
+        slot.origin.x+=10;unchangedTwice(); // topology changed during a scan
+        md_recovery_stop();
+    }
+    puts("Four display edges and simultaneous same-process windows passed.");
+}
 int main(void){
     @autoreleasepool{
         application=[ModelApp new];application.processIdentifier=original.pid;
@@ -139,5 +161,6 @@ int main(void){
         md_recovery_release(replacement);
         tick();interrupted=YES;tick();assert(!watch&&moves==2);
         puts("Reopened window returned, active/minimized/foreign windows protected, teardown cancels AX writes.");
+        allEdges();
     }
 }
