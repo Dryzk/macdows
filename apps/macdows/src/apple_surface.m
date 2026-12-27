@@ -405,7 +405,7 @@ static int specialKey(int vk){
 @implementation MDPanel
 - (BOOL)canBecomeKeyWindow{return self.phase!=MD_TRANSIT;}
 - (void)miniChanged:(NSNotification *)n{
-    if(self.stopping||self.phase!=MD_WINDOW)return;
+    if(self!=view||self.stopping||self.phase!=MD_WINDOW)return;
     if(self.isMiniaturized)[textView cancelComposition];
     atomic_store(&viewNumber,self.isMiniaturized?0:(int)self.windowNumber);
     if(!self.isMiniaturized)stillDetail();
@@ -418,17 +418,20 @@ static int specialKey(int vk){
 - (BOOL)canBecomeMainWindow{return self.phase!=MD_TRANSIT;}
 - (NSRect)constrainFrameRect:(NSRect)frame toScreen:(NSScreen *)screen{return frame;}
 - (void)resignKeyWindow{
-    [textView cancelComposition];
+    if(self==view)[textView cancelComposition];
     [super resignKeyWindow];
-    if(self.stopping)return;
+    if(self!=view||self.stopping)return;
     md_emit(MD_VIEW,MD_BLUR,0,0,0,0,NULL);
 }
 - (void)becomeKeyWindow{
     [super becomeKeyWindow];
+    if(self!=view||self.stopping)return;
     textView.suspended=NO;
     md_emit(MD_VIEW,MD_ACTIVATE,0,0,0,0,NULL);
 }
-- (void)performClose:(id)sender{md_emit(MD_VIEW,MD_DISMISS,1,0,0,0,NULL);}
+- (void)performClose:(id)sender{
+    if(self==view&&!self.stopping)md_emit(MD_VIEW,MD_DISMISS,1,0,0,0,NULL);
+}
 - (BOOL)performKeyEquivalent:(NSEvent *)e{
     if(self.isKeyWindow && e.type==NSEventTypeKeyDown && (e.modifierFlags&NSEventModifierFlagCommand)){
         if(e.keyCode==kVK_ANSI_M){[self performMiniaturize:nil];return YES;}
@@ -459,6 +462,7 @@ static int specialKey(int vk){
     [textView keyDown:e];
 }
 - (void)sendEvent:(NSEvent *)e{
+    if(self!=view||self.stopping)return;
     if(self.phase==MD_TRANSIT){[super sendEvent:e];return;}
     if(e.type==NSEventTypeKeyDown){[self keyDown:e];return;}
     if(e.type==NSEventTypeKeyUp)return;
@@ -685,7 +689,7 @@ void md_view_position(MdRect r,int phase,const char *name){
         }
         dispatch_async(dispatch_get_main_queue(),^{
             @synchronized(lock){if(lastPosition==job)lastPosition=nil;}
-            if(!view)return;
+            if(!view)view=makeView();
             NSString *title=job.title;
             if(title && ![view.title isEqualToString:title])view.title=title;
             BOOL transit=phase==MD_TRANSIT;
@@ -713,6 +717,15 @@ void md_view_position(MdRect r,int phase,const char *name){
 }
 static CGImageRef pending;
 static BOOL queued;
+static uint64_t frameEpoch;
+static void cancelFrames(void){
+    @synchronized(lock){
+        frameEpoch++;
+        if(pending)CGImageRelease(pending);
+        pending=NULL;
+        queued=NO;
+    }
+}
 void md_view_pixels(const uint8_t *bgra,int w,int h){
     @autoreleasepool{
         CFDataRef data=CFDataCreate(NULL,bgra,(CFIndex)w*h*4);
@@ -721,16 +734,22 @@ void md_view_pixels(const uint8_t *bgra,int w,int h){
         CGImageRef image=CGImageCreate(w,h,8,32,w*4,color,kCGImageAlphaNoneSkipFirst|kCGBitmapByteOrder32Little,provider,NULL,true,kCGRenderingIntentDefault);
         CGColorSpaceRelease(color);CGDataProviderRelease(provider);CFRelease(data);
         if(!image)return;
+        uint64_t epoch;
         @synchronized(lock){
             if(pending)CGImageRelease(pending);
             pending=image;
             if(queued)return;
+            epoch=frameEpoch;
             queued=YES;
         }
         dispatch_async(dispatch_get_main_queue(),^{
             CGImageRef img;
-            @synchronized(lock){img=pending;pending=NULL;queued=NO;}
+            @synchronized(lock){
+                if(epoch!=frameEpoch)return;
+                img=pending;pending=NULL;queued=NO;
+            }
             if(!img)return;
+            if(!view)view=makeView();
             [CATransaction begin];[CATransaction setDisableActions:YES];
             sourcePicture=(__bridge id)img;
             textView.imageLayer.contents=sourcePicture;
@@ -740,14 +759,26 @@ void md_view_pixels(const uint8_t *bgra,int w,int h){
         });
     }
 }
+// AppKit retains a minimized window's Dock item even after orderOut:.
+// Concealment is temporary, but a completed transfer must retire its panel
+// and notification observers. Only a restore of the same transfer reuses it.
+static void retireView(void){
+    view.stopping=YES;
+    view.phase=MD_TRANSIT;
+    [textView cancelComposition];
+    if(view)[NSNotificationCenter.defaultCenter removeObserver:view];
+    clearPicture();
+    [view close];
+    view=nil;
+    textView=nil;
+    atomic_store(&viewNumber,0);
+}
 void md_view_hide(void){
     sealPosition();
+    cancelFrames();
     atomic_store(&viewNumber,0);
     dispatch_async(dispatch_get_main_queue(),^{
-        [textView cancelComposition];
-        view.phase=MD_TRANSIT;
-        [view orderOut:nil];
-        clearPicture();atomic_store(&viewNumber,0);
+        retireView();
     });
 }
 void md_view_focus(MdPoint p){
@@ -821,16 +852,14 @@ int md_view_at(MdPoint p){
 }
 void md_shutdown(void){
     sealPosition();
+    cancelFrames();
     atomic_store(&viewNumber,0);
     atomic_store(&driving,false);
     dispatch_async(dispatch_get_main_queue(),^{
-        finishPad();pad.stopping=YES;view.stopping=YES;
-        [textView cancelComposition];
-        if(view)[NSNotificationCenter.defaultCenter removeObserver:view];
-        clearPicture();
-        [pad close];[view close];pad=nil;view=nil;textView=nil;
+        finishPad();pad.stopping=YES;
+        retireView();
+        [pad close];pad=nil;
         if(screenObserver){[NSNotificationCenter.defaultCenter removeObserver:screenObserver];screenObserver=nil;}
-        @synchronized(lock){if(pending)CGImageRelease(pending);pending=NULL;queued=NO;}
     });
 }
 

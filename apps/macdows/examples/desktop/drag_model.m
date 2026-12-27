@@ -255,6 +255,8 @@ static void sourceTest(void){
 
 @interface ModelPanel:NSObject
 @property NSRect frame;
+@property BOOL stopping,mini,closed;
+@property unsigned restored;
 @property int phase;
 @property BOOL ignoresMouseEvents,hasShadow;
 @property NSWindowLevel level;
@@ -263,7 +265,9 @@ static void sourceTest(void){
 @end
 @implementation ModelPanel
 - (BOOL)isVisible{return YES;}
-- (BOOL)isMiniaturized{return NO;}
+- (BOOL)isMiniaturized{return self.mini;}
+- (void)deminiaturize:(id)sender{self.mini=NO;self.restored++;}
+- (void)close{self.closed=YES;}
 - (NSInteger)windowNumber{return 91;}
 - (void)setFrame:(NSRect)r display:(BOOL)display animate:(BOOL)animate{self.frame=r;self.resizes++;}
 - (void)setFrameOrigin:(NSPoint)p{_frame.origin=p;self.moves++;}
@@ -317,6 +321,22 @@ static void viewerTest(void){
     assert(!dispatch_semaphore_wait(finished,dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC)));
     printf("Viewer: stalled queue, hit test returned a miss after %.1f ms\n",waited);
     [jobs removeAllObjects];
+    panel.mini=YES;
+    md_view_position((MdRect){200,100,760,400},MD_DROP,"same");
+    drain();
+    assert(panel.restored==1 && !panel.mini);
+    panel.mini=YES;
+    md_view_pixels(pixels,8,8);
+    md_view_hide();
+    drain();
+    assert(!view && !textView && !sourcePicture && !pending && !queued);
+    assert(panel.stopping && panel.closed && panel.restored==1);
+    ModelPanel *fresh=[ModelPanel new];
+    view=(id)fresh;
+    md_view_position((MdRect){40,90,660,400},MD_DROP,"new");
+    drain();
+    assert(fresh.drops==1 && !fresh.restored && panel.restored==1);
+    printf("Dock: one restore, no inherited minimization or delayed pixels on replacement\n");
     clearPicture();
     view=nil;
 }
