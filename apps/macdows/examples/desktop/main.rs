@@ -261,7 +261,14 @@ impl Desktop for Isolated {
         }
         #[cfg(windows)]
         {
-            self.system.target(src, p, held, i)
+            let sent = self.system.target(src, p, held, i);
+            // The fixture shares its UI thread with the session. Dispatch
+            // queued clicks so the edit receives focus before a commit in
+            // the same batch. Real applications run their own message loop.
+            if matches!(i, Some(Input::Button(..))) {
+                editor::pump();
+            }
+            sent
         }
         #[cfg(target_os = "macos")]
         {
@@ -444,11 +451,9 @@ fn run(s: &mut Lab) {
         src.geometry(),
         start_time.elapsed()
     );
-    run_ms(s, 570);
-    eprintln!(
-        "AppKit typing observed: {:?}",
-        s.d.editor.as_ref().unwrap().text()
-    );
+    run_until(s, 1800, |s| s.d.editor.as_ref().unwrap().text() == "AppKit");
+    assert_eq!(s.status().activity, Activity::Driving);
+    eprintln!("AppKit commit reached the original editor exactly once");
     s.d.delta = Point::new(0, 145);
     run_ms(s, 40);
     s.d.buttons = 1;
@@ -461,8 +466,7 @@ fn run(s: &mut Lab) {
         s.d.editor.as_ref().unwrap().text().contains(TEST_TEXT)
     });
     eprintln!(
-        "typed in actual offscreen editor: {:?} after {:?}, {} inputs",
-        s.d.editor.as_ref().unwrap().text(),
+        "second commit after {:?}, {} inputs",
         then.elapsed(),
         s.d.hits
     );
@@ -486,7 +490,9 @@ fn run(s: &mut Lab) {
     let arrived = src.geometry().unwrap();
     eprintln!("editor arrived back at {arrived:?}");
     assert!(arrived.contains(Point::new(775, 254)));
-    assert!(s.d.editor.as_ref().unwrap().text().contains(TEST_TEXT));
+    let text = s.d.editor.as_ref().unwrap().text();
+    assert_eq!(text.matches(TEST_TEXT).count(), 1);
+    assert_eq!(text.matches("AppKit").count(), 1);
     // The Mac closes the test link after observing the NSWindow disappear.
     let finishing = Instant::now();
     while s.step() {
@@ -499,7 +505,7 @@ fn run(s: &mut Lab) {
     let mut transit = false;
     let mut dropped = None;
     let mut baseline = vec![];
-    let mut edits = None;
+    let mut edited = false;
     let mut saved = false;
     let mut restored = false;
     let start = Instant::now();
@@ -530,21 +536,33 @@ fn run(s: &mut Lab) {
             eprintln!("borderless NSWindow at {rect:?}");
         }
         if let Some(t) = dropped {
-            if t.elapsed() > Duration::from_millis(210) && edits.is_none() {
+            if t.elapsed() > Duration::from_millis(210) && !edited {
                 baseline = s.d.pixels.clone();
                 while native::next_event().is_some() {}
                 let result = unsafe { md_lab_edit() };
+                assert_eq!(result, 2, "the AppKit test window must have focus");
                 // Consume only our own synthetic events before the AppKit loop runs again.
+                let mut buttons = Vec::new();
+                let mut commits = 0;
                 while let Some(ev) = native::next_event() {
-                    if ev.view
-                        && (ev.kind == native::BUTTON
-                            || (ev.kind == native::TEXT && ev.text == "AppKit"))
-                    {
+                    if !ev.view {
+                        continue;
+                    }
+                    if ev.kind == native::RELAY_BUTTON {
+                        assert!(rect.contains(ev.p));
+                        buttons.push((ev.a, ev.b));
+                        s.event(ev);
+                    } else if ev.kind == native::TEXT {
+                        assert_eq!(ev.text, "AppKit");
+                        commits += 1;
                         s.event(ev);
                     }
                 }
-                eprintln!("native view accepted synthetic click + key (2=both): {result}");
-                edits = Some(result);
+                assert_eq!(buttons, [(0, 1), (0, 0)], "expected a single relayed click");
+                assert_eq!(commits, 1);
+                assert_eq!(s.status().activity, Activity::Receiving);
+                eprintln!("AppKit relayed one click and one commit without taking control");
+                edited = true;
             }
             if !saved && t.elapsed() > Duration::from_millis(1050) {
                 let changed =

@@ -1346,21 +1346,26 @@ int md_lab_edit(void) {
                                 eventNumber:i + 1
                                  clickCount:1
                                    pressure:1];
-            [view sendEvent:e];
+            // The fixture keeps the Windows driver active. Tag this in-process
+            // click exactly like a relayed desktop click in mouseEvent().
+            CGEventRef original = e.CGEvent;
+            CGEventRef click = original ? CGEventCreateCopy(original) : NULL;
+            if (!click)
+                return 0;
+            CGEventSetIntegerValueField(click, kCGEventSourceUserData, MD_OWN_POINTER);
+            NSEvent *relayed = [NSEvent eventWithCGEvent:click];
+            CFRelease(click);
+            if (!relayed)
+                return 0;
+            [view sendEvent:relayed];
         }
-        if (!view.isKeyWindow || !NSApp.isActive)
+        if (!textView.canCompose)
             return 1;
-        NSEvent *e = [NSEvent keyEventWithType:NSEventTypeKeyDown
-                                      location:p
-                                 modifierFlags:0
-                                     timestamp:NSProcessInfo.processInfo.systemUptime
-                                  windowNumber:view.windowNumber
-                                       context:nil
-                                    characters:@"AppKit"
-                   charactersIgnoringModifiers:@"AppKit"
-                                     isARepeat:NO
-                                       keyCode:kVK_ANSI_A];
-        [view sendEvent:e];
+        // Exercise the NSTextInputClient commit without depending on which
+        // input source is active or changing the user's keyboard layout.
+        NSRange selection = NSMakeRange(NSNotFound, 0);
+        [textView setMarkedText:@"App" selectedRange:NSMakeRange(3, 0) replacementRange:selection];
+        [textView insertText:@"AppKit" replacementRange:selection];
         return 2;
     }
 }
