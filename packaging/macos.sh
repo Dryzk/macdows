@@ -4,8 +4,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export MACOSX_DEPLOYMENT_TARGET=14.0
 cargo build --locked --release -p macdows
-mkdir -p dist target
-stage=$(mktemp -d "$PWD/target/mac-app.XXXXXXXX")
+# Keep temporary apps out of Spotlight and Launch Services. Only the installed
+# copy should appear as a candidate when macOS resolves our bundle identifier.
+mkdir -p dist target/mac-packaging.noindex
+stage=$(mktemp -d "$PWD/target/mac-packaging.noindex/mac-app.XXXXXXXX")
+readonly stage
+cleanup() {
+  case "$stage" in
+    "$PWD"/target/mac-packaging.noindex/mac-app.????????) rm -rf -- "$stage" ;;
+  esac
+}
+trap cleanup EXIT
 app="$stage/Macdows.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$stage/Macdows.iconset"
 cp target/release/macdows "$app/Contents/MacOS/Macdows"
@@ -24,7 +33,10 @@ if [[ "$identity" == "-" ]]; then
 fi
 codesign --force --sign "$identity" --identifier dev.macdows.desktop "$app"
 codesign --verify --strict "$app"
-ditto -c -k --sequesterRsrc --keepParent "$app" dist/Macdows-macOS-arm64.zip
-ditto "$app" dist/Macdows.app
-codesign --verify --strict dist/Macdows.app
-echo "Built $PWD/dist/Macdows.app"
+archive=Macdows-macOS-arm64.zip
+ditto -c -k --sequesterRsrc --keepParent "$app" "$stage/$archive"
+ditto -x -k "$stage/$archive" "$stage/verify"
+codesign --verify --strict "$stage/verify/Macdows.app"
+cmp "$app/Contents/MacOS/Macdows" "$stage/verify/Macdows.app/Contents/MacOS/Macdows"
+mv -f "$stage/$archive" "dist/$archive"
+echo "Built $PWD/dist/$archive"

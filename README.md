@@ -45,7 +45,7 @@ Mac 预览版使用临时签名，升级后可能需要重新授权。客户端�
 - `wire.rs` 负责发现、双端确认、加密传输及图像分片，`media.rs` 负责差分编码。
 - `native.rs` 与 `platform.rs` 对接 Win32、Direct2D、AppKit 和 ScreenCaptureKit。自动测试使用桌面模型和专用的屏外测试窗口，不向用户正在使用的应用投递键鼠事件。
 
-Windows 安装 Rust、MSVC 和 Windows SDK，运行 `./packaging/windows.ps1`。Mac 安装 Rust 和 Apple 命令行开发工具，运行 `bash packaging/macos.sh`。构建产物在各自的 `dist` 下。
+Windows 安装 Rust、MSVC 和 Windows SDK，运行 `./packaging/windows.ps1`。Mac 安装 Rust 和 Apple 命令行开发工具，运行 `bash packaging/macos.sh`。构建产物在各自的 `dist` 下。Mac 只保留 `Macdows-macOS-arm64.zip`，打包时会解压验签并清理临时副本。升级时退出旧版，解压后用新版替换原应用。
 
 Mac 构建默认使用临时签名。若钥匙串里已有有效的 Apple 代码签名身份，可将 `MACDOWS_SIGN_IDENTITY` 设为该身份的名称或指纹，再运行打包脚本。升级时持续使用相同的签名身份和应用标识，有助于系统识别同一个客户端。详见 [Apple 的签名说明](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac/)。
 
