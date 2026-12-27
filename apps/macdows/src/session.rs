@@ -787,17 +787,7 @@ impl<D: Desktop> Session<D> {
             self.send(Msg::Action(seq, Input::Button(0, false)));
         }
     }
-    fn drive(&mut self, mut driver: Driver) {
-        if !driver.accepted && driver.started.elapsed() > Duration::from_millis(950) {
-            self.stop_motion(true);
-            self.report("另一台电脑没有响应，键鼠已返回。");
-            return;
-        }
-        let (delta, buttons) = self.d.delta();
-        if driver.direct.is_some() {
-            self.drive_source(driver);
-            return;
-        }
+    fn advance_driver(&mut self, driver: &mut Driver, delta: Point, buttons: u8) -> bool {
         if delta != Point::default() {
             let last = driver.path.point();
             match driver.path.advance(delta) {
@@ -813,11 +803,27 @@ impl<D: Desktop> Session<D> {
                         point: driver.path.point(),
                         held: pressed,
                     });
-                    return;
+                    return false;
                 }
                 Step::Remote(p) if p != last => self.send(Msg::Move(driver.seq, p)),
                 _ => {}
             }
+        }
+        true
+    }
+    fn drive(&mut self, mut driver: Driver) {
+        if !driver.accepted && driver.started.elapsed() > Duration::from_millis(950) {
+            self.stop_motion(true);
+            self.report("另一台电脑没有响应，键鼠已返回。");
+            return;
+        }
+        let (delta, buttons) = self.d.delta();
+        if driver.direct.is_some() {
+            self.drive_source(driver);
+            return;
+        }
+        if !self.advance_driver(&mut driver, delta, buttons) {
+            return;
         }
         let buttons = if driver
             .last_button_event
@@ -1049,6 +1055,18 @@ impl<D: Desktop> Session<D> {
         if let Role::Drive(mut a) = self.role {
             if e.at < a.started {
                 return;
+            }
+            // A trackpad's final movement and button-up can both arrive
+            // between two worker polls. Commit the position before release.
+            if matches!(e.kind, native::BUTTON | native::SCROLL)
+                && a.direct.is_none()
+                && self.d.continuous_pointer()
+            {
+                let (delta, buttons) = self.d.delta();
+                if !self.advance_driver(&mut a, delta, buttons) {
+                    return;
+                }
+                self.role = Role::Drive(a);
             }
             match e.kind {
                 native::BUTTON if (0..=2).contains(&e.a) => {

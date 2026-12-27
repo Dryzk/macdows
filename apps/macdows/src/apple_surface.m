@@ -608,18 +608,45 @@ void md_stop_pad(MdPoint p){
         atomic_store(&returning,false);
     });
 }
+// A blocked AppKit queue may outlive an entire swipe. Reuse the pending
+// position only inside one uninterrupted phase. A drop, hide or focus change
+// commits its predecessor so it cannot overwrite a later window position.
+@interface MDPosition : NSObject
+@property MdRect rect;
+@property int phase;
+@property(copy) NSString *title;
+@end
+@implementation MDPosition
+@end
+static MDPosition *lastPosition;
+static void sealPosition(void){
+    @synchronized(lock){lastPosition=nil;}
+}
 void md_view_position(MdRect r,int phase,const char *name){
     @autoreleasepool{
-        NSString *title=name&&name[0]?[NSString stringWithUTF8String:name]:nil;
+        NSString *caption=name&&name[0]?[NSString stringWithUTF8String:name]:nil;
+        MDPosition *job;
+        @synchronized(lock){
+            if(lastPosition && lastPosition.phase==phase && phase!=MD_DROP){
+                lastPosition.rect=r;
+                lastPosition.title=caption;
+                return;
+            }
+            job=[MDPosition new];
+            job.rect=r;job.phase=phase;job.title=caption;
+            lastPosition=phase==MD_DROP ? nil : job;
+        }
         dispatch_async(dispatch_get_main_queue(),^{
+            @synchronized(lock){if(lastPosition==job)lastPosition=nil;}
             if(!view)return;
+            NSString *title=job.title;
             if(title && ![view.title isEqualToString:title])view.title=title;
             BOOL transit=phase==MD_TRANSIT;
             if(view.ignoresMouseEvents!=transit)view.ignoresMouseEvents=transit;
             if(view.hasShadow==transit)view.hasShadow=!transit;
             view.phase=phase;
             if(view.level!=(transit?NSFloatingWindowLevel:NSNormalWindowLevel))view.level=transit?NSFloatingWindowLevel:NSNormalWindowLevel;
-            NSRect target=nsRect(r);
+            NSRect target=nsRect(job.rect);
             BOOL resized=!NSEqualSizes(view.frame.size,target.size);
             if(resized)[view setFrame:target display:NO animate:NO];
             else [view setFrameOrigin:target.origin];
@@ -665,6 +692,8 @@ void md_view_pixels(const uint8_t *bgra,int w,int h){
     }
 }
 void md_view_hide(void){
+    sealPosition();
+    atomic_store(&viewNumber,0);
     dispatch_async(dispatch_get_main_queue(),^{
         view.phase=MD_TRANSIT;
         [view orderOut:nil];
@@ -672,6 +701,7 @@ void md_view_hide(void){
     });
 }
 void md_view_focus(MdPoint p){
+    sealPosition();
     dispatch_async(dispatch_get_main_queue(),^{
         if(!view||!view.visible||view.isMiniaturized||view.phase!=MD_WINDOW)return;
         NSPoint at=NSMakePoint(p.x,desktopHeight()-p.y);
@@ -680,8 +710,12 @@ void md_view_focus(MdPoint p){
         [view makeFirstResponder:textView];
     });
 }
-void md_view_minimize(void){ dispatch_async(dispatch_get_main_queue(),^{[view miniaturize:nil];}); }
+void md_view_minimize(void){
+    sealPosition();
+    dispatch_async(dispatch_get_main_queue(),^{[view miniaturize:nil];});
+}
 void md_view_conceal(void){
+    sealPosition();
     atomic_store(&viewNumber,0);
     dispatch_async(dispatch_get_main_queue(),^{
         view.phase=MD_TRANSIT;
@@ -708,6 +742,8 @@ int md_view_at(MdPoint p){
     }
 }
 void md_shutdown(void){
+    sealPosition();
+    atomic_store(&viewNumber,0);
     atomic_store(&driving,false);
     dispatch_async(dispatch_get_main_queue(),^{
         finishPad();pad.stopping=YES;view.stopping=YES;

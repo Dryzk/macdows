@@ -93,7 +93,7 @@ static void post(CGEventTapLocation where,CGEventRef event);
 void md_emit(int target,int kind,int a,int b,int c,int d,const char *text){abort();}
 int md_unlocked(void){return 1;}
 int md_on_auxiliary(MdPoint p){return p.x>=1470 && p.x<3870 && p.y>=0 && p.y<1540;}
-int md_auxiliary(MdRect *r){abort();}
+int md_auxiliary(MdRect *r){*r=(MdRect){1470,0,2400,1540};return 1;}
 void md_remove_auxiliary(void){abort();}
 static void post(CGEventTapLocation where,CGEventRef event){
     CGEventType type=CGEventGetType(event);
@@ -181,21 +181,32 @@ static void viewerTest(void){
     lock=[NSObject new];
     for(int i=0;i<120;i++)md_view_position((MdRect){i,80,640,400},MD_TRANSIT,"test");
     NSUInteger queuedMoves=jobs.count;
+    assert(queuedMoves==1);
     uint8_t pixels[8*8*4]={0};
     for(int i=0;i<120;i++)md_view_pixels(pixels,8,8);
     assert(jobs.count==queuedMoves+1);
     drain();
-    assert(panel.frame.origin.x==119 && panel.phase==MD_TRANSIT && !panel.drops);
+    assert(panel.frame.origin.x==119 && panel.phase==MD_TRANSIT && !panel.drops && panel.moves==1);
     assert(sourcePicture && !queued && !delayed);
     printf("Viewer: 120 moves produced %lu queued jobs and %u position writes, 120 images queued one draw\n",
            (unsigned long)queuedMoves,panel.moves);
     md_view_position((MdRect){120,80,640,400},MD_DROP,"test");
     for(int i=1;i<=120;i++)md_view_position((MdRect){120,80,640+i,400},MD_WINDOW,"test");
+    assert(jobs.count==2);
     drain();
     assert(panel.drops==1 && panel.phase==MD_WINDOW && panel.frame.size.width==760);
+    assert(panel.resizes==1 && delayed==2);
     assert(NSMaxY(panel.frame)==modelScreen.size.height-80);
     printf("Viewer: one drop and 120 resizes produced %u frame writes and %u deferred detail checks\n",
            panel.resizes,delayed);
+    // A title drag, the actual release and a second drag each need one
+    // operation. The old position must never override the new one.
+    for(int i=1;i<=12;i++)md_view_position((MdRect){180+i,80,760,400},MD_WINDOW,"first");
+    md_view_position((MdRect){255,80,760,400},MD_DROP,"second");
+    for(int i=1;i<=12;i++)md_view_position((MdRect){270+i,80,760,400},MD_WINDOW,"third");
+    assert(jobs.count==3);
+    drain();
+    assert(panel.drops==2 && panel.frame.origin.x==282 && [panel.title isEqualToString:@"third"]);
     // Hold the mock main queue while the real session-side hit test waits.
     // Discard the pending lookup without querying the system's window list.
     dispatch_semaphore_t finished=dispatch_semaphore_create(0);

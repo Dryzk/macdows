@@ -233,7 +233,21 @@ int md_place(MdSource s,MdRect r,int mode){
     @autoreleasepool{
         AXUIElementRef window=findWindow(s);
         if(!window)return 0;
-        if(mode==MD_RESTORE)AXUIElementSetAttributeValue(window,kAXMinimizedAttribute,kCFBooleanFalse);
+        if(mode==MD_RESTORE){
+            AXUIElementSetAttributeValue(window,kAXMinimizedAttribute,kCFBooleanFalse);
+            MdRect current=windowRect(info(s));
+            // A maximized or oversized window must still fit on the original
+            // display after recall. A fixed-size app may reject this request,
+            // but always attempt to restore the visible position.
+            if(current.w>0 && (current.w!=r.w||current.h!=r.h)){
+                CGSize desired=CGSizeMake(r.w,r.h);
+                AXValueRef size=AXValueCreate(kAXValueCGSizeType,&desired);
+                if(size){
+                    AXUIElementSetAttributeValue(window,kAXSizeAttribute,size);
+                    CFRelease(size);
+                }
+            }
+        }
         if(mode!=MD_RESTORE&&!info(s))return 0;
         CGPoint p=CGPointMake(r.x,r.y);
         if(mode==MD_RESIZE){

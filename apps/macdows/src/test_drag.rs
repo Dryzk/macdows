@@ -175,3 +175,22 @@ fn dragging_a_maximized_view_restores_the_original_layout_on_drop() {
         assert_eq!(p.a.d.moves.last().unwrap().1, Placement::Resize);
     }
 }
+#[test]
+fn the_last_trackpad_delta_lands_before_a_button_up_in_the_same_poll() {
+    let mut p = Pair::new(true, Edge::Right);
+    p.a.d.continuous = true;
+    p.start_drag();
+    let Role::Drive(mut a) = p.a.role else {
+        panic!()
+    };
+    let grab = p.b.hand.unwrap().c.here;
+    let delta = Point::new(88, 74);
+    assert!(matches!(a.path.advance(delta), Step::Remote(_)));
+    let expected = grab.under(a.path.point()).fit(p.b.d.s.work);
+    p.a.d.relative = delta;
+    p.a.d.buttons = 0;
+    p.a.event(event(false, native::BUTTON, 0, 0, ZERO, ""));
+    p.until(|p| p.b.hand.is_none() && p.b.view.as_ref().unwrap().interactive());
+    assert_eq!(p.b.d.visible.unwrap().0, expected);
+    assert_eq!(p.a.d.relative, ZERO);
+}

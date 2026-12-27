@@ -174,6 +174,64 @@ fn offscreen_controls_accept_click_drag_scroll_and_ime_commit() {
     }
 }
 
+// This never activates a user's window. Keep a disposable tool window
+// beyond the virtual desktop and use the production placement / wake API.
+#[test]
+fn native_minimize_reopen_and_resize_keep_the_original_hwnd() {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::UI::{HiDpi::*, WindowsAndMessaging::*};
+    unsafe {
+        let prior = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let edge = GetSystemMetrics(SM_XVIRTUALSCREEN) + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let hwnd = CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            class.as_ptr(),
+            class.as_ptr(),
+            WS_POPUP | WS_VISIBLE | WS_MINIMIZEBOX | WS_SYSMENU,
+            edge + 96,
+            80,
+            560,
+            360,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            std::ptr::null(),
+        );
+        assert!(!hwnd.is_null());
+        let src = Source {
+            window: hwnd as usize as u32,
+            pid: std::process::id(),
+        };
+        let before = src.geometry().unwrap();
+        assert!(before.x >= edge);
+        ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+        pump();
+        let minimized = src.minimized() == Some(true) && src.geometry().is_none();
+        let requested = src.reopen();
+        let start = Instant::now();
+        while src.minimized() != Some(false) && start.elapsed() < Duration::from_millis(500) {
+            pump();
+            std::thread::yield_now();
+        }
+        let awake = src.minimized() == Some(false);
+        let wanted = Rect::new(before.x, before.y, before.w + 105, before.h + 55);
+        let accepted = src.place(wanted, Placement::Resize);
+        pump();
+        let after = src.geometry();
+        src.forget();
+        DestroyWindow(hwnd);
+        SetThreadDpiAwarenessContext(prior);
+        assert!(
+            minimized && requested && awake && accepted,
+            "minimized={minimized} reopen={requested} awake={awake} resize={accepted}"
+        );
+        assert_eq!(after, Some(wanted));
+        assert_eq!(src.minimized(), None);
+        assert!(!src.reopen());
+    }
+}
+
 // Exercise the real provider on a disposable off-screen window owned by
 // this test. Two overlapping hosts ensure a global point lookup would fail.
 #[cfg(feature = "desktop-test")]
