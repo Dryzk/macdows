@@ -14,7 +14,7 @@ typedef struct { const uint8_t *pixels; int w,h,stride; } MdPixels;
 enum { MD_PAD=0, MD_VIEW=1 };
 enum { MD_MOVE=1, MD_BUTTON, MD_SCROLL, MD_TEXT, MD_KEY, MD_BLUR,
        MD_DISMISS, MD_SIZE, MD_WATCHDOG, MD_ACTIVATE, MD_ZOOM, MD_MINIMIZED, MD_PHYSICAL, MD_PAUSE_KEYS,
-       MD_RELAY_BUTTON, MD_HEADER_RESULT };
+       MD_RELAY_BUTTON, MD_HEADER_RESULT, MD_RETURN_RESULT };
 #define MD_OWN_POINTER INT64_C(0x4d446f7773507472)
 enum { MD_SHIFT=1, MD_PRIMARY=2, MD_ALT=4, MD_CTRL=8 };
 enum { MD_LEFT=1, MD_RIGHT=2, MD_MIDDLE=4 };
@@ -80,6 +80,7 @@ void md_check_pointer(void);
 int md_auxiliary(MdRect *r);
 void md_remove_auxiliary(void);
 uint32_t md_linked_display(void);
+void md_recovery_prepare(uint32_t onlyPID);
 void md_recovery_watch(MdSource source,MdRect home);
 void md_recovery_release(MdSource source);
 void md_recovery_poll(void);

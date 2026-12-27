@@ -19,7 +19,9 @@
 // recall or display teardown, before an AX write can touch the wrong window.
 @interface MDReturnWatch : NSObject
 @property(nonatomic) CGDirectDisplayID display,primary;
+@property(nonatomic) uint32_t onlyPID;
 @property(nonatomic) CGRect space;
+@property(nonatomic,strong) NSDictionary<NSNumber *,NSValue *> *initial;
 @property(nonatomic,strong) NSMutableDictionary<NSNumber *,MDHome *> *homes;
 @property(nonatomic) MdSource selected;
 @property(nonatomic) uint64_t nextPoll;
@@ -27,6 +29,7 @@
 @property(atomic) BOOL busy;
 @property(nonatomic,strong) NSDictionary<NSNumber *,NSValue *> *candidates;
 @property(nonatomic) NSUInteger sampled;
+@property(nonatomic) int reported;
 @end
 @implementation MDReturnWatch
 @end
@@ -109,6 +112,10 @@ static BOOL ordinary(AXUIElementRef window){
 }
 static CGRect destination(CGRect f,MdRect home,MdRect work){
     CGFloat width=MIN(f.size.width,work.w),height=MIN(f.size.height,work.h);
+    if(home.w<=0||home.h<=0){
+        home.x=work.x+(work.w-width)/2;
+        home.y=work.y+(work.h-height)/2;
+    }
     return CGRectMake(MAX(work.x,MIN(home.x,work.x+work.w-width)),
                       MAX(work.y,MIN(home.y,work.y+work.h-height)),width,height);
 }
@@ -126,62 +133,107 @@ static BOOL unchanged(MDReturnWatch *w,NSUInteger version,MDHome *h,MdSource s,C
     return candidate(one.firstObject,w.space,(MdSource){0},&latest,&frame) &&
         latest.pid==s.pid && latest.window==s.window && CGRectEqualToRect(f,frame);
 }
-static void rescue(MDReturnWatch *w,NSUInteger version,MDHome *h,MdSource s,CGRect f,BOOL allowFrame){
-    if(!sameProcess(h,s.pid)||!AXIsProcessTrusted())return;
+static int rescue(MDReturnWatch *w,NSUInteger version,MDHome *h,MdSource s,CGRect f,BOOL allowFrame){
+    if(!sameProcess(h,s.pid)||!AXIsProcessTrusted())return 0;
     id obj=lookup(s,f,allowFrame);
     AXUIElementRef window=(__bridge AXUIElementRef)obj;
-    if(!obj||!ordinary(window)||!exactFrame(window,f))return;
+    if(!obj)return 2;
+    if(!ordinary(window)||!exactFrame(window,f))return 3;
     MdRect work=md_display().work;
-    if(work.w<=0||work.h<=0)return;
+    if(work.w<=0||work.h<=0)return 0;
     CGRect target=destination(f,h.home,work);
-    if(!unchanged(w,version,h,s,f))return;
+    if(!unchanged(w,version,h,s,f))return 0;
     @synchronized(w){
-        if(version!=w.version)return;
-        if(!setGeometry(window,kAXPositionAttribute,kAXValueCGPointType,&target.origin))return;
+        if(version!=w.version)return 0;
+        if(!setGeometry(window,kAXPositionAttribute,kAXValueCGPointType,&target.origin))return 4;
         // A maximized peer window can be bigger than the laptop display.
         // Move first so an app refusing to resize still has a visible title.
         if(!CGSizeEqualToSize(f.size,target.size) && version==w.version){
             setGeometry(window,kAXSizeAttribute,kAXValueCGSizeType,&target.size);
         }
     }
+    return 1;
 }
 
+static NSArray *visibleWindows(void){
+    return CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
+}
+static NSNumber *identity(MdSource s){return @(((uint64_t)s.pid<<32)|s.window);}
+
+// The OS can move an existing window back to a familiar monitor as soon as
+// the display is attached, before the first transfer in this connection.
+// Keep just the identifiers and geometry in memory for this display lease.
+void md_recovery_prepare(uint32_t onlyPID){
+    @autoreleasepool{
+        md_recovery_stop();
+        MDReturnWatch *w=[MDReturnWatch new];
+        w.onlyPID=onlyPID;
+        w.primary=CGMainDisplayID();
+        w.homes=[NSMutableDictionary dictionary];
+        w.version=1;
+        CGRect primary=CGDisplayBounds(w.primary);
+        NSMutableDictionary *frames=[NSMutableDictionary dictionary];
+        for(NSDictionary *d in visibleWindows()){
+            if(onlyPID && [d[(id)kCGWindowOwnerPID] unsignedIntValue]!=onlyPID)continue;
+            MdSource s;CGRect f;
+            if(candidate(d,primary,(MdSource){0},&s,&f))frames[identity(s)]=[NSValue valueWithRect:f];
+        }
+        w.initial=frames;
+        watch=w;
+    }
+}
+static BOOL bindDisplay(void){
+    if(!watch)return NO;
+    if(watch.display)return YES;
+    CGDirectDisplayID display=md_linked_display();
+    if(!display)return NO;
+    watch.display=display;
+    watch.space=CGDisplayBounds(display);
+    return YES;
+}
 static void scan(MDReturnWatch *w,NSUInteger version,NSDictionary<NSNumber *,MDHome *> *homes,MdSource selected){
     if(!sameDisplay(w)||md_buttons()||!md_unlocked()||version!=w.version)return;
-    // Filter by the locally chosen process first. Never inspect titles,
-    // contents, controls, or accessibility trees of unrelated applications.
-    NSArray *list=CFBridgingRelease(CGWindowListCopyWindowInfo(
-        kCGWindowListOptionOnScreenOnly|kCGWindowListExcludeDesktopElements,kCGNullWindowID));
+    // The leased display is private to Macdows. Only its selected source
+    // may stay there. Never touch a window crossing a seam or a real screen.
     NSMutableDictionary *next=[NSMutableDictionary dictionary];
-    for(NSDictionary *d in list){
+    int result=0;
+    for(NSDictionary *d in visibleWindows()){
         if(version!=w.version)return;
         NSNumber *pid=d[(id)kCGWindowOwnerPID];
-        MDHome *h=homes[pid];
+        if(w.onlyPID && pid.unsignedIntValue!=w.onlyPID)continue;
         MdSource s;CGRect f;
-        if(!h||!candidate(d,w.space,selected,&s,&f))continue;
-        NSNumber *key=@(((uint64_t)s.pid<<32)|s.window);
+        if(!candidate(d,w.space,selected,&s,&f))continue;
+        NSNumber *key=identity(s);
         NSValue *frame=[NSValue valueWithRect:f];
         // Wait for two matching samples. Avoid transient launch surfaces,
         // native placement animations and applications still moving a window.
         if(w.sampled==version && [frame isEqual:w.candidates[key]]){
-            rescue(w,version,h,s,f,s.pid!=selected.pid);
+            MDHome *h=homes[pid];
+            if(!h){
+                h=[MDHome new];
+                h.app=[NSRunningApplication runningApplicationWithProcessIdentifier:s.pid];
+                NSValue *initial=w.initial[key];
+                if(initial){
+                    CGRect r=initial.rectValue;
+                    h.home=(MdRect){r.origin.x,r.origin.y,r.size.width,r.size.height};
+                }
+            }
+            result=rescue(w,version,h,s,f,s.pid!=selected.pid);
         }else next[key]=frame;
     }
     w.candidates=next;
     w.sampled=version;
+    // One status per change. No app, window ID, title or location.
+    if(version==w.version && result && result!=w.reported)
+        md_emit(MD_PAD,MD_RETURN_RESULT,result,0,0,0,NULL);
+    if(result || !next.count)w.reported=result;
 }
 
 void md_recovery_watch(MdSource source,MdRect home){
     @autoreleasepool{
-        CGDirectDisplayID display=md_linked_display();
-        if(!display || !source.pid || !source.window || source.pid==getpid())return;
-        if(!watch){
-            watch=[MDReturnWatch new];
-            watch.display=display;
-            watch.space=CGDisplayBounds(display);
-            watch.primary=CGMainDisplayID();
-            watch.homes=[NSMutableDictionary dictionary];
-        }
+        if(!bindDisplay()||!source.pid||!source.window||source.pid==getpid()||
+           (watch.onlyPID && source.pid!=watch.onlyPID))return;
         @synchronized(watch){
             watch.version++;
             watch.selected=source;
@@ -206,7 +258,7 @@ void md_recovery_stop(void){
     watch=nil;
 }
 void md_recovery_poll(void){
-    if(!watch || !watch.homes.count)return;
+    if(!bindDisplay())return;
     uint64_t now=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     if(now<watch.nextPoll||watch.busy)return;
     watch.nextPoll=now+350*NSEC_PER_MSEC;
@@ -215,7 +267,6 @@ void md_recovery_poll(void){
         for(NSNumber *pid in w.homes.allKeys){
             if(w.homes[pid].app.terminated)[w.homes removeObjectForKey:pid];
         }
-        if(!w.homes.count)return;
         w.busy=YES;
         NSDictionary *homes=[w.homes copy];
         MdSource selected=w.selected;

@@ -319,6 +319,30 @@ fn verify(src: Source, child: &mut impl Write) -> Result<(), &'static str> {
     }
     Ok(())
 }
+fn on_live_display(src: Source, home: Rect, slot: Rect, stage: &str) -> Result<(), &'static str> {
+    let began = Instant::now();
+    let mut at_slot = false;
+    let mut returned = false;
+    while began.elapsed() < Duration::from_secs(3) {
+        if let Some(r) = src.geometry() {
+            at_slot |= slot.contains(r.origin());
+            returned = at_slot && r.origin().distance(home.origin()) <= 5;
+            if returned {
+                break;
+            }
+        }
+        advance(15);
+    }
+    let connected = native::active(slot);
+    println!(
+        "{stage}_on_aux={at_slot} {stage}_returned={returned} same_display={connected} return_ms={}",
+        began.elapsed().as_millis()
+    );
+    if !at_slot || !returned || !connected {
+        return Err("stranded window was not recovered on the live display");
+    }
+    Ok(())
+}
 fn check_replacement(
     src: Source,
     home: Rect,
@@ -332,6 +356,7 @@ fn check_replacement(
     }
     advance(920);
     let protected = src.geometry().is_some_and(|r| slot.contains(r.origin()));
+    println!("original_protected={protected}");
     if !protected {
         return Err("active source moved unexpectedly");
     }
@@ -347,28 +372,7 @@ fn check_replacement(
     if new.window == 0 || new == src {
         return Err("editor did not create a distinct window");
     }
-    let began = Instant::now();
-    let mut at_slot = false;
-    let mut returned = false;
-    while began.elapsed() < Duration::from_secs(3) {
-        if let Some(r) = new.geometry() {
-            at_slot |= slot.contains(r.origin());
-            returned = r.origin().distance(home.origin()) <= 5;
-            if returned {
-                break;
-            }
-        }
-        advance(15);
-    }
-    let connected = native::active(slot);
-    println!(
-        "original_protected={protected} replacement_on_aux={at_slot} replacement_returned={returned} same_display={connected} return_ms={}",
-        began.elapsed().as_millis()
-    );
-    if !at_slot || !returned || !connected {
-        return Err("reopened window was not recovered on the live display");
-    }
-    Ok(())
+    on_live_display(new, home, slot, "replacement")
 }
 fn test() -> Result<(), &'static str> {
     if !(native::unlocked() && os::access() && os::screen()) {
@@ -407,8 +411,18 @@ fn test() -> Result<(), &'static str> {
             advance(30);
         };
         let screen = native::screen();
+        advance(180);
+        // Restrict both the pre-attach snapshot and subsequent AX lookups
+        // to this child. Never relocate a user's window during --self-test.
+        native::prepare_recovery(Some(src));
         let slot =
             native::arrange(Edge::Right, screen, screen).ok_or("test display unavailable")?;
+        // No source has been registered yet. Simulate the OS restoring a
+        // pre-existing app to a reattached virtual display.
+        if !src.place(home, Placement::Park) {
+            return Err("could not simulate a window stranded on reconnect");
+        }
+        on_live_display(src, home, slot, "reconnect")?;
         let command = child.stdin.as_mut().ok_or("missing editor pipe")?;
         src.watch_replacements(home);
         let result = verify(src, command);

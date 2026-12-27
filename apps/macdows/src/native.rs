@@ -40,6 +40,8 @@ pub const PAUSE_KEYS: i32 = 14;
 pub const RELAY_BUTTON: i32 = 15;
 #[cfg(windows)]
 pub const HEADER_RESULT: i32 = 16;
+#[cfg(target_os = "macos")]
+pub const RETURN_RESULT: i32 = 17;
 
 #[repr(i32)]
 #[derive(PartialEq, Debug, Clone, Copy)]
@@ -75,6 +77,8 @@ unsafe extern "C" {
     fn md_moving(src: Source) -> i32;
     fn md_place(src: Source, r: Rect, mode: Placement) -> i32;
     fn md_forget(src: Source);
+    #[cfg(target_os = "macos")]
+    fn md_recovery_prepare(only_pid: u32);
     #[cfg(target_os = "macos")]
     fn md_recovery_watch(src: Source, home: Rect);
     #[cfg(target_os = "macos")]
@@ -158,6 +162,10 @@ pub fn shape(s: Source, p: Point) -> u8 {
 }
 pub fn view_shape(value: u8) {
     unsafe { md_view_shape(value.min(3).into()) }
+}
+#[cfg(target_os = "macos")]
+pub fn prepare_recovery(only: Option<Source>) {
+    unsafe { md_recovery_prepare(only.map_or(0, |s| s.pid)) }
 }
 pub fn arrange(edge: Edge, here: Screen, peer: Screen) -> Option<Rect> {
     let side = match edge {

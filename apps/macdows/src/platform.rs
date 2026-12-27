@@ -339,6 +339,8 @@ impl Desktop for System {
         (access(), screen())
     }
     fn arrange(&mut self, edge: Edge, here: Screen, peer: Screen) -> Option<Rect> {
+        #[cfg(target_os = "macos")]
+        native::prepare_recovery(None);
         native::arrange(edge, here, peer)
     }
     fn active(&self, expected: Rect) -> bool {

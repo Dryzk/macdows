@@ -1193,6 +1193,16 @@ impl<D: Desktop> Session<D> {
         }
     }
     pub(crate) fn event(&mut self, e: NativeEvent) {
+        #[cfg(target_os = "macos")]
+        if e.kind == native::RETURN_RESULT {
+            route_event(match e.a {
+                1 => "return-position-sent",
+                2 => "return-window-unmatched",
+                3 => "return-window-excluded",
+                _ => "return-position-refused",
+            });
+            return;
+        }
         #[cfg(windows)]
         if e.kind == native::HEADER_RESULT {
             route_event(if e.a == 1 {

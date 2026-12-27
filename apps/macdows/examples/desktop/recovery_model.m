@@ -76,6 +76,9 @@ static AXError setAttribute(AXUIElementRef element,CFStringRef key,CFTypeRef val
 uint32_t md_linked_display(void){return active?2:0;}
 int md_unlocked(void){return !locked;}
 int md_buttons(void){return pressed;}
+void md_emit(int target,int kind,int a,int b,int x,int y,const char *text){
+    assert(target==MD_PAD&&kind==MD_RETURN_RESULT&&a>=1&&a<=4&&!b&&!x&&!y&&!text);
+}
 MdScreen md_display(void){return (MdScreen){1470,956,1000,{0,33,1470,874}};}
 #define NSRunningApplication ModelApp
 #define CGMainDisplayID() 1
@@ -105,6 +108,7 @@ static void allEdges(void){
     for(unsigned i=0;i<4;i++){
         slot.origin=origins[i];
         CGRect f=CGRectMake(slot.origin.x+327,slot.origin.y+195,1457,858);
+        md_recovery_prepare(original.pid);
         md_recovery_watch(original,home);
         publish(original,f);unchangedTwice();
         // The app can create another window before the original disappears.
@@ -121,10 +125,30 @@ static void allEdges(void){
     }
     puts("Four display edges and simultaneous same-process windows passed.");
 }
+static void reconnect(void){
+    unsigned before=moves;
+    active=NO;
+    publish(original,CGRectMake(7,39,1457,858));
+    md_recovery_prepare(0);
+    assert(!bindDisplay());
+    active=YES;assert(bindDisplay());
+    assert(watch.homes.count==0 && !watch.selected.window);
+    publish(original,saved);tick();assert(moves==before);
+    tick();assert(moves==before+1 && axFrame.origin.x==7 && axFrame.origin.y==39);
+    // A just-opened window from a hidden space may have no initial frame.
+    publish(replacement,saved);tick();tick();
+    assert(moves==before+2 && axFrame.origin.x==6 && axFrame.origin.y==41);
+    md_recovery_stop();
+    assert(!watch);
+    puts("Reattach before first drag: existing window restored, new window centered, no transfer required.");
+}
 int main(void){
     @autoreleasepool{
         application=[ModelApp new];application.processIdentifier=original.pid;
+        allowID=YES;reconnect();allowID=NO;
+        moves=resizes=lookups=0;
         active=NO;md_recovery_watch(original,home);assert(!watch);
+        md_recovery_prepare(original.pid);
         active=YES;md_recovery_watch(original,home);assert(watch);
         publish(original,saved);unchangedTwice();
         publish((MdSource){503,170002},saved);unchangedTwice();
