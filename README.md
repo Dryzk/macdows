@@ -14,7 +14,7 @@
   Preview 0.7.0 &nbsp; · &nbsp; Build 31 &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
 </p>
 <p align="center">
-  <a href="#get-started">Get started</a> &nbsp; · &nbsp;
+  <a href="#get-started">Download</a> &nbsp; · &nbsp;
   <a href="#virtual-displays">Virtual displays</a> &nbsp; · &nbsp;
   <a href="#pair-the-computers">Pairing</a> &nbsp; · &nbsp;
   <a href="#everyday-controls">Controls</a> &nbsp; · &nbsp;
@@ -28,6 +28,17 @@ Share your keyboard and mouse over the local network. Copy text or a screenshot 
 > **We recommend [ZakoVDD for Windows](#virtual-displays).** Its virtual display lets more Windows apps respond to clicks, scrolling and typing on your Mac. macOS needs no extra driver.
 
 ## Get started
+
+| Download | Install |
+| --- | --- |
+| [Windows x64 · Setup](https://github.com/Dryzk/macdows/releases/download/v0.7.0/Macdows-0.7.0-Windows-x64-Setup.exe) | Run the installer. It includes optional ZakoVDD and skips existing adapters. |
+| [macOS · Apple silicon](https://github.com/Dryzk/macdows/releases/download/v0.7.0/Macdows-0.7.0-macOS-arm64.dmg) | Open the DMG and drag Macdows to Applications. Requires macOS 14 or later. |
+| [Windows x64 · Portable](https://github.com/Dryzk/macdows/releases/download/v0.7.0/Macdows-0.7.0-Windows-x64-Portable.zip) | Unzip and launch `Macdows.exe`. The portable package leaves drivers as they are. |
+
+Install the same version on both computers, then [pair them](#pair-the-computers). See [release notes and checksums](https://github.com/Dryzk/macdows/releases/tag/v0.7.0) for signing details and first launch.
+
+<details>
+<summary>Build from source with Rust</summary>
 
 Install stable **Rust** and **Cargo** with [rustup](https://rust-lang.org/tools/install/) on both computers. Build each client on the system where it will run.
 
@@ -70,13 +81,15 @@ open -R dist/Macdows-macOS-arm64.zip
 
 [Build troubleshooting](docs/DEVELOPMENT.md#troubleshooting) · [Mac signing and updates](docs/DEVELOPMENT.md#signing-and-updates)
 
+</details>
+
 ### Virtual displays
 
 ZakoVDD lets Windows create a temporary display for the windows you move to your Mac.
 
-1. In Macdows on Windows, open **Settings → Virtual display → Check again**. If you see **ZakoVDD installed · Ready**, go straight to pairing.
-2. If you see **ZakoVDD not detected**, [download the driver](https://github.com/qiin2333/zako-vdd/releases/latest), follow the [installation guide](https://github.com/qiin2333/zako-vdd#安装步骤) and check again. Installation requires administrator access and adds the driver certificate to the trusted root store.
-3. Pair with one active display on Windows. Approve the prompt to create a temporary display. Macdows removes it when you disconnect.
+1. Select **Install ZakoVDD** in Windows Setup if offered. The driver uses a test certificate. Review the Windows wizard before trusting it in the computer’s root store. [Manual installation](https://github.com/qiin2333/zako-vdd#安装步骤) is also available.
+2. Open **Settings → Virtual display → Check again**. Look for **ZakoVDD installed · Ready**.
+3. Pair with one active display on Windows. Approve the prompt to create a temporary display. Macdows removes the display when you disconnect.
 
 You can skip the driver if you only want to share your keyboard, mouse and clipboard.
 

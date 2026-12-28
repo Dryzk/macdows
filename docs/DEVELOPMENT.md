@@ -50,6 +50,12 @@ rustup override set stable-x86_64-pc-windows-msvc
 
 The script builds a release executable with the static C runtime, verifies the version and copies it to `dist\Macdows.exe`. Run `.\dist\Macdows.exe`. Open **Settings → Virtual display → Check again** to inspect the optional adapter without creating a display.
 
+### Windows installer and portable ZIP
+
+Install PowerShell 7, Node.js and Inno Setup 6.5 or later alongside MSVC. Run `pwsh -File packaging/windows-installer.ps1`. The script verifies pinned downloads, checks the driver payload and builds a bilingual installer and a portable ZIP in `dist/`. Compiling the installer does not install the driver.
+
+The installer checks registered hardware IDs, including disabled and disconnected adapters. Only a confirmed absence enables the optional install. Silent installation always skips it. Uninstalling Macdows preserves the shared driver and its certificate.
+
 ## macOS
 
 1. Use an Apple silicon Mac running macOS 14 or later. In Terminal, install [Apple's command line tools](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools/) if needed. Complete the system installer before continuing.
@@ -89,6 +95,20 @@ open -R dist/Macdows-macOS-arm64.zip
 ```
 
 The script signs the app, reopens the ZIP, verifies the signature and compares the packaged executable. The ZIP is the final output. Extract it, move `Macdows.app` to Applications and open it there. Approve Local Network and Accessibility. Enable Screen Recording for sharing Mac windows. Compare the version and build number in both dashboards before [pairing](../README.md#pair-the-computers).
+
+### Mac disk image
+
+With Node.js and Python 3.12 available, run these commands from the repository root.
+
+```sh
+mkdir -p target
+python3.12 -m venv target/dmg-env
+source target/dmg-env/bin/activate
+python -m pip install dmgbuild==1.6.7
+bash packaging/macos.sh --dmg
+```
+
+The script embeds dependency notices before signing and checks the app again on the mounted, read-only DMG. Use the versioned DMG in `dist/` for distribution.
 
 ## Signing and updates
 

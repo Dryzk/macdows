@@ -14,7 +14,7 @@
   预览版 0.7.0 &nbsp; · &nbsp; 第 31 版 &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
 </p>
 <p align="center">
-  <a href="#快速开始">快速开始</a> &nbsp; · &nbsp;
+  <a href="#快速开始">下载客户端</a> &nbsp; · &nbsp;
   <a href="#虚拟显示器">虚拟显示器</a> &nbsp; · &nbsp;
   <a href="#配对使用">配对使用</a> &nbsp; · &nbsp;
   <a href="#日常操作">日常操作</a> &nbsp; · &nbsp;
@@ -28,6 +28,17 @@
 > **推荐在 Windows 上安装 [ZakoVDD 虚拟显示器驱动](#虚拟显示器)。** 这样，更多 Windows 应用能在 Mac 上正常响应点击、滚动和键盘输入。Mac 端无需额外驱动。
 
 ## 快速开始
+
+| 下载 | 安装方式 |
+| --- | --- |
+| [Windows x64 安装版](https://github.com/Dryzk/macdows/releases/download/v0.7.0/Macdows-0.7.0-Windows-x64-Setup.exe) | 运行安装程序，可选装 ZakoVDD。已安装驱动时自动跳过。 |
+| [macOS 版 · Apple 芯片](https://github.com/Dryzk/macdows/releases/download/v0.7.0/Macdows-0.7.0-macOS-arm64.dmg) | 打开 DMG，把 Macdows 拖入「应用程序」。支持 macOS 14 及以上。 |
+| [Windows x64 便携版](https://github.com/Dryzk/macdows/releases/download/v0.7.0/Macdows-0.7.0-Windows-x64-Portable.zip) | 解压后打开 `Macdows.exe`，保留现有驱动配置。 |
+
+两端安装同一版本后，即可[配对使用](#配对使用)。签名说明、首次打开方法和校验值见[发布页](https://github.com/Dryzk/macdows/releases/tag/v0.7.0)。
+
+<details>
+<summary>使用 Rust 从源码构建</summary>
 
 在两台电脑上用 [rustup](https://rust-lang.org/tools/install/) 安装稳定版 **Rust** 和 **Cargo**，再分别构建对应的客户端。
 
@@ -70,12 +81,14 @@ open -R dist/Macdows-macOS-arm64.zip
 
 [构建排错](docs/DEVELOPMENT.zh-CN.md#构建排错) · [Mac 签名和升级](docs/DEVELOPMENT.zh-CN.md#签名和升级)
 
+</details>
+
 ### 虚拟显示器
 
 ZakoVDD 让 Windows 在连接期间创建一块临时扩展屏，放置你拖到 Mac 的窗口。
 
-1. 在 Windows 端打开 Macdows，点击 **设置 → 虚拟显示器 → 重新检测**。看到「已安装，可用」就可以直接配对。
-2. 如果显示「未检测到 ZakoVDD」，请[下载驱动](https://github.com/qiin2333/zako-vdd/releases/latest)，按[安装指南](https://github.com/qiin2333/zako-vdd#安装步骤)完成安装，再点「重新检测」。安装需要管理员权限，并会把驱动证书加入系统的受信任根证书列表。
+1. Windows 安装程序提供「安装 ZakoVDD」选项时，勾选即可。驱动使用测试证书，请在 Windows 向导中核对后决定是否加入本机受信任的根证书列表。也可以[手动安装](https://github.com/qiin2333/zako-vdd#安装步骤)。
+2. 在 Windows 端打开 Macdows，点击 **设置 → 虚拟显示器 → 重新检测**，确认显示「已安装，可用」。
 3. 配对时让 Windows 保持一块活动屏幕，按系统提示允许创建临时扩展屏。断开连接后，Macdows 会移除这块屏幕。
 
 如果只需共享键鼠和剪贴板，可以跳过驱动安装。

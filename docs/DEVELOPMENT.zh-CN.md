@@ -50,6 +50,12 @@ rustup override set stable-x86_64-pc-windows-msvc
 
 脚本会生成静态链接 C 运行库的发布版本，核对版本信息并复制到 `dist\Macdows.exe`。运行 `.\dist\Macdows.exe` 启动客户端。打开「设置 → 虚拟显示器 → 重新检测」可以检查可选驱动，不会创建屏幕。
 
+### Windows 安装版与便携版
+
+在 MSVC 环境中安装 PowerShell 7、Node.js 和 Inno Setup 6.5 或更新版本，运行 `pwsh -File packaging/windows-installer.ps1`。脚本会校验下载文件和驱动组件，在 `dist/` 中生成中英文安装程序和便携版 ZIP。打包过程不会安装驱动。
+
+安装器按硬件 ID 检测设备，包括已禁用或断开的适配器。只有确认驱动缺失时才提供选装项。静默安装跳过驱动，卸载 Macdows 时保留共享驱动和证书。
+
 ## macOS
 
 1. 使用装有 macOS 14 或更高版本的 Apple 芯片 Mac。如果还没有安装 [Apple 命令行工具](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools/)，请在终端执行以下命令，等系统安装完成再继续。
@@ -89,6 +95,20 @@ open -R dist/Macdows-macOS-arm64.zip
 ```
 
 脚本会为应用签名，解压生成的 ZIP 验签，并比对打包前后的可执行文件。最终产物是 ZIP。将它解压，把 `Macdows.app` 移入「应用程序」后从那里打开。按提示允许本地网络和辅助功能。要传送 Mac 窗口，还需允许录制屏幕。核对两个客户端的版本号和构建号，再[配对使用](../README.zh-CN.md#配对使用)。
+
+### Mac 磁盘映像
+
+安装 Node.js 和 Python 3.12 后，在仓库根目录执行以下命令。
+
+```sh
+mkdir -p target
+python3.12 -m venv target/dmg-env
+source target/dmg-env/bin/activate
+python -m pip install dmgbuild==1.6.7
+bash packaging/macos.sh --dmg
+```
+
+脚本会在签名前加入依赖许可说明，生成 DMG 后以只读方式挂载并再次验签。用于分发的 DMG 位于 `dist/`，文件名中包含版本号。
 
 ## 签名和升级
 
