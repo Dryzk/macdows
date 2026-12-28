@@ -116,6 +116,13 @@ void md_resume_edit(MdSource s);
 int md_pad_owns_source(MdSource s);
 int md_native_content(MdSource s);
 int md_pad_menu(MdSource s);
+int md_context_active(MdSource s);
+
+// A successful deferred context click can transfer the active pointer
+// to the session. It then owns the matching md_direct_end call.
+enum { MD_CONTEXT_HELD = 2 };
+
+int md_context_release(MdSource s, MdPoint local, MdPoint *at);
 int md_direct_active(void);
 void md_expect_menu(void);
 void md_menu_point(MdSource s, MdPoint point);

@@ -118,6 +118,18 @@ pub trait Desktop {
         false
     }
 
+    fn context_active(&self, _src: Source) -> bool {
+        false
+    }
+
+    /// A returned position transfers an already confined cursor to the session.
+    fn context_release(&mut self, src: Source, local: Point) -> (bool, Option<Point>) {
+        (
+            self.target(src, local, 0, Some(&Input::Button(1, false))),
+            None,
+        )
+    }
+
     fn direct_begin(&mut self, _src: Source, _point: Point) -> bool {
         false
     }
@@ -343,6 +355,16 @@ impl Desktop for System {
     #[cfg(windows)]
     fn native_content(&self, src: Source) -> bool {
         src.native_content()
+    }
+
+    #[cfg(windows)]
+    fn context_active(&self, src: Source) -> bool {
+        src.context_active()
+    }
+
+    #[cfg(windows)]
+    fn context_release(&mut self, src: Source, local: Point) -> (bool, Option<Point>) {
+        src.context_release(local)
     }
 
     fn direct_begin(&mut self, src: Source, point: Point) -> bool {

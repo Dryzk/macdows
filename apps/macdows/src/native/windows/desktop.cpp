@@ -630,7 +630,8 @@ void md_resume_edit(MdSource s) {
         edit::browser.ready(s, root, saved->keyboard);
 }
 
-int md_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, const char *utf8) {
+static int dispatchTarget(MdSource s, MdPoint pos, int kind, int a, int b, int held, const char *utf8,
+                          MdPoint *handoff) {
     HWND root = checked(s);
     if (!root || !IsWindowVisible(root) || IsIconic(root))
         return 0;
@@ -666,9 +667,9 @@ int md_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, const c
         } else if (md_pad_active() || extension::pen.button >= 0) {
             if (extension::pen.button < 0) {
                 bool finishing = extension::deferred.button >= 0 && kind == MD_BUTTON && !b;
-                handled = extension::deferred.route(s, root, p, aux, kind, a, b);
+                handled = extension::deferred.route(s, root, p, aux, kind, a, b, handoff);
                 if (finishing)
-                    md_emit(MD_PAD, MD_DEFERRED_RESULT, handled, 0, 0, 0, nullptr);
+                    md_emit(MD_PAD, MD_DEFERRED_RESULT, handled > 0, 0, 0, 0, nullptr);
             }
             if (handled < 0) {
                 if (extension::pen.button < 0) {
@@ -827,6 +828,14 @@ int md_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, const c
     if (projected)
         controller::cancel(route);
     return 0;
+}
+
+int md_target(MdSource s, MdPoint pos, int kind, int a, int b, int held, const char *utf8) {
+    return dispatchTarget(s, pos, kind, a, b, held, utf8, nullptr);
+}
+
+int md_context_release(MdSource s, MdPoint local, MdPoint *at) {
+    return dispatchTarget(s, local, MD_BUTTON, 1, 0, 0, nullptr, at);
 }
 
 void md_forget(MdSource s) {

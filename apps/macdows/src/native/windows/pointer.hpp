@@ -220,7 +220,12 @@ struct DeferredClick {
         return MulDiv(value, dpi ? int(dpi) : 96, 96);
     }
 
-    int click(MdSource s, HWND root, POINT p, MdRect slot, int which) {
+    int click(MdSource s, HWND root, POINT p, MdRect slot, int which, MdPoint *handoff) {
+        // A deferred press has sent nothing yet. If the session cannot
+        // confirm the viewer on release, consume it without injecting a
+        // click or briefly moving the pointer onto a hidden source.
+        if (which == 1 && !handoff)
+            return 1;
         if (!md_pad_active() || md_buttons() || !md_unlocked() || !md_slot_active(slot) ||
             checked(s) != root || !atRoot(root, p, slot))
             return 0;
@@ -254,15 +259,22 @@ struct DeferredClick {
                 SendInput(1, pair + 1, sizeof(INPUT));
             }
             result = sent == 2;
-            if (result && which == 1)
+            if (result && which == 1) {
                 md_expect_menu();
+                // SendInput only enqueues the contact. A menu implementation
+                // may read the cursor later, after processing WM_RBUTTONUP.
+                // Pass the existing confinement to the verified session.
+                *handoff = {int(p.x), int(p.y)};
+                return MD_CONTEXT_HELD;
+            }
         }
         if (!md_direct_end())
             return 0;
         return result;
     }
 
-    int route(MdSource s, HWND root, POINT p, MdRect slot, int kind, int a, int b) {
+    int route(MdSource s, HWND root, POINT p, MdRect slot, int kind, int a, int b,
+              MdPoint *handoff = nullptr) {
         if (button < 0) {
             if (kind != MD_BUTTON || !b || a < 0 || a > 1 || !md_pad_active())
                 return -1;
@@ -312,7 +324,7 @@ struct DeferredClick {
         clear();
         if (dropped)
             return 1;
-        return click(s, root, at, slot, a);
+        return click(s, root, at, slot, a, handoff);
     }
 };
 

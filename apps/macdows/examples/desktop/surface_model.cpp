@@ -331,6 +331,11 @@ static HRESULT popupAttributes(HWND h, DWORD tag, PVOID, DWORD) {
 #define GetCursorPos(p) (*(p) = model::position, TRUE)
 #define SetCursorPos(x, y) (model::rebases++, model::position = POINT{x, y}, TRUE)
 #define ClipCursor model::clip
+#define GetSystemMetrics(i)                                                                            \
+    ((i) == SM_XVIRTUALSCREEN    ? model::entire.left                                                  \
+     : (i) == SM_YVIRTUALSCREEN  ? model::entire.top                                                   \
+     : (i) == SM_CXVIRTUALSCREEN ? model::entire.right - model::entire.left                            \
+                                 : model::entire.bottom - model::entire.top)
 #define GetClipCursor(p) (*(p) = model::clippedArea, TRUE)
 #define SetFocus(h) (model::noFocus ? nullptr : (model::focus = (h)))
 #define InvalidateRect(...) TRUE
@@ -374,6 +379,7 @@ static void testFocusReturn() {
         st.lost = tick;
         st.focused = false;
         st.clipped = false;
+        clippedArea = entire;
         foreground = origin;
         position = p;
         auto delta = md_delta();
@@ -410,6 +416,7 @@ static void testFocusReturn() {
     foreground = menuPopup;
     st.focused = false;
     st.clipped = false;
+    clippedArea = entire;
     st.interacted = st.lost = tick;
     st.requested = false;
     menu = true;
@@ -613,7 +620,9 @@ static void testSiblingReturn() {
     st.keyboard = {};
     md_interacting(src);
     const auto before = restoredPad;
+    st.pointed = src;
     buttons = MD_RIGHT;
+    assert(!st.confined);
     md_delta();
     buttons = 0;
     tick += 105;
@@ -630,6 +639,7 @@ static void testSiblingReturn() {
     md_delta();
     assert(!md_pad_menu(src));
     assert(foreground == pad && restoredPad == before + 1);
+    st.pointed = {};
     md_interacting({0x7072, 23});
     const auto previousEdits = resumedEditing;
     foreground = origin;
@@ -670,16 +680,60 @@ static void testConfinedContent() {
     md_delta();
     assert(md_direct_end() && !st.pointed.window);
     puts("Win hover: retained editor through hover, activated new source only at press");
+    assert(md_direct_begin(src, {-1600, 740}));
+    buttons = MD_RIGHT;
+    foreground = focus = origin;
+    md_delta();
+    tick += 710;
+    buttons = 0;
+    md_delta();
+    tick += 240;
+    md_delta();
+    assert(foreground == origin && md_context_active(src));
+    assert(!md_context_active({0x7072, 23}));
+    xamlPopup = true;
+    tick += 60;
+    md_delta();
+    assert(foreground == origin && md_context_active(src));
+    tick += 600;
+    assert(md_context_active(src));
+    xamlPopup = false;
+    tick += 30;
+    md_delta();
+    assert(foreground == pad && !md_context_active(src));
+    assert(md_direct_end() && !md_context_active(src));
+    // A delayed menu can take keyboard focus after we left the source.
+    // The physical pointer must still be on the controller at this point.
+    assert(st.clipped && EqualRect(&clippedArea, &st.limit));
+    foreground = focus = origin;
+    menu = true;
+    windowProc(pad, WM_KILLFOCUS, 0, 0);
+    assert(st.clipped && EqualRect(&clippedArea, &st.limit));
+    clippedArea = entire;
+    md_delta();
+    assert(EqualRect(&clippedArea, &st.limit));
+    menu = false;
+    foreground = focus = pad;
+    md_delta();
+    assert(st.focused && st.clipped);
+    assert(md_direct_begin(src, {-1600, 740}));
+    clippedArea = entire;
+    md_delta();
+    assert(EqualRect(&clippedArea, &st.sourceLimit));
+    assert(md_direct_end());
+    releaseClip();
+    puts("Win menu: controller and source confinement survived delayed activation");
+    puts("Win menu: long right press, delayed appearance, exact owner and dismissal passed");
     for (int i = 0; i < 64; i++) {
         assert(md_direct_begin(src, {-1600, 740}));
         assert(st.confined && md_direct_active());
         assert(position.x == -1600 && position.y == 740);
-        assert(clippedArea.left == -1900 && clippedArea.right == -900);
-        assert(clippedArea.top == 310 && clippedArea.bottom == 1090);
+        assert(clippedArea.left == -1896 && clippedArea.right == -904);
+        assert(clippedArea.top == 314 && clippedArea.bottom == 1086);
         auto delta = md_delta();
         assert(delta.x == 0 && delta.y == 0 && position.x == -1600);
         assert(md_direct_end());
-        assert(!st.confined && !md_direct_active() && EqualRect(&clippedArea, &entire));
+        assert(!st.confined && !md_direct_active() && st.clipped && EqualRect(&clippedArea, &st.limit));
         assert(position.x == 1280 && position.y == 1300);
     }
     const auto before = rebases;

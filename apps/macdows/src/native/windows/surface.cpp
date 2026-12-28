@@ -27,7 +27,7 @@ struct State {
     bool requested = false, direct = false;
     MdSource source{}, previousSource{}, pointed{};
     ULONGLONG previousUntil{}, recoverAt{}, menuUntil{}, checkMenuAt{};
-    bool popupVisible = false;
+    bool popupVisible = false, rightDown = false;
     ULONGLONG started{}, interacted{}, lost{};
 
     struct {
@@ -136,10 +136,9 @@ bool original(HWND h) {
 // must receive its click before the controller regains keyboard focus.
 bool ownedMenu(HWND root, bool allowPending = true) {
     auto now = GetTickCount64();
-    if (allowPending && now < st.menuUntil)
-        return true;
+    bool waiting = allowPending && now < st.menuUntil;
     if (now < st.checkMenuAt)
-        return st.popupVisible;
+        return st.popupVisible || waiting;
     st.checkMenuAt = now + 24;
     st.popupVisible = false;
     auto item = GetWindow(root, GW_HWNDPREV);
@@ -152,9 +151,12 @@ bool ownedMenu(HWND root, bool allowPending = true) {
         if (SUCCEEDED(DwmGetWindowAttribute(item, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked)
             continue;
         st.popupVisible = true;
+        // Once a real popup has been seen, its dismissal wins immediately
+        // over the initial wait for an asynchronous window to appear.
+        st.menuUntil = now;
         break;
     }
-    return st.popupVisible;
+    return st.popupVisible || waiting;
 }
 
 bool sourceMenu() {
@@ -198,6 +200,27 @@ void releaseSourceLimit() {
     st.confined = false;
 }
 
+// Foreground changes can clear a cursor clip. Only replace a missing
+// clip, never an unrelated application's restriction.
+bool unrestricted(RECT r) {
+    const LONG left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const LONG top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    return r.left == left && r.top == top && r.right == left + GetSystemMetrics(SM_CXVIRTUALSCREEN) &&
+           r.bottom == top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+}
+
+void confinePad() {
+    RECT current{};
+    if (!st.active || st.direct || !GetClipCursor(&current))
+        return;
+    if (st.clipped && EqualRect(&current, &st.limit))
+        return;
+    st.clipped = false;
+    POINT p{};
+    if (unrestricted(current) && GetCursorPos(&p) && PtInRect(&st.limit, p))
+        st.clipped = ClipCursor(&st.limit) != 0;
+}
+
 bool sourceBounds(MdSource src, MdPoint at, RECT &allowed) {
     MdRect rect{}, slot{};
     if (!md_windows_slot(&slot) || !md_slot_active(slot) || !md_display_source(src) ||
@@ -205,7 +228,30 @@ bool sourceBounds(MdSource src, MdPoint at, RECT &allowed) {
         return false;
     RECT frame{rect.x, rect.y, rect.x + rect.w, rect.y + rect.h};
     RECT area{slot.x, slot.y, slot.x + slot.w, slot.y + slot.h};
-    return IntersectRect(&allowed, &frame, &area) && PtInRect(&allowed, {at.x, at.y});
+    if (!IntersectRect(&allowed, &frame, &area) || !PtInRect(&allowed, {at.x, at.y}))
+        return false;
+    // The corners of a rounded frame can hit the desktop. Keep enough
+    // space to cross the viewer's six-pixel exit band on all four sides.
+    RECT inside = allowed;
+    InflateRect(&inside, -4, -4);
+    if (PtInRect(&inside, {at.x, at.y}))
+        allowed = inside;
+    return true;
+}
+
+void checkSourceClip() {
+    RECT current{};
+    if (!st.confined || !GetClipCursor(&current) || EqualRect(&current, &st.sourceLimit) ||
+        !unrestricted(current))
+        return;
+    POINT p{};
+    RECT allowed{};
+    if (!GetCursorPos(&p) || !PtInRect(&st.sourceLimit, p))
+        return;
+    MdPoint at{int(p.x), int(p.y)};
+    if (sourceBounds(st.pointed, at, allowed) && EqualRect(&allowed, &st.sourceLimit) &&
+        md_over_source(st.pointed, at))
+        ClipCursor(&st.sourceLimit);
 }
 
 // Activation may complete after SetForegroundWindow returns. Check both
@@ -219,8 +265,9 @@ void pauseKeyboard(ULONGLONG now) {
         st.lost = now;
     if (!st.focused)
         return;
+    // A context menu can own keyboard focus while the pointer is still
+    // driving the peer. Only direct entry or stopping the pad releases it.
     st.focused = false;
-    releaseClip();
     InvalidateRect(st.pad, nullptr, FALSE);
     md_emit(MD_PAD, MD_PAUSE_KEYS, 0, 0, 0, 0, nullptr);
 }
@@ -670,9 +717,9 @@ void md_expect_menu() {
     if (!st.active || !st.source.window)
         return;
     const auto now = GetTickCount64();
-    if (now + 75 < st.menuUntil)
-        return;
-    st.menuUntil = now + 160;
+    // The shell may not create its popup until well after button-up.
+    st.menuUntil = now + 420;
+    st.checkMenuAt = 0;
     POINT at{};
     if (st.confined && GetCursorPos(&at) && PtInRect(&st.sourceLimit, at))
         md_menu_point(st.source, {int(at.x), int(at.y)});
@@ -708,6 +755,14 @@ int md_pad_menu(MdSource s) {
     return ownedMenu((HWND)(uintptr_t)s.window, false);
 }
 
+int md_context_active(MdSource s) {
+    if (!st.active || !st.direct || !st.confined || !s.window || !s.pid || !st.menuUntil ||
+        st.pointed.window != s.window || st.pointed.pid != s.pid || st.source.window != s.window ||
+        st.source.pid != s.pid)
+        return 0;
+    return sourceMenu();
+}
+
 int md_pad_active() {
     return st.active;
 }
@@ -733,21 +788,26 @@ int md_direct_begin(MdSource src, MdPoint at) {
     if (!sourceBounds(src, at, allowed))
         return 0;
     releaseClip();
-    if (!GetClipCursor(&current) || !IntersectRect(&st.sourceLimit, &allowed, &current) ||
-        !PtInRect(&st.sourceLimit, {at.x, at.y}))
+    if (!GetClipCursor(&current) || !unrestricted(current)) {
+        confinePad();
         return 0;
+    }
+    st.sourceLimit = allowed;
     // Limit a fast physical movement to the verified window until the next
     // sample can return to the controller. A sibling is never a drop target.
     if (!SetCursorPos(at.x, at.y) || !ClipCursor(&st.sourceLimit)) {
         SetCursorPos(st.anchor.x, st.anchor.y);
+        confinePad();
         return 0;
     }
+    st.rightDown = false;
     st.direct = st.confined = true;
     POINT p{};
     if (!GetCursorPos(&p) || abs(p.x - at.x) > 2 || abs(p.y - at.y) > 2 || !md_over_source(src, at)) {
         st.direct = false;
         releaseSourceLimit();
         SetCursorPos(st.anchor.x, st.anchor.y);
+        confinePad();
         return 0;
     }
     // A hover over another exported window must not detach an editor or
@@ -773,6 +833,7 @@ int md_direct_end() {
         st.interacted = st.started;
     if (!md_unlocked() || !SetCursorPos(st.anchor.x, st.anchor.y))
         return 0;
+    confinePad();
     auto foreground = GetForegroundWindow();
     if (foreground != st.pad) {
         pauseKeyboard(st.started);
@@ -810,7 +871,8 @@ int md_start_pad() {
     st.direct = false;
     st.keyboard = {};
     st.anchor = {x + w / 2, y + h / 2};
-    st.limit = {x + 2, y + 2, x + w - 2, y + h - 2};
+    const int margin = std::max(6, 8 * s.scale / 1000);
+    st.limit = {x + margin, y + margin, x + w - margin, y + h - margin};
     if (!SetWindowPos(st.pad, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW) ||
         !SetCursorPos(st.anchor.x, st.anchor.y)) {
         st.active = false;
@@ -820,8 +882,15 @@ int md_start_pad() {
     SetForegroundWindow(st.pad);
     finishKeyboardReturn();
     UpdateWindow(st.pad);
+    if (!IsWindowVisible(st.pad)) {
+        st.active = false;
+        st.focused = false;
+        releaseClip();
+        return 0;
+    }
+    confinePad();
     SetCursor(nullptr);
-    return IsWindowVisible(st.pad) != 0;
+    return 1;
 }
 
 void md_stop_pad(MdPoint p) {
@@ -855,6 +924,7 @@ MdPoint md_delta() {
     if (!st.active)
         return {};
     if (st.direct) {
+        checkSourceClip();
         HWND h = GetForegroundWindow();
         const auto now = GetTickCount64();
         const auto buttons = md_buttons();
@@ -863,8 +933,13 @@ MdPoint md_delta() {
             (st.source.window != st.pointed.window || st.source.pid != st.pointed.pid) &&
             md_display_source(st.pointed))
             md_interacting(st.pointed);
-        if (buttons & MD_RIGHT)
-            md_expect_menu();
+        bool right = (buttons & MD_RIGHT) != 0;
+        if (right != st.rightDown) {
+            st.rightDown = right;
+            if (st.pointed.window && st.source.window == st.pointed.window &&
+                st.source.pid == st.pointed.pid)
+                md_expect_menu();
+        }
         if (h != st.pad)
             pauseKeyboard(now);
         if (GetAsyncKeyState(VK_ESCAPE) < 0)
@@ -896,11 +971,9 @@ MdPoint md_delta() {
                 return {};
             }
         }
-        if (!finishKeyboardReturn()) {
+        if (!finishKeyboardReturn())
             pauseKeyboard(now);
-        } else if (!st.clipped) {
-            st.clipped = ClipCursor(&st.limit) != 0;
-        }
+        confinePad();
     }
     if (GetAsyncKeyState(VK_ESCAPE) < 0) {
         md_emit(MD_PAD, MD_DISMISS, 0, 0, 0, 0, nullptr);
@@ -924,6 +997,7 @@ MdPoint md_delta() {
         returning |= self;
         bool starting = foreground == st.prev && now - st.started < 180;
         if (self || starting) {
+            confinePad();
             if (now - st.lost >= 30 && !sourceMenu()) {
                 if (self)
                     resumeKeys(foreground, now);

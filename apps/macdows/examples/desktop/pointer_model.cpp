@@ -349,9 +349,17 @@ static void testEditing() {
 static void testHeader() {
     auto &header = extension::deferred;
     POINT at{rectangle.left + 120, rectangle.top + 21};
-    auto tap = [&](int b, int down) {
-        return header.route(fixture, fixtureRoot, at, desktop, MD_BUTTON, b, down);
+    auto verified = [&](POINT point, int b, int down) {
+        MdPoint held{};
+        int sent = header.route(fixture, fixtureRoot, point, desktop, MD_BUTTON, b, down,
+                                b == 1 && !down ? &held : nullptr);
+        if (sent != MD_CONTEXT_HELD)
+            return sent;
+        assert(b == 1 && !down && md_direct_active());
+        assert(held.x == point.x && held.y == point.y);
+        return md_direct_end();
     };
+    auto tap = [&](int b, int down) { return verified(at, b, down); };
     auto count = mouseEvents.size();
     auto pens = penEvents.size();
     assert(tap(0, 1) == -1); // Local Mac touchpad still uses the existing path.
@@ -403,9 +411,7 @@ static void testHeader() {
     extension::cancel();
     assert(header.button < 0 && starts == finishes && mouseEvents.size() == count + 2);
     POINT content{at.x, at.y + 140};
-    auto send = [&](int button, int down) {
-        return header.route(fixture, fixtureRoot, content, desktop, MD_BUTTON, button, down);
-    };
+    auto send = [&](int button, int down) { return verified(content, button, down); };
     const auto menus = menuRequests;
     const auto base = mouseEvents.size();
     assert(send(0, 1) == -1);
@@ -418,6 +424,30 @@ static void testHeader() {
     assert(header.button < 0 && extension::pen.button == 0);
     assert(extension::pen.route(fixture, fixtureRoot, motion, desktop, MD_BUTTON, 0, 0) == 1);
     assert(!extension::contact() && mouseEvents.size() == base + 4 && starts == finishes);
+    // The app can read GetCursorPos much later than SendInput. A controller
+    // that verified its viewer must leave an open menu at that exact point.
+    MdPoint handoff{};
+    assert(send(1, 1) == 1);
+    assert(header.route(fixture, fixtureRoot, content, desktop, MD_BUTTON, 1, 0, &handoff) ==
+           MD_CONTEXT_HELD);
+    assert(md_direct_active() && cursor.x == content.x && cursor.y == content.y);
+    tick += 210;
+    assert(cursor.x == handoff.x && cursor.y == handoff.y);
+    assert(md_direct_end() && starts == finishes && cursor.x == 200 && cursor.y == 320);
+    assert(mouseEvents.size() == base + 6);
+    assert(send(1, 1) == 1);
+    hitRoot = other;
+    assert(header.route(fixture, fixtureRoot, content, desktop, MD_BUTTON, 1, 0, &handoff) == 1);
+    hitRoot = fixtureRoot;
+    assert(!md_direct_active() && mouseEvents.size() == base + 6);
+    // The source is still hittable in Windows, but another window may
+    // have covered its viewer on the Mac before the release arrived.
+    const auto before = starts;
+    assert(send(1, 1) == 1);
+    assert(header.route(fixture, fixtureRoot, content, desktop, MD_BUTTON, 1, 0) == 1);
+    assert(header.button < 0 && starts == before && mouseEvents.size() == base + 6);
+    assert(!md_direct_active() && cursor.x == 200 && cursor.y == 320);
+    puts("Delayed context menu retained its source, cancelled clicks never acquired the cursor");
     nativeClient = false;
     puts("Controller: first client click, right-click menu and early drag passed");
     puts("Header: 128 deferred left/right clicks, no pen, exact returns, occlusion, cancellation and "

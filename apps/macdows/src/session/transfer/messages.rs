@@ -272,7 +272,15 @@ impl<D: Desktop> Session<D> {
                 if input.is_none() || matches!(input, Some(Input::Button(..))) {
                     o.inspect_at(pt, self.mac, false);
                 }
-                let sent = if (matches!(self.role, Role::Local)
+                let menu = if matches!(input, Some(Input::Button(1, false))) {
+                    self.release_context(pt)
+                } else {
+                    None
+                };
+                let Some(o) = &mut self.out else { return };
+                let sent = if let Some(sent) = menu {
+                    sent
+                } else if (matches!(self.role, Role::Local)
                     || matches!(self.role,Role::Drive(a) if a.accepted && a.direct.is_none() && self.d.continuous_pointer()))
                     && self.hand.is_none()
                     && self.gesture.is_none()

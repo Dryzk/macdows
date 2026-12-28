@@ -258,6 +258,17 @@ impl Desktop for Mock {
         self.native_move && src == WINDOW
     }
 
+    fn context_release(&mut self, src: Source, local: Point) -> (bool, Option<Point>) {
+        let r = self.geometry(src).unwrap();
+        let at = Point::new(r.x + local.x, r.y + local.y);
+        if !self.over_source(src, at) || self.buttons != 0 {
+            return (false, None);
+        }
+        let sent = self.target(src, local, 0, Some(&Input::Button(1, false)));
+        assert!(sent && self.direct_begin(src, at));
+        (true, Some(at))
+    }
+
     fn direct_begin(&mut self, src: Source, p: Point) -> bool {
         assert!(self.captured && !self.direct && self.over_source(src, p));
         self.hardware = p;

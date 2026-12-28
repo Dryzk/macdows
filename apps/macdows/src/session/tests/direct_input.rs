@@ -20,6 +20,85 @@ fn a_trackpad_tap_shorter_than_a_poll_hits_the_remote_window_exactly_once() {
 }
 
 #[test]
+fn a_right_click_that_precedes_native_hover_keeps_the_pointer_on_the_owner() {
+    for edge in Edge::ALL {
+        let mut p = Pair::new(false, edge);
+        p.a.d.controller = true;
+        let (source, view) = point_at_original(&mut p);
+        if edge == Edge::Right {
+            let shift = if crate::MAC { 56 } else { 0x2a };
+            p.a.event(event(false, native::PHYSICAL, shift, 1, ZERO, ""));
+            assert!(matches!(p.a.role, Role::Drive(a) if !a.keys.is_empty()));
+        }
+        // A projected press temporarily invalidates the usual hover report.
+        p.a.d.buttons = 2;
+        p.a.event(event(false, native::BUTTON, 1, 1, ZERO, ""));
+        p.until(|p| {
+            p.a.out.as_ref().unwrap().held == 2
+                && matches!(p.a.role, Role::Drive(a) if a.hover.is_none())
+        });
+        p.a.d.buttons = 0;
+        p.a.event(event(false, native::BUTTON, 1, 0, ZERO, ""));
+        p.until(|p| {
+            p.a.d
+                .targets
+                .iter()
+                .any(|t| t.2 == Some(Input::Button(1, false)))
+        });
+        assert!(
+            p.a.d.direct && p.a.d.captured,
+            "cursor returned before the popup opened"
+        );
+        if edge == Edge::Right {
+            p.a.event(event(false, native::PAUSE_KEYS, 0, 0, ZERO, ""));
+            assert!(matches!(p.a.role, Role::Drive(a) if a.keys.is_empty()));
+        }
+        let at = view.map(p.b.d.hardware, source);
+        assert!(at.distance(p.a.d.hardware) <= 2);
+        assert_eq!(p.a.out.as_ref().unwrap().held, 0);
+        p.a.d.native_content = true;
+        let item = Point::new(at.x + 32, at.y + 20);
+        p.a.d.hardware = item;
+        p.until(|p| p.b.d.hardware.distance(source.map(item, view)) <= 2);
+        assert_eq!(p.a.d.targets.iter().filter(|t| t.2.is_some()).count(), 2);
+        p.a.d.native_content = false;
+        p.until(|p| !p.a.d.direct);
+        assert!(p.a.d.captured && p.a.d.resumed == 1);
+        p.back();
+    }
+}
+
+#[test]
+fn right_release_cannot_acquire_a_covered_or_departed_viewer() {
+    for obscured in [true, false] {
+        let mut p = Pair::new(false, Edge::Left);
+        p.a.d.controller = true;
+        let (_, view) = point_at_original(&mut p);
+        p.a.d.buttons = 2;
+        p.a.event(event(false, native::BUTTON, 1, 1, ZERO, ""));
+        p.until(|p| p.a.out.as_ref().unwrap().held == 2);
+        if obscured {
+            p.b.d.covered = true;
+        } else {
+            let outside = Point::new(
+                view.x + view.w / 2,
+                if view.y > 40 {
+                    view.y - 26
+                } else {
+                    view.bottom() + 26
+                },
+            );
+            p.steer(outside);
+        }
+        p.a.d.buttons = 0;
+        p.a.event(event(false, native::BUTTON, 1, 0, ZERO, ""));
+        p.until(|p| p.a.out.as_ref().unwrap().held == 0);
+        assert!(p.a.d.captured && !p.a.d.direct && p.a.d.resumed == 0);
+        p.back();
+    }
+}
+
+#[test]
 fn physical_hardware_goes_to_the_original_without_duplicate_clicks() {
     for mac in [false, true] {
         for edge in Edge::ALL {

@@ -122,6 +122,11 @@ impl<D: Desktop> Session<D> {
                     }
                     if g.over_view & bit != 0 {
                         g.over_view &= !bit;
+                        if button == 1 && self.mac && g.buttons == 0 {
+                            // Button-down withdrew hover. Revalidate the topmost
+                            // viewer before its release, in the same wire order.
+                            self.advertise_surface(g, true);
+                        }
                         self.view_release(p, button);
                     } else if button == 0 {
                         self.release(p);
@@ -234,7 +239,7 @@ impl<D: Desktop> Session<D> {
             && g.buttons == 0
             && g.last_motion.elapsed() < Duration::from_millis(32)
         {
-            self.advertise_surface(&mut g);
+            self.advertise_surface(&mut g, false);
             self.role = Role::Guest(g);
             return;
         }
@@ -275,7 +280,7 @@ impl<D: Desktop> Session<D> {
             self.last_buttons = 0;
             self.local();
         } else {
-            self.advertise_surface(&mut g);
+            self.advertise_surface(&mut g, false);
             self.role = Role::Guest(g);
         }
     }

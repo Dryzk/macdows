@@ -79,6 +79,10 @@ unsafe extern "C" {
     fn md_closed_frame(src: Source) -> i32;
     #[cfg(windows)]
     fn md_native_content(src: Source) -> i32;
+    #[cfg(windows)]
+    fn md_context_active(src: Source) -> i32;
+    #[cfg(windows)]
+    fn md_context_release(src: Source, local: Point, at: *mut Point) -> i32;
     fn md_caption(src: Source, out: *mut c_char, n: i32) -> i32;
     fn md_end_drag(src: Source);
     fn md_moving(src: Source) -> i32;
@@ -305,6 +309,19 @@ impl Source {
     #[cfg(windows)]
     pub fn native_content(self) -> bool {
         unsafe { md_native_content(self) != 0 }
+    }
+
+    #[cfg(windows)]
+    pub fn context_active(self) -> bool {
+        unsafe { md_context_active(self) != 0 }
+    }
+
+    #[cfg(windows)]
+    pub fn context_release(self, local: Point) -> (bool, Option<Point>) {
+        const CONTEXT_HELD: i32 = 2;
+        let mut at = Point::default();
+        let result = unsafe { md_context_release(self, local, &mut at) };
+        (result > 0, (result == CONTEXT_HELD).then_some(at))
     }
 
     pub fn reopen(self) -> bool {

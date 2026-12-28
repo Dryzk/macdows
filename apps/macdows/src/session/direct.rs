@@ -16,6 +16,7 @@ pub(super) struct Contact {
     settled: bool,
     last: Point,
     buttons: u8,
+    menu_origin: Option<Point>,
 }
 
 const REFRESH: Duration = Duration::from_millis(92);
@@ -32,9 +33,9 @@ fn inside_content(r: Rect, p: Point, s: Screen, mac: bool, entering: bool) -> bo
 }
 
 impl<D: Desktop> Session<D> {
-    pub(super) fn advertise_surface(&mut self, g: &mut Guest) {
+    pub(super) fn advertise_surface(&mut self, g: &mut Guest, force: bool) {
         let available = g.buttons == 0 && self.hand.is_none() && self.gesture.is_none();
-        if available && g.checked.elapsed() < Duration::from_millis(14) {
+        if !force && available && g.checked.elapsed() < Duration::from_millis(14) {
             return;
         }
         let candidate = if available {
@@ -52,10 +53,10 @@ impl<D: Desktop> Session<D> {
             return;
         }
         let elapsed = g.checked.elapsed();
-        if elapsed < Duration::from_millis(14) && candidate.is_some() {
+        if !force && elapsed < Duration::from_millis(14) && candidate.is_some() {
             return;
         }
-        if candidate == g.surface && elapsed < REFRESH {
+        if !force && candidate == g.surface && elapsed < REFRESH {
             return;
         }
         g.checked = Instant::now();
@@ -151,10 +152,67 @@ impl<D: Desktop> Session<D> {
             settled: false,
             last: at,
             buttons: 0,
+            menu_origin: None,
         });
         if let Some(o) = &mut self.out {
             o.inspect_at(Point::new(at.x - actual.x, at.y - actual.y), self.mac, true);
         }
+    }
+
+    // An early right-click may have travelled through the viewer before
+    // the native hover arrived. Keep the physical contact that delivered
+    // its release. Never replay a click to establish the new route.
+    pub(super) fn release_context(&mut self, local: Point) -> Option<bool> {
+        let Role::Drive(mut a) = self.role else {
+            return None;
+        };
+        let (id, portal, stamp) = a.hover?;
+        let o = self.out.as_ref()?;
+        // Unlike passive hover, this is the end of an explicit click.
+        // A held modifier (e.g. Shift + right-click) is valid here.
+        if !self.d.controller_pointer()
+            || !a.accepted
+            || a.direct.is_some()
+            || a.buttons != 0
+            || a.carried.is_some()
+            || self.d.borrowed()
+            || self.hand.is_some()
+            || self.other_sources.iter().any(|other| other.held != 0)
+            || id != o.id
+            || o.held != 0
+            || !o.can_point()
+            || stamp.elapsed() >= EXPIRES
+            || !portal.contains(a.path.point())
+        {
+            return None;
+        }
+        let source = o.src;
+        let actual = self.d.geometry(source)?;
+        let at = Point::new(actual.x + local.x, actual.y + local.y);
+        if !actual.contains(at)
+            || !self.slot?.contains(at)
+            || actual.map(at, portal).distance(a.path.point()) > self.peer?.screen.px(8) as u32
+        {
+            return None;
+        }
+        self.release_hover();
+        let (sent, origin) = self.d.context_release(source, local);
+        if let Some(origin) = origin {
+            a.direct = Some(Contact {
+                id,
+                source,
+                actual,
+                portal,
+                checked: Instant::now(),
+                settled: true,
+                last: origin,
+                buttons: 0,
+                menu_origin: Some(origin),
+            });
+            self.role = Role::Drive(a);
+            route_event("window-context-held");
+        }
+        Some(sent)
     }
 
     fn controller_hover(&mut self, a: &Driver) {
@@ -257,10 +315,18 @@ impl<D: Desktop> Session<D> {
             self.finish_source(a, buttons);
             return;
         }
-        let mut exit =
-            buttons == 0 && !inside_content(c.actual, p, self.here.screen, self.mac, false);
+        // A context click can start in a tab strip. Give the menu its
+        // anchor without turning caption drags into direct hardware drags.
+        let mut exit = buttons == 0
+            && !inside_content(c.actual, p, self.here.screen, self.mac, false)
+            && !(c.menu_origin.is_some_and(|q| p.distance(q) <= 2)
+                && self.d.context_active(c.source));
         if c.checked.elapsed() >= VERIFY {
-            if buttons == 0 && self.d.controller_pointer() && !self.d.native_content(c.source) {
+            if buttons == 0
+                && self.d.controller_pointer()
+                && !self.d.native_content(c.source)
+                && !self.d.context_active(c.source)
+            {
                 // A transient editor menu has closed. Restore projected
                 // clicks before the next edit, leaving the gesture balanced.
                 exit = true;
