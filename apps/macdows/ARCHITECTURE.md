@@ -77,4 +77,4 @@ The [macOS renderer](src/native/macos/image_detail.h) shows an immediate preview
 - Keep application strings localized and write source comments in English. Explain ownership, ordering and coordinate systems where a later change could easily break them.
 - Format Rust with `cargo fmt --all`. Use clang-format 19 with the repository [configuration](../../.clang-format) for C++, Objective-C and their headers.
 - Keep [protocol.rs](src/wire/protocol.rs), [motion.rs](src/wire/motion.rs) and the peer version in sync. Update both packages from the same commit.
-- Exercise controller changes in [session/tests](src/session/tests). The shared fixture owns two desktop models. Native test programs live under [examples/desktop](examples/desktop). See the [test instructions](../../README.md#开发与检查) for model, LAN and interactive checks.
+- Exercise controller changes in [session/tests](src/session/tests). The shared fixture owns two desktop models. Native test programs live under [examples/desktop](examples/desktop). See the [test instructions](../../docs/DEVELOPMENT.md#regression-checks) for model, LAN and interactive checks.

@@ -2,9 +2,115 @@
 
 [项目首页](../README.zh-CN.md) · [English](DEVELOPMENT.md)
 
-请在同一提交上构建两端。准备升级时，在 Windows 托盘和 Mac 菜单栏选择「退出 Macdows」。单击主窗口的关闭按钮会让客户端在后台继续运行。
+## 构建前准备
 
+请在**两台电脑上分别构建**。Macdows 用 Rust 编写客户端和会话逻辑，通过 C++ 调用 Windows 原生接口，通过 Objective-C 调用 macOS 原生接口。因此两边都要安装 Rust 和各自的系统开发工具。编译 Windows 客户端无需安装虚拟显示器驱动。
 
+[Windows](#windows) · [macOS](#macos) · [签名和升级](#签名和升级) · [构建排错](#构建排错) · [回归测试](#回归测试)
+
+### 获取同一份源码
+
+安装 [Git](https://git-scm.com/downloads) 后，在两台电脑上分别打开可写目录，运行以下命令。新装的 Mac 可以先按 [macOS](#macos) 部分安装 Apple 命令行工具。
+
+```sh
+git clone https://github.com/Dryzk/macdows.git
+cd macdows
+git rev-parse --short HEAD
+```
+
+请核对两端输出的提交号。如果只有一台电脑能访问 GitHub，可以[下载一份源码 ZIP](https://github.com/Dryzk/macdows/archive/refs/heads/main.zip)，复制到另一台电脑，两端分别解压。使用 ZIP 时跳过 Git 命令。后续命令均在包含 `Cargo.toml`、`Cargo.lock` 和 `packaging/` 的目录执行。
+
+本项目使用 **Rust 2024 版次**，建议安装当前稳定版 Rust。两端打包脚本都通过 `--locked` 使用仓库中的依赖版本，请保留 `Cargo.lock`。首次构建时 Cargo 会联网下载缺少的依赖。
+
+## Windows
+
+1. 安装 [Visual Studio Build Tools 或 Visual Studio](https://learn.microsoft.com/zh-cn/cpp/build/vscpp-step-0-installation)。选择「使用 C++ 的桌面开发」工作负载，在安装详情中勾选 **MSVC x64/x86 生成工具**和较新的 **Windows SDK**。SDK 提供生成应用图标和版本信息所需的资源编译器。已有 Visual Studio 时，在 Visual Studio Installer 中选择「修改」即可添加组件。
+2. 打开 [Rust 官方安装页](https://rust-lang.org/tools/install/)，下载并运行 **rustup-init.exe（x64）**，选择稳定版 MSVC 工具链。rustup 会安装编译器 `rustc` 和构建工具 `cargo`。已有 rustup 时，可按需执行 `rustup update stable`。
+3. **重新打开 PowerShell**，进入源码目录并检查环境。
+
+```powershell
+rustup show active-toolchain
+rustc -vV
+cargo --version
+```
+
+确认输出中包含 `host: x86_64-pc-windows-msvc`。如果以 `gnu` 结尾，在仓库内运行以下两行，为本项目选择 MSVC 工具链。
+
+```powershell
+rustup toolchain install stable-x86_64-pc-windows-msvc
+rustup override set stable-x86_64-pc-windows-msvc
+```
+
+4. 在同一个 PowerShell 窗口中运行 [Windows 打包脚本](../packaging/windows.ps1)，并核对文件版本。
+
+```powershell
+.\packaging\windows.ps1
+(Get-Item .\dist\Macdows.exe).VersionInfo | Select-Object ProductVersion, FileVersion
+```
+
+脚本会生成静态链接 C 运行库的发布版本，核对版本信息并复制到 `dist\Macdows.exe`。运行 `.\dist\Macdows.exe` 启动客户端。打开「设置 → 虚拟显示器 → 重新检测」可以检查可选驱动，不会创建屏幕。
+
+## macOS
+
+1. 使用装有 macOS 14 或更高版本的 Apple 芯片 Mac。如果还没有安装 [Apple 命令行工具](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools/)，请在终端执行以下命令，等系统安装完成再继续。
+
+```sh
+xcode-select --install
+```
+
+2. 验证系统工具。预期分别输出 `arm64`、Clang 所在路径和 macOS SDK 版本。打包脚本还会使用系统自带的 `sips`、`iconutil`、`codesign` 和 `ditto`。
+
+```sh
+uname -m
+xcrun --find clang
+xcrun --sdk macosx --show-sdk-version
+```
+
+3. 按 [Rust 官方说明](https://rust-lang.org/tools/install/) 安装 rustup。如果已用 rustup 管理 Rust，可以跳过安装，按需运行 `rustup update stable`。
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+4. 重新打开终端，回到源码根目录，确认 `rustc -vV` 输出中包含 `host: aarch64-apple-darwin`。
+
+```sh
+rustup show active-toolchain
+rustc -vV
+cargo --version
+```
+
+5. 运行 [Mac 打包脚本](../packaging/macos.sh)，检查压缩包并在访达中定位它。
+
+```sh
+bash packaging/macos.sh
+unzip -tq dist/Macdows-macOS-arm64.zip
+open -R dist/Macdows-macOS-arm64.zip
+```
+
+脚本会为应用签名，解压生成的 ZIP 验签，并比对打包前后的可执行文件。最终产物是 ZIP。将它解压，把 `Macdows.app` 移入「应用程序」后从那里打开。按提示允许本地网络和辅助功能。要传送 Mac 窗口，还需允许录制屏幕。核对两个客户端的版本号和构建号，再[配对使用](../README.zh-CN.md#配对使用)。
+
+## 签名和升级
+
+[工作区版本](../Cargo.toml) 和 [Mac 应用版本](../packaging/Info.plist) 必须一致。两端的构建号都取自后者。开发时可用 `cargo run --locked --release -p macdows` 快速启动本机客户端。授予 macOS 权限时请使用正式打包的应用。
+
+Mac 打包优先使用 `MACDOWS_SIGN_IDENTITY` 指定的签名身份，其次使用本机 `~/Library/Developer/Macdows/signing-identity` 中的证书指纹。都未配置时，脚本自动使用临时签名，可以直接在本机开发。升级时尽量保持签名身份一致。签名私钥应保留在钥匙串中，切勿提交到仓库。详见 [Apple 的代码身份说明](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/)。
+
+升级前先让窗口归位，在 Windows 系统托盘和 Mac 菜单栏分别选择「退出 Macdows」。单击主窗口的叉只会让客户端在后台继续运行。退出后在两台电脑上原位替换客户端并重开。
+
+## 构建排错
+
+| 现象 | 优先检查 |
+| --- | --- |
+| 找不到 `cargo` 或 `rustc` | 安装 rustup 后重新打开终端，检查 PATH 是否包含 Windows 的 `%USERPROFILE%\.cargo\bin` 或 Mac 的 `~/.cargo/bin`。 |
+| 无法解析 Rust 2024 版次或依赖要求更新的工具链 | 执行 `rustup update stable`，再用 `rustup show active-toolchain` 检查当前目录是否固定了旧版本。 |
+| 缺少 `link.exe`、`cl.exe`、`rc.exe` 或 Windows 头文件 | 按 [MSVC 工具链说明](https://rust-lang.github.io/rustup/installation/windows-msvc.html) 补齐 C++ 工具和 Windows SDK，再用 x64 开发者 PowerShell 重试。 |
+| 打包脚本找不到或无法替换 Windows EXE | 从系统托盘完全退出客户端。脚本使用 Cargo 默认输出目录，请检查是否设置了 `CARGO_TARGET_DIR`。 |
+| `xcrun` 找不到 Clang 或 SDK | 用 `xcode-select -p` 检查命令行工具，完成系统安装。若 Apple 芯片 Mac 上的 `uname -m` 显示 `x86_64`，请用原生模式重新打开终端。 |
+| Mac 升级后反复要求授权 | 确认已在固定路径给安装后的应用授权。临时签名可能需要在换包后重新授权。 |
+| 两端无法配对 | 检查版本号和构建号，确认局域网允许 UDP 和 TCP 45967，再尝试输入 Mac 端显示的地址。 |
+
+## 代码导览
 
 几何计算和边界判断在 `crates/macdows-core`。客户端从 [main.rs](../apps/macdows/src/main.rs) 启动，各目录的入口、线程和窗口生命周期见[客户端代码导览](../apps/macdows/ARCHITECTURE.md)。
 
@@ -13,9 +119,7 @@
 - `wire/` 负责发现、配对、连接和流量控制。`media/` 负责图像差分、压缩和解码。
 - `platform/` 统一桌面操作和采集接口。`native/windows/` 和 `native/macos/` 分别实现两套系统的窗口、输入、显示器和渲染逻辑。
 
-Windows 安装 Rust、MSVC 和 Windows SDK，运行 `./packaging/windows.ps1`。Mac 安装 Rust 和 Apple 命令行开发工具，运行 `bash packaging/macos.sh`。构建产物在各自的 `dist` 下。Mac 只保留 `Macdows-macOS-arm64.zip`，打包时会解压验签并清理临时副本。升级时退出旧版，解压后用新版替换原应用。
-
-两端从同一提交打包。构建会校验 Cargo 版本与 `packaging/Info.plist`，Windows 文件属性与 Mac 应用信息使用同一版本和构建号。Mac 优先使用 `MACDOWS_SIGN_IDENTITY`，其次使用本机 `~/Library/Developer/Macdows/signing-identity` 中的 40 位证书指纹。指纹对应的私钥留在登录钥匙串，在已登录的 Mac 会话中打包。配置失效时打包会报错，只有未配置时才默认使用临时签名。升级时保持同一签名身份和应用标识，详见 [Apple 的签名说明](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac/)。
+## 回归测试
 
 ```sh
 cargo fmt --all --check
