@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#fbfcff">
+  <meta name="description" content="Drag app windows between a Mac and a Windows computer. Share your keyboard, mouse, text and screenshots over your local network with Macdows.">
+  <link rel="canonical" href="https://dryzk.github.io/macdows/">
+  <meta property="og:title" content="Macdows · Two computers. One desktop.">
+  <meta property="og:description" content="Drag windows both ways between macOS and Windows. Free and open source.">
+  <meta property="og:image" content="https://dryzk.github.io/macdows/assets/share.jpg">
+  <meta property="og:image:alt" content="A photo window being dragged between Mac and Windows in the Macdows demo.">
+  <meta property="og:url" content="https://dryzk.github.io/macdows/">
+  <meta property="og:type" content="website">
+  <meta name="twitter:card" content="summary_large_image">
+  <title>Macdows — Drag windows between Windows and macOS</title>
+  <link rel="icon" href="assets/mark.png">
+  <link rel="preload" href="assets/inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="site.js"></script>
+</head>
+<body id="top">
+  <header>
+    <div class="nav wrap">
+      <a class="brand" href="#top"><img src="assets/mark.png" width="36" height="36" alt="">Macdows</a>
+      <nav id="links">
+        <a href="#demo"><span data-zh="交互演示">Try it</span></a>
+        <a href="#setup"><span data-zh="使用指南">Get started</span></a>
+        <a href="#faq"><span data-zh="常见问题">FAQ</span></a>
+        <a href="https://github.com/Dryzk/macdows/releases/tag/v0.7.0" data-release><span data-zh="更新日志">Release notes</span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#upRight"></use></svg></a>
+      </nav>
+      <div class="actions">
+        <div class="locale">
+          <button id="language" aria-controls="langs" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#globe"></use></svg><span data-zh="中文">EN</span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#chev"></use></svg></button>
+          <div id="langs" hidden>
+            <button data-lang="en" lang="en">English <svg class="icon" aria-hidden="true"><use href="assets/icons.svg#check"></use></svg></button>
+            <button data-lang="zh" lang="zh-Hans">简体中文 <svg class="icon" aria-hidden="true"><use href="assets/icons.svg#check"></use></svg></button>
+          </div>
+        </div>
+        <a class="github" href="https://github.com/Dryzk/macdows" aria-label="Macdows on GitHub"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#github"></use></svg><span>GitHub</span><span class="stars"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#star"></use></svg><span>Star</span></span></a>
+        <button id="nav-toggle" aria-controls="links" aria-expanded="false" aria-label="Menu"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#menu"></use></svg></button>
+      </div>
+    </div>
+  </header>
+  <main>
+    <section class="hero" aria-labelledby="hero-heading">
+      <div class="hero-copy">
+        <a class="badge" data-release href="https://github.com/Dryzk/macdows/releases/tag/v0.7.0"><span class="light"></span><b data-version>v0.7.0</b><span data-zh="公开预览版">Public preview</span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#right"></use></svg></a>
+        <h1 id="hero-heading"><span data-zh="两台电脑，">Two computers.</span> <em data-zh="一个桌面。">One desktop.</em></h1>
+        <p data-zh="在 Mac 和 Windows 之间双向拖动窗口，共用键盘、鼠标和剪贴板。">Drag windows between Mac and Windows. Share your keyboard, mouse and clipboard.</p>
+        <div class="downloads"><a class="btn win" data-binary="setup" href="https://github.com/Dryzk/macdows/releases/download/v0.7.0/Macdows-0.7.0-Windows-x64-Setup.exe"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#win"></use></svg><span data-zh="下载 Windows 版">Download for Windows</span><svg class="icon dl" aria-hidden="true"><use href="assets/icons.svg#download"></use></svg></a><a class="btn mac" data-binary="mac" href="https://github.com/Dryzk/macdows/releases/download/v0.7.0/Macdows-0.7.0-macOS-arm64.dmg"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#apple"></use></svg><span data-zh="下载 Mac 版">Download for Mac</span><svg class="icon dl" aria-hidden="true"><use href="assets/icons.svg#download"></use></svg></a></div>
+      </div>
+
+      <div id="demo" class="experience" data-mode="move">
+        <div class="stage">
+          <div class="devices">
+            <div class="laptop">
+              <div class="edge">
+                <div class="glass">
+                  <img draggable="false" src="assets/mac.webp" alt="">
+                  <i class="camera"></i>
+                  <div class="floating">
+                    <button class="finder" aria-label="Drag the window or press an arrow key to move it between screens" aria-describedby="demo-hint">
+                      <span class="sidebar">
+                        <span class="lights"><i></i><i></i><i></i></span>
+                        <span class="favor"><span data-zh="个人收藏">Favorites</span></span>
+                        <span class="side-item"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#clock"></use></svg><span data-zh="最近使用">Recents</span></span>
+                        <span class="side-item"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#desktop"></use></svg><span data-zh="桌面">Desktop</span></span>
+                        <span class="side-item"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#download"></use></svg><span data-zh="下载">Downloads</span></span>
+                        <span class="side-item"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#pic"></use></svg><span data-zh="图片">Pictures</span></span>
+                      </span>
+                      <span class="view">
+                        <span class="toolbar"><svg class="icon back" aria-hidden="true"><use href="assets/icons.svg#right"></use></svg><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#right"></use></svg><b data-zh="图片">Pictures</b><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#grid"></use></svg><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#search"></use></svg></span>
+                        <span class="files">
+                          <span><img src="assets/lake.webp" alt="" draggable="false"><span data-zh="山湖">Alpine</span>.jpg</span>
+                          <span><img src="assets/sand.webp" alt="" draggable="false"><span data-zh="沙丘">Dunes</span>.jpg</span>
+                          <span><img src="assets/valley.webp" alt="" draggable="false"><span data-zh="海湾">Lagoon</span>.jpg</span>
+                        </span>
+                        <span class="status"><span data-zh="3 个项目">3 items</span></span>
+                      </span>
+                    </button>
+                    <span class="demo-cursor" aria-hidden="true">
+                      <svg viewBox="0 0 34 39"><path d="M3 4Q2 1 5 2L31 19Q33 21 30 22L19 23L12 34Q10 37 9 33Z" fill="currentColor" stroke="white" stroke-width="2.4" stroke-linejoin="round"/></svg>
+                      <span class="drag-label"><span data-zh="拖动试试">Drag me</span></span>
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <div class="lower"></div>
+            </div>
+            <div class="monitor">
+              <div class="stand"></div>
+              <div class="edge"><div class="glass"><img draggable="false" src="assets/win.webp" alt=""></div></div>
+            </div>
+          </div>
+          <div id="input-demo" class="secondary" hidden>
+            <div class="typing demo-panel">
+              <span class="lights"><i></i><i></i><i></i></span>
+              <strong><span data-zh="备忘录">Notes</span></strong>
+              <p id="typing-output"></p>
+            </div>
+            <button class="demo-key" id="keyboard" aria-label="Type a sample from the Windows keyboard">
+              <span class="keyrow">Q W E R T Y U I O P</span>
+              <span class="keyrow">A S D F G H J K L</span>
+              <span class="keyrow">Z X C V B N M</span>
+              <span class="keyrow"><i class="space"></i></span>
+            </button>
+          </div>
+          <div id="copy-demo" class="secondary" hidden>
+            <div class="source demo-panel"><img src="assets/lake.webp" alt=""><button id="copy"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#windows"></use></svg><span data-zh="复制图片">Copy image</span></button></div>
+            <div class="target demo-panel"><div class="paste-image"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#pic"></use></svg><img src="assets/lake.webp" alt=""></div><button id="paste" disabled><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#paste"></use></svg><span data-zh="粘贴">Paste</span></button></div>
+          </div>
+        </div>
+        <div class="modes" role="group" aria-label="Interactive demos">
+          <button data-demo="move" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#windows"></use></svg><span data-zh="拖动窗口">Drag windows</span></button>
+          <button data-demo="input" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#input"></use></svg><span data-zh="共享键鼠">Share input</span></button>
+          <button data-demo="copy" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#paste"></use></svg><span data-zh="复制粘贴">Copy & paste</span></button>
+        </div>
+        <p class="hint" aria-live="polite" id="demo-hint"></p>
+      </div>
+    </section>
+
+    <section id="setup" class="setup wrap" aria-labelledby="setup-title">
+      <div class="instructions">
+        <div class="kicker"><span data-zh="使用指南">Get started</span></div>
+        <h2 id="setup-title"><span data-zh="连接两台电脑。">Connect your screens.</span></h2>
+        <ol>
+          <li>
+            <h3 data-zh="分别安装两个客户端">Install Macdows on both computers</h3>
+            <p data-zh="在 Windows 上运行安装程序。在 Mac 上打开 DMG，把 Macdows 拖入「应用程序」。">Run Setup on Windows. On Mac, open the disk image and drag Macdows to Applications.</p>
+          </li>
+          <li>
+            <h3 data-zh="按实际位置排列屏幕">Match your screen layout</h3>
+            <p data-zh="选择 Mac 位于 Windows 的哪一侧。可以先在示意图中试试四种摆放方式。">Choose which side of Windows your Mac sits on. Try the four positions in the preview.</p>
+          </li>
+          <li>
+            <h3 data-zh="在局域网内配对">Pair over your local network</h3>
+            <p data-zh="在 Windows 发起配对，核对四组配对码并在两端确认。按住标题栏拖过屏幕边缘，就能跨屏操作。">Start on Windows. Compare the four code groups and confirm on both devices. Drag a title bar across the shared edge.</p>
+          </li>
+        </ol>
+        <a class="inline-link" href="https://github.com/Dryzk/macdows/blob/main/README.md#pair-the-computers" data-guide><span data-zh="查看完整指南">Read the setup guide</span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#upRight"></use></svg></a>
+      </div>
+      <div class="layout" data-layout="left">
+        <div class="arranger">
+          <div class="arranger-title"><img alt="" src="assets/mark.png"><b>Macdows</b><span><span data-zh="布局预览">Preview</span></span></div>
+          <div class="arrange-area" aria-hidden="true">
+            <span class="mini mac-screen"><span>macOS</span></span>
+            <span class="mini win-screen"><span>Windows</span></span>
+          </div>
+          <p><span data-zh="Mac 在 Windows 的哪一侧？">Where is your Mac?</span></p>
+          <div class="directions" role="group" aria-label="Mac position">
+            <button data-side="left" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#arrow"></use></svg><span data-zh="左边">Left</span></button>
+            <button data-side="right" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#arrow"></use></svg><span data-zh="右边">Right</span></button>
+            <button data-side="top" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#arrow"></use></svg><span data-zh="上方">Above</span></button>
+            <button data-side="bottom" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#arrow"></use></svg><span data-zh="下方">Below</span></button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" class="faq wrap" aria-labelledby="faq-title">
+      <div>
+        <div class="kicker"><span data-zh="常见问题">FAQ</span></div>
+        <h2 id="faq-title"><span data-zh="使用前须知。">Good to know.</span></h2>
+        <a class="inline-link" href="https://github.com/Dryzk/macdows/issues"><span data-zh="在 GitHub 提问">Ask on GitHub</span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#upRight"></use></svg></a>
+      </div>
+      <div class="questions">
+        <details><summary><span data-zh="支持哪些系统？">Which systems can I use?</span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#plus"></use></svg></summary><p data-zh="支持 Windows 10 22H2 及以上的 x64 系统，以及搭载 Apple 芯片、运行 macOS 14 及以上的 Mac。两端安装同一版本，界面支持简体中文和英文。">Use Windows 10 22H2 or later on x64 and macOS 14 or later on Apple silicon. Install the same Macdows version on both. The interface supports English and Simplified Chinese.</p></details>
+        <details><summary><span data-zh="窗口是怎么跨屏的？">How does a window move across computers?</span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#plus"></use></svg></summary><p data-zh="应用仍在原电脑上运行。Macdows 通过局域网传输窗口画面，把键鼠操作送回原应用。窗口在哪边，就用哪边的输入法。">The app keeps running on its original computer. Macdows streams that window over your local network and routes input back to the app. Text composition follows the computer displaying the window.</p></details>
+        <details><summary><span data-zh="需要安装虚拟显示器驱动吗？">Do I need a virtual display driver?</span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#plus"></use></svg></summary><p data-zh="推荐在 Windows 安装程序中选装 ZakoVDD，以便更多 Windows 应用正常响应操作。已有驱动会自动跳过。该驱动使用测试证书，Windows 可能会提示在本机信任它。Windows 只有一块活动屏幕时，配对可以创建临时扩展屏。Mac 无需额外驱动。">For better Windows app compatibility, choose ZakoVDD in Windows Setup. Setup skips existing drivers. The optional driver uses a test certificate that Windows may ask you to trust system-wide. With one active Windows screen, pairing can create a temporary display. No extra driver is needed on Mac.</p></details>
+        <details><summary><span data-zh="首次启动需要哪些权限？">What permissions does Macdows need?</span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#plus"></use></svg></summary><p data-zh="Mac 端需要本地网络权限来发现设备、辅助功能权限来控制键鼠、屏幕录制权限来传送窗口。预览版使用 Mac 临时签名，未经 Apple 公证，Windows 版本未签名。发布页提供首次打开说明和文件校验值。">On Mac, allow Local Network for discovery, Accessibility for input and Screen Recording to share Mac windows. The preview uses an ad hoc Mac signature without Apple notarization. Windows builds are unsigned. See the release notes for first-launch guidance and checksums.</p></details>
+        <details><summary><span data-zh="可以复制粘贴什么？">What can I copy and paste?</span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#plus"></use></svg></summary><p data-zh="支持纯文字、图片和截图。用截图工具将图片复制到剪贴板，就能在另一台电脑上粘贴。暂未支持文件和文件夹。剪贴板默认开启，可以在任一端暂停。">Share plain text, images and screenshots. Copy a screenshot to the clipboard and paste it on the other computer. Files and folders are not supported yet. Clipboard sharing starts on by default and can be paused on either device.</p></details>
+        <details><summary><span data-zh="怎么把窗口取回来？">How do I get my windows back?</span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#plus"></use></svg></summary><p data-zh="把窗口拖回原屏，或者在 Windows 托盘或 Mac 菜单栏中选择「全部窗口归位」。按 Esc 可取回鼠标。点击跨屏窗口的关闭按钮，会请求原应用关闭该窗口。">Drag a window back across the edge, or choose Return all windows from the Windows tray or Mac menu bar. Press Esc to bring the pointer back. Closing a shared window asks the original app to close it.</p></details>
+        <details><summary><span data-zh="Macdows 免费吗？">Is Macdows free?</span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#plus"></use></svg></summary><p data-zh="免费。Macdows 采用 MIT 协议开源，两端通过局域网直接建立加密连接，无需注册账号。">Yes. Macdows is open source under the MIT license. The computers connect directly over your local network using an encrypted session. No account is required.</p></details>
+      </div>
+    </section>
+    <section id="download" class="final">
+      <div class="wrap">
+        <img src="assets/mark.png" alt="" width="60" height="60" loading="lazy">
+        <h2><span data-zh="下载 Macdows">Get Macdows</span></h2>
+        <p><b data-version>v0.7.0</b> · Windows x64 · macOS 14+ (Apple silicon)</p>
+        <div class="downloads"><a class="btn win" data-binary="setup" href="https://github.com/Dryzk/macdows/releases/download/v0.7.0/Macdows-0.7.0-Windows-x64-Setup.exe"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#win"></use></svg><span data-zh="下载 Windows 版">Download for Windows</span><svg class="icon dl" aria-hidden="true"><use href="assets/icons.svg#download"></use></svg></a><a class="btn mac" data-binary="mac" href="https://github.com/Dryzk/macdows/releases/download/v0.7.0/Macdows-0.7.0-macOS-arm64.dmg"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#apple"></use></svg><span data-zh="下载 Mac 版">Download for Mac</span><svg class="icon dl" aria-hidden="true"><use href="assets/icons.svg#download"></use></svg></a></div>
+        <div class="more">
+          <a data-binary="portable" href="https://github.com/Dryzk/macdows/releases/download/v0.7.0/Macdows-0.7.0-Windows-x64-Portable.zip"><span data-zh="Windows 便携版 ZIP">Windows portable ZIP</span></a>
+          <a data-release href="https://github.com/Dryzk/macdows/releases/tag/v0.7.0"><span data-zh="全部下载与校验值">All downloads & checksums</span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#upRight"></use></svg></a>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a class="brand" href="#top"><img src="assets/mark.png" width="36" height="36" alt="">Macdows</a>
+    <span>© 2026 Dryzk</span>
+    <a href="https://github.com/Dryzk/macdows">GitHub</a>
+    <a href="https://github.com/Dryzk/macdows/blob/main/LICENSE"><span data-zh="MIT 协议">MIT License</span></a>
+    <a href="https://github.com/Dryzk/macdows/issues"><span data-zh="反馈">Feedback</span></a>
+  </footer>
+</body>
+</html>

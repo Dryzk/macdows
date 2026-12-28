@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="README.md">English</a> · <strong>简体中文</strong>
+  <a href="https://dryzk.github.io/macdows/?lang=zh">官网与交互演示</a> · <a href="README.md">English</a> · <strong>简体中文</strong>
 </p>
 
 <h1 align="center">Macdows</h1>
