@@ -87,6 +87,7 @@ enum Page {
 }
 
 struct App {
+    share_clipboard: bool,
     page: Page,
     language: Language,
     #[cfg(windows)]
@@ -125,6 +126,7 @@ impl App {
             missing: None,
             page: Page::Home,
             language: Language::load(),
+            share_clipboard: layout::clipboard(),
             discovery: wire::discover(),
             found: vec![],
             addr: String::new(),
@@ -170,7 +172,7 @@ impl App {
         let Some(link) = self.link.take() else {
             return;
         };
-        let service = Service::start(link, self.layout);
+        let service = Service::start(link, self.layout, self.share_clipboard);
         self.status = service.snapshot();
         self.service = Some(service);
         self.msg.clear();
@@ -260,6 +262,9 @@ impl App {
                 Err(TryRecvError::Empty) => {}
                 _ => self.disconnect("配对已取消或超时。"),
             }
+        }
+        if let Some(note) = self.service.as_ref().and_then(Service::clipboard_notice) {
+            self.note(note);
         }
         if let Some(service) = &self.service {
             if let Some(s) = service.snapshot() {

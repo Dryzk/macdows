@@ -4,6 +4,16 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+// Clipboard data is borrowed only for the duration of the callback.
+enum { MD_CLIP_TEXT = 1, MD_CLIP_PNG = 2, MD_CLIP_DIB = 3 };
+
+typedef void (*MdClipReceiver)(void *, int, const uint8_t *, size_t);
+uint64_t md_clip_revision(void);
+int md_clip_read(uint64_t expected, void *context, MdClipReceiver receive);
+uint64_t md_clip_write(uint64_t expected, int kind, const uint8_t *data, size_t len,
+                       const uint8_t *bitmap, size_t size);
+
 typedef struct {
     int x, y;
 } MdPoint;

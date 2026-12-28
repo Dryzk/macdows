@@ -2,6 +2,8 @@
 //! disposable editor. This adapter has no OS desktop mouse or keyboard injection.
 //! No real user keystrokes, clipboard data or desktop screenshots are used.
 #![allow(dead_code)]
+#[path = "../../src/clipboard/mod.rs"]
+mod clipboard;
 #[cfg(windows)]
 mod editor;
 #[path = "../../src/media/mod.rs"]

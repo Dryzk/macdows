@@ -44,6 +44,17 @@ pub fn save(layout: Layout) -> bool {
     store("layout.json", &layout)
 }
 
+// This is local consent, never part of the peer-controlled Layout.
+pub(super) fn clipboard() -> bool {
+    let Some(path) = path() else {
+        return false;
+    };
+    match std::fs::read(path.with_file_name("clipboard.json")) {
+        Ok(data) => serde_json::from_slice(&data).unwrap_or(false),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 pub(super) fn store(name: &str, value: &impl serde::Serialize) -> bool {
     if let Some(p) = path()
         && let Some(dir) = p.parent()

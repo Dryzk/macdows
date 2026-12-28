@@ -3,6 +3,7 @@
 //! window transfers. Both the UI and worker use the same platform adapter.
 
 mod app;
+mod clipboard;
 mod media;
 mod native;
 mod platform;

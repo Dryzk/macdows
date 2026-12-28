@@ -27,43 +27,97 @@ pub(super) fn trim(s: &str, n: usize) -> String {
     }
 }
 
+pub(super) fn panel(ui: &Ui, area: Rect, radius: u8, fill: C) {
+    let p = ui.painter();
+    p.rect_filled(area.translate(vec2(0., 2.)), radius, C::from_black_alpha(5));
+    p.rect_filled(area, radius, fill);
+    p.rect_stroke(
+        area,
+        radius,
+        Stroke::new(1.0f32, BORDER),
+        egui::StrokeKind::Inside,
+    );
+}
+
+pub(super) fn action(ui: &mut Ui, r: Rect, id: impl std::hash::Hash) -> egui::Response {
+    ui.interact(r, ui.id().with(id), egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 pub(super) fn button(ui: &mut Ui, r: Rect, s: &str, color: C) -> bool {
     let active = color == BLUE;
-    let bg = if active {
-        BLUE
-    } else if color == RED {
-        C::from_rgb(254, 237, 238)
-    } else {
-        PALE
+    let response = action(ui, r, (r.left() as i32, r.top() as i32, s));
+    let hot = response.hovered();
+    let bg = match (color, hot) {
+        (BLUE, true) => C::from_rgb(62, 66, 198),
+        (BLUE, false) => BLUE,
+        (RED, true) => C::from_rgb(255, 229, 230),
+        (RED, false) => C::from_rgb(255, 245, 245),
+        (_, true) => PALE,
+        _ => C::WHITE,
     };
-    let resp = ui
-        .interact(
-            r,
-            ui.id().with((r.left() as i32, r.top() as i32, s)),
-            egui::Sense::click(),
-        )
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let bg = if resp.is_pointer_button_down_on() {
-        bg.gamma_multiply(0.76)
-    } else if resp.hovered() {
-        if active {
-            C::from_rgb(28, 67, 196)
-        } else {
-            C::from_rgb(219, 229, 253)
-        }
+    let p = ui.painter();
+    let bg = if response.is_pointer_button_down_on() {
+        bg.gamma_multiply(0.88)
     } else {
         bg
     };
-    ui.painter().rect_filled(r, 9, bg);
-    text(
-        ui,
-        r.center(),
-        Align2::CENTER_CENTER,
-        s,
-        15.,
-        if active { C::WHITE } else { color },
-    );
-    resp.clicked()
+    if active {
+        p.rect_filled(
+            r.translate(vec2(0., 2.)),
+            10,
+            C::from_rgba_unmultiplied(61, 65, 195, 38),
+        );
+    }
+    p.rect_filled(r, 10, bg);
+    if !active {
+        let outline = if color == RED {
+            C::from_rgb(249, 214, 215)
+        } else if hot {
+            C::from_rgb(198, 201, 252)
+        } else {
+            BORDER
+        };
+        p.rect_stroke(
+            r,
+            10,
+            Stroke::new(1.0f32, outline),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let fg = if active {
+        C::WHITE
+    } else if hot && color != RED {
+        BLUE
+    } else {
+        color
+    };
+    let mut size = if r.height() >= 42. {
+        16.
+    } else if r.height() < 35. {
+        13.5
+    } else {
+        14.5
+    };
+    let icon = icons::action(s);
+    let mut width = p
+        .layout_no_wrap(tr(s).into(), Font::proportional(size), fg)
+        .size()
+        .x;
+    if width + 12. > r.width() {
+        size = (size * (r.width() - 12.) / width).max(11.5);
+        width = p
+            .layout_no_wrap(tr(s).into(), Font::proportional(size), fg)
+            .size()
+            .x;
+    }
+    let mut at = r.center();
+    if let Some(icon) = icon.filter(|_| width + 32. <= r.width()) {
+        icons::draw(ui, at - vec2(width / 2. + 3.5, 0.), icon, fg, 16.);
+        at.x += 11.5;
+    }
+    text(ui, at, Align2::CENTER_CENTER, s, size, fg);
+    response.clicked()
 }
 
 pub(super) fn chip(ui: &Ui, r: Rect, txt: &str, on: bool) {
@@ -83,212 +137,24 @@ pub(super) fn chip(ui: &Ui, r: Rect, txt: &str, on: bool) {
 }
 
 pub(super) fn mark(ui: &Ui, x: f32, y: f32) {
-    let p = ui.painter();
-    p.rect_filled(rect(x, y, 32., 32.), 8, BLUE);
-    for (a, b, c) in [(5., 7., C::WHITE), (12., 12., C::from_rgb(132, 255, 227))] {
-        p.rect_stroke(
-            rect(x + a, y + b, 15., 13.),
-            2,
-            Stroke::new(2.1f32, c),
-            egui::StrokeKind::Inside,
-        );
-    }
-}
-
-fn device(ui: &Ui, x: f32, y: f32, mac: bool, local: bool, active: bool) {
-    let p = ui.painter();
-    let (w, h) = if mac { (136., 87.) } else { (154., 91.) };
-    let l = x - w / 2.;
-    let top = y - h;
-    if !mac {
-        p.rect_filled(
-            rect(x - 11., y - 4., 22., 17.),
-            1,
-            C::from_rgb(146, 160, 191),
-        );
-        p.rect_filled(
-            rect(x - 25., y + 10., 50., 4.),
-            2,
-            C::from_rgb(118, 136, 167),
-        );
-    }
-    p.rect_filled(rect(l, top, w, h), 7, C::from_rgb(29, 41, 67));
-    let r = rect(l + 4., top + 4., w - 8., h - 8.);
-    let screen = p.with_clip_rect(r);
-    let colors = if mac {
-        [
-            C::from_rgb(255, 212, 159),
-            C::from_rgb(254, 147, 115),
-            C::from_rgb(221, 97, 109),
-            C::from_rgb(117, 80, 158),
-        ]
-    } else {
-        [
-            C::from_rgb(169, 220, 255),
-            C::from_rgb(101, 174, 251),
-            C::from_rgb(62, 120, 237),
-            C::from_rgb(53, 75, 194),
-        ]
-    };
-    screen.rect_filled(r, 3, colors[0]);
-    for (i, v) in [(-37., 72., 88.), (55., 91., 103.), (-11., 119., 103.)]
-        .into_iter()
-        .enumerate()
-    {
-        screen.circle_filled(pos2(x + v.0, top + v.1 + 32.), v.2, colors[i + 1]);
-    }
-    if mac {
-        p.rect_filled(rect(x - 14., top + 1., 28., 7.), 3, INK);
-        p.rect_filled(
-            rect(l - 11., y - 1., w + 22., 6.),
-            4,
-            C::from_rgb(128, 141, 170),
-        );
-        p.rect_filled(rect(x - 15., y - 1., 30., 3.), 2, C::from_rgb(81, 95, 124));
-    }
-    if active {
-        let d = vec2(x - 5., top + 31.);
-        let pts = [
-            (0., 0.),
-            (1., 23.),
-            (7., 17.),
-            (12., 27.),
-            (17., 24.),
-            (12., 15.),
-            (21., 14.),
-        ];
-        for k in [[0, 1, 2], [0, 2, 5], [0, 5, 6], [2, 3, 4], [2, 4, 5]] {
-            p.add(egui::Shape::convex_polygon(
-                k.iter().map(|&i| pos2(pts[i].0, pts[i].1) + d).collect(),
-                C::WHITE,
-                Stroke::NONE,
-            ));
-        }
-    }
-    let name = if mac { "Mac" } else { "Windows" };
-    center(
-        ui,
-        x,
-        if mac { y + 28. } else { y + 37. },
-        if local {
-            format!("{name}  ·  {}", tr("本机"))
-        } else {
-            name.into()
-        },
-        14.,
-        if local { BLUE } else { INK },
-    );
-}
-
-pub(super) fn diagram(ui: &Ui, x: f32, y: f32, right: bool, paired: bool, remote: bool) {
-    let band = rect(26., y, ui.max_rect().width() - 52., 184.);
-    let p = ui.painter();
-    p.rect_filled(band, 16, C::from_rgb(241, 246, 255));
-    let line = y + 82.;
-    for n in 0..13 {
-        p.circle_filled(
-            pos2(x - 60. + 10. * n as f32, line),
-            1.8,
-            if paired {
-                BLUE
-            } else {
-                C::from_rgb(151, 173, 213)
-            },
-        );
-    }
-    p.circle_filled(pos2(x, line), 19., C::WHITE);
-    for d in [-1., 1.] {
-        let a = pos2(x + 8. * d, line - 4. * d);
-        for off in [vec2(16. * d, 0.), vec2(4. * d, -4.), vec2(4. * d, 4.)] {
-            p.line_segment([a, a - off], Stroke::new(1.9f32, BLUE));
-        }
-    }
-    for side in [-1., 1.] {
-        let local = (side < 0.) == right;
-        let mac = local == MAC;
-        device(
-            ui,
-            x + side * 151.,
-            y + if mac { 126. } else { 117. },
-            mac,
-            local,
-            local != remote,
-        );
-    }
-}
-
-pub(super) fn vertical(ui: &Ui, x: f32, y: f32, mac_top: bool, remote: bool) {
-    let p = ui.painter();
-    p.rect_filled(
-        rect(26., y, ui.max_rect().width() - 52., 184.),
-        16,
-        C::from_rgb(241, 246, 255),
-    );
-    let cx = x - 24.;
-    for (top, offset) in [(true, 42.), (false, 140.)] {
-        let mac = mac_top == top;
-        let cy = y + offset;
-        let r = rect(cx - 52., cy - 27., 104., 54.);
-        p.rect_filled(r, 5, INK);
-        let area = r.shrink(3.);
-        let draw = p.with_clip_rect(area);
-        let (base, wave, band) = if mac {
-            (
-                C::from_rgb(255, 193, 146),
-                C::from_rgb(232, 114, 110),
-                C::from_rgb(151, 94, 167),
-            )
-        } else {
-            (
-                C::from_rgb(151, 205, 253),
-                C::from_rgb(82, 154, 252),
-                C::from_rgb(61, 100, 214),
-            )
-        };
-        draw.rect_filled(area, 3, base);
-        draw.circle_filled(pos2(cx + 20., cy + 45.), 58., wave);
-        draw.circle_filled(pos2(cx - 20., cy + 61.), 61., band);
-        if mac {
-            p.rect_filled(rect(cx - 60., cy + 26., 120., 4.), 2, GRAY);
-            p.rect_filled(rect(cx - 10., cy - 26., 20., 5.), 1, INK);
-        } else {
-            p.rect_filled(rect(cx - 9., cy + 25., 18., 8.), 1, GRAY);
-            p.rect_filled(rect(cx - 21., cy + 32., 42., 3.), 1, GRAY);
-        }
-        let name = if mac { "Mac" } else { "Windows" };
-        let local = mac == MAC;
-        label(
-            ui,
-            cx + 78.,
-            cy,
-            if local {
-                format!("{name}  ·  {}", tr("本机"))
-            } else {
-                name.into()
-            },
-            15.,
-            if local { BLUE } else { INK },
-        );
-        if local != remote {
-            p.add(egui::Shape::convex_polygon(
-                vec![
-                    pos2(cx - 7., cy - 11.),
-                    pos2(cx - 5., cy + 8.),
-                    pos2(cx + 8., cy + 2.),
-                ],
-                C::WHITE,
-                Stroke::NONE,
-            ));
-            p.line_segment(
-                [pos2(cx, cy + 2.), pos2(cx + 6., cy + 12.)],
-                Stroke::new(3.0f32, C::WHITE),
+    let id = egui::Id::new("macdows-mark");
+    let handle = ui
+        .ctx()
+        .data_mut(|d| d.get_temp::<egui::TextureHandle>(id))
+        .unwrap_or_else(|| {
+            let image = super::icon();
+            let handle = ui.ctx().load_texture(
+                "Macdows",
+                egui::ColorImage::from_rgba_unmultiplied([128, 128], &image.rgba),
+                egui::TextureOptions::LINEAR,
             );
-        }
-    }
-    for dir in [-1., 1.] {
-        let a = pos2(cx - 4. * dir, y + 93. + 9. * dir);
-        for d in [vec2(0., 18. * dir), vec2(4., 4. * dir), vec2(-4., 4. * dir)] {
-            p.line_segment([a, a - d], Stroke::new(1.8f32, BLUE));
-        }
-    }
+            ui.ctx().data_mut(|d| d.insert_temp(id, handle.clone()));
+            handle
+        });
+    ui.painter().image(
+        handle.id(),
+        rect(x, y, 38., 38.),
+        Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+        C::WHITE,
+    );
 }

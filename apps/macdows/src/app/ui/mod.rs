@@ -1,5 +1,8 @@
 //! Connection, permission and live session screens.
 
+mod devices;
+use devices::{diagram, vertical};
+mod icons;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -9,11 +12,11 @@ use egui::{Align2, Color32 as C, FontId as Font, Pos2, Rect, Stroke, Ui, pos2, v
 use language::{english, tr};
 use widgets::*;
 
-const INK: C = C::from_rgb(25, 37, 61);
-const GRAY: C = C::from_rgb(84, 101, 126);
-const BORDER: C = C::from_rgb(222, 230, 241);
-const BLUE: C = C::from_rgb(46, 89, 222);
-const PALE: C = C::from_rgb(234, 240, 255);
+const INK: C = C::from_rgb(28, 34, 59);
+const GRAY: C = C::from_rgb(91, 101, 127);
+const BORDER: C = C::from_rgb(222, 226, 239);
+const BLUE: C = C::from_rgb(78, 82, 221);
+const PALE: C = C::from_rgb(237, 238, 255);
 const GREEN: C = C::from_rgb(5, 124, 96);
 const RED: C = C::from_rgb(182, 54, 61);
 
@@ -104,18 +107,18 @@ impl App {
             .as_ref()
             .is_some_and(|s| s.activity == Activity::Driving);
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(C::WHITE))
+            .frame(egui::Frame::NONE.fill(C::from_rgb(247, 248, 252)))
             .show(ctx, |ui| {
                 let size = ui.max_rect().size();
                 let w = size.x;
                 let h = size.y;
                 let x = w / 2.;
-                mark(ui, 27., 18.);
-                label(ui, 70., 34., "Macdows", 23., INK);
+                mark(ui, 24., 14.);
+                label(ui, 71., 33., "Macdows", 22., INK);
                 label(
                     ui,
-                    188.,
-                    35.,
+                    180.,
+                    34.,
                     concat!(env!("CARGO_PKG_VERSION"), " (", env!("MACDOWS_BUILD"), ")"),
                     13.,
                     GRAY,
@@ -135,39 +138,41 @@ impl App {
                 let home = self.page == Page::Home;
                 if button(
                     ui,
-                    rect(w - 225., 18., 86., 32.),
+                    rect(w - 234., 17., 99., 34.),
                     if home { "设置" } else { "返回" },
                     INK,
                 ) {
                     self.page = if home { Page::Settings } else { Page::Home };
                 }
                 #[cfg(windows)]
-                if home && button(ui, rect(w - 382., 18., 145., 32.), "找回屏外窗口", INK) {
+                if home && button(ui, rect(w - 405., 17., 161., 34.), "找回屏外窗口", INK) {
                     self.missing = Some(recovery::scan());
                 }
                 let bottom = h - 34.;
+                if home {
+                    panel(ui, rect(26., 264., w - 52., 238.), 18, C::WHITE);
+                }
 
                 if self.page == Page::Settings {
                     self.settings_page(ui, w);
                 } else if self.page == Page::Windows {
                     self.window_page(ui, w, h);
-                } else if self.paired() {
+                } else {
                     if self.layout.mac.horizontal() {
                         diagram(
                             ui,
                             x,
                             68.,
                             self.layout.local(MAC) == Edge::Right,
-                            true,
+                            self.paired(),
                             controlling,
                         );
                     } else {
                         vertical(ui, x, 68., self.layout.mac == Edge::Top, controlling);
                     }
-                    self.home(ui, w);
-                } else {
-                    diagram(ui, x, 68., !MAC, false, false);
-                    if self.link.is_some() {
+                    if self.paired() {
+                        self.home(ui, w);
+                    } else if self.link.is_some() {
                         self.pair(ui, w);
                     } else {
                         self.welcome(ui, w);
@@ -187,9 +192,20 @@ impl App {
                         RED,
                     );
                 } else {
+                    icons::draw(
+                        ui,
+                        pos2(37., bottom + 4.),
+                        if self.paired() {
+                            icons::Icon::Shield
+                        } else {
+                            icons::Icon::Monitor
+                        },
+                        GRAY,
+                        16.,
+                    );
                     label(
                         ui,
-                        28.,
+                        52.,
                         bottom + 4.,
                         if self.paired() {
                             "局域网直连   /   已加密"
@@ -199,6 +215,37 @@ impl App {
                         13.,
                         GRAY,
                     );
+                }
+                if self.msg.is_empty() && self.paired() {
+                    let sharing = self.service.as_ref().is_some_and(Service::sharing);
+                    let color = if sharing { GREEN } else { GRAY };
+                    let entry = rect(x - 71., bottom - 12., 142., 32.);
+                    let resp = action(ui, entry, "open-clipboard-settings");
+                    if resp.hovered() {
+                        ui.painter().rect_filled(entry, 9, PALE);
+                    }
+                    icons::draw(
+                        ui,
+                        pos2(x - 51., bottom + 4.),
+                        icons::Icon::Clipboard,
+                        color,
+                        16.,
+                    );
+                    center(
+                        ui,
+                        x + 10.,
+                        bottom + 4.,
+                        if sharing {
+                            "剪贴板已开启"
+                        } else {
+                            "剪贴板已暂停"
+                        },
+                        13.,
+                        color,
+                    );
+                    if resp.clicked() {
+                        self.page = Page::Settings;
+                    }
                 }
                 text(
                     ui,
@@ -419,7 +466,7 @@ impl App {
         center(
             ui,
             x,
-            382.,
+            370.,
             if extra {
                 "确认后 Windows 将请求创建临时扩展屏。取消系统提示可继续使用兼容模式。"
             } else if MAC {
@@ -430,11 +477,23 @@ impl App {
             14.,
             GRAY,
         );
+        center(
+            ui,
+            x,
+            395.,
+            if self.share_clipboard {
+                "两端都开启时，共享新复制的文字和图片。"
+            } else {
+                "本机已关闭剪贴板共享。"
+            },
+            13.,
+            BLUE,
+        );
         if l.sent {
-            center(ui, x, 426., "等待对方确认…", 16., GREEN);
+            center(ui, x, 437., "等待对方确认…", 16., GREEN);
         } else if button(
             ui,
-            rect(x - 121., 405., 242., 44.),
+            rect(x - 121., 415., 242., 41.),
             "配对码一致，允许连接",
             BLUE,
         ) {
@@ -456,7 +515,7 @@ impl App {
         let Some(s) = self.status.clone() else {
             return;
         };
-        center(ui, x, 278., "Mac 在 Windows 的哪一侧？", 17., INK);
+        center(ui, x, 288., "Mac 在 Windows 的哪一侧？", 16., INK);
         for (i, (edge, name)) in [
             (Edge::Left, "左边"),
             (Edge::Right, "右边"),
@@ -469,7 +528,7 @@ impl App {
             let color = if self.layout.mac == edge { BLUE } else { INK };
             if button(
                 ui,
-                rect(x - 197. + 101. * i as f32, 299., 91., 38.),
+                rect(x - 211. + 108. * i as f32, 310., 98., 37.),
                 name,
                 color,
             ) {
@@ -514,7 +573,7 @@ impl App {
                 Activity::Driving => format!("正在使用 {PEER}，沿原路移回即可返回"),
                 Activity::Receiving => format!("{PEER} 的键鼠正在这里使用"),
             };
-            center(ui, x, 366., live, 17., INK);
+            center(ui, x, 380., live, 16., INK);
             if s.windows.len() > 1 {
                 let sent = s.windows.iter().filter(|v| v.outgoing).count();
                 let received = s.windows.len() - sent;
@@ -531,7 +590,7 @@ impl App {
                     BLUE,
                 );
             } else if !self.layout.options.enabled && s.windows.is_empty() {
-                center(ui, x, 404., "只共享键鼠，窗口保留在原电脑。", 14., GRAY);
+                center(ui, x, 404., "窗口传送已关闭，键鼠仍可跨屏使用。", 14., GRAY);
             } else if MAC && !self.screen {
                 text(
                     ui,

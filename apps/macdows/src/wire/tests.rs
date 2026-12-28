@@ -20,6 +20,9 @@ pub fn paired() -> (Link, Link) {
     a.agreed = true;
     assert_eq!(b.rx.recv_timeout(WAIT).unwrap(), Msg::Approve);
     b.agreed = true;
+    // Model the Ready announcements sent by Session::new on real clients.
+    a.clipboard().ready();
+    b.clipboard().ready();
     (a, b)
 }
 
@@ -196,6 +199,42 @@ fn lan_roundtrip() {
         .collect();
     link.send(Msg::Granted(89));
     assert_eq!(link.rx.recv_timeout(WAIT).unwrap(), Msg::Granted(89));
+    // Exchange an in-memory fixture alongside the video and input probes.
+    // No OS clipboard adapter runs in this test.
+    let channel = link.clipboard();
+    channel.ready();
+    channel.enable(true);
+    let clipboard = thread::spawn(move || {
+        let start = Instant::now();
+        while channel.epoch().is_none() {
+            assert!(start.elapsed() < WAIT);
+            thread::sleep(Duration::from_millis(1));
+        }
+        let epoch = channel.epoch().unwrap();
+        let fixture = vec![0x31; 1024 * 1024];
+        let publish = || {
+            let id = channel.change(epoch, crate::MAC).unwrap();
+            channel.publish(epoch, id, fixture.clone());
+        };
+        if !crate::MAC {
+            publish();
+        }
+        loop {
+            if let Some((_, packet)) = channel.take(epoch) {
+                assert!(packet == fixture);
+                if crate::MAC {
+                    publish();
+                }
+                eprintln!(
+                    "Synthetic clipboard received 1 MiB at {:?}",
+                    start.elapsed()
+                );
+                return;
+            }
+            assert!(start.elapsed() < WAIT);
+            thread::sleep(Duration::from_millis(1));
+        }
+    });
     let send = link.video.clone();
     let encoder = thread::spawn(move || {
         let mut enc = Encoder::default();
@@ -289,7 +328,7 @@ fn lan_roundtrip() {
             Err(mpsc::RecvTimeoutError::Disconnected) if got && sent => break,
             other => panic!("{other:?}"),
         }
-        if !sent && encoder.is_finished() && delay.len() == seq {
+        if !sent && encoder.is_finished() && clipboard.is_finished() && delay.len() == seq {
             link.send(Msg::End(7));
             sent = true;
         }
@@ -299,6 +338,7 @@ fn lan_roundtrip() {
         assert!(start.elapsed() < Duration::from_secs(10));
     }
     encoder.join().unwrap();
+    clipboard.join().unwrap();
     assert_eq!(delay.len(), seq);
     for (i, path) in ["move", "scroll-desktop", "scroll-window"]
         .iter()

@@ -21,6 +21,7 @@ fn dashboard() -> App {
         })
         .collect();
     App {
+        share_clipboard: true,
         #[cfg(windows)]
         missing: None,
         #[cfg(windows)]
@@ -56,6 +57,7 @@ fn translated_labels_fit_at_minimum_size() {
         lang.apply();
         for (page, expected) in [
             (Page::Home, "设置"),
+            (Page::Settings, "剪贴板共享"),
             (Page::Settings, "画面帧率上限"),
             (Page::Windows, "窗口管理"),
         ] {

@@ -1,6 +1,7 @@
 //! A fresh Noise session for each connection. Both people compare the same
 //! transcript fingerprint and approve before either side can send input or video.
 
+mod clipboard;
 mod discovery;
 mod feedback;
 mod frames;
@@ -9,6 +10,7 @@ mod protocol;
 #[cfg(test)]
 pub mod tests;
 
+pub(crate) use clipboard::{Clipboard, Epoch, MAX_ITEM};
 pub use discovery::*;
 pub use protocol::*;
 
@@ -31,8 +33,8 @@ use std::{
 const PORT: u16 = 45967;
 #[cfg(test)]
 const PORT: u16 = 45969;
-const PROBE: &[u8] = b"macdows/discover/11";
-const ANSWER: &[u8] = b"macdows/mac/11";
+const PROBE: &[u8] = b"macdows/discover/12";
+const ANSWER: &[u8] = b"macdows/mac/12";
 const FRAGMENT: usize = 32 * 1024;
 const CONTROL: u8 = 1;
 const START: u8 = 2;
@@ -79,6 +81,7 @@ fn handshake(s: &mut TcpStream, initiator: bool, context: &[u8]) -> Result<(Vec<
 }
 
 enum Out {
+    Clipboard,
     Command(Msg),
     Frame(u64, Vec<u8>),
     Credit,
@@ -126,7 +129,12 @@ fn send_record(s: &mut TcpStream, c: &Cipher, buf: &mut [u8], bytes: &[u8]) -> R
     Ok(())
 }
 
-fn write_loop(s: &mut TcpStream, cipher: &Cipher, commands: Receiver<Out>) -> Result<()> {
+fn write_loop(
+    s: &mut TcpStream,
+    cipher: &Cipher,
+    commands: Receiver<Out>,
+    clipboard: &Clipboard,
+) -> Result<()> {
     let mut out = vec![0; FRAGMENT + 64];
     let mut plain = Vec::with_capacity(FRAGMENT + 1);
     loop {
@@ -137,6 +145,11 @@ fn write_loop(s: &mut TcpStream, cipher: &Cipher, commands: Receiver<Out>) -> Re
         };
         plain.clear();
         match m {
+            Out::Clipboard => {
+                if !clipboard.next(&mut plain) {
+                    continue;
+                }
+            }
             Out::Command(m) => {
                 if !motion::write(&m, &mut plain) {
                     plain.push(CONTROL);
@@ -183,6 +196,7 @@ fn notify(wake: &Wake) {
 }
 
 struct ReceiverState {
+    clipboard: Clipboard,
     wake: Wake,
     peer: Arc<AtomicBool>,
     media_only: bool,
@@ -218,6 +232,13 @@ impl ReceiverState {
             let peer = self.peer.load(Ordering::Acquire);
             let ready = peer && self.approved.load(Ordering::Acquire);
             match kind {
+                clipboard::MODE | clipboard::PART | clipboard::CREDIT
+                    if self.media_only && ready =>
+                {
+                    if !self.clipboard.read(kind, data) {
+                        return Err("invalid clipboard record".into());
+                    }
+                }
                 motion::POINTER if !self.media_only && ready => {
                     self.events
                         .try_send(motion::read(data).ok_or("bad pointer data")?)?;
@@ -231,6 +252,7 @@ impl ReceiverState {
                         Msg::Approve if !peer => self.peer.store(true, Ordering::Release),
                         Msg::Approve => return Err("unexpected approval".into()),
                         _ if !ready => return Err("unpaired".into()),
+                        Msg::Ready { .. } => self.clipboard.ready(),
                         _ => {}
                     }
                     self.events.try_send(m)?;
@@ -304,12 +326,14 @@ fn setup(s: &TcpStream) -> io::Result<()> {
 }
 
 struct Duplex {
+    clipboard: Clipboard,
     controls: TcpStream,
     images: TcpStream,
 }
 
 impl Duplex {
     fn close(&self) {
+        self.clipboard.close();
         let _ = self.controls.shutdown(Shutdown::Both);
         let _ = self.images.shutdown(Shutdown::Both);
     }
@@ -335,7 +359,7 @@ impl Link {
     }
 
     fn open(socket: TcpStream, listener: Option<&TcpListener>) -> Result<Self> {
-        Self::open_with_context(socket, listener, b"macdows-pair-v11")
+        Self::open_with_context(socket, listener, b"macdows-pair-v12")
     }
 
     pub(crate) fn open_with_context(
@@ -356,11 +380,13 @@ impl Link {
             .collect::<Vec<_>>()
             .join("  ");
         let sockets = Arc::new(Duplex {
+            clipboard: Clipboard::default(),
             controls: socket.try_clone()?,
             images: images.try_clone()?,
         });
         let (commands, control_rx) = mpsc::sync_channel(512);
-        let (uploads, media_rx) = mpsc::sync_channel(2);
+        let (uploads, media_rx) = mpsc::sync_channel(3);
+        sockets.clipboard.attach(uploads.clone());
         let (events, rx) = mpsc::sync_channel(512);
         let (video, frames) = mpsc::sync_channel::<(u64, Vec<u8>)>(2);
         let approved = Arc::new(AtomicBool::new(false));
@@ -393,11 +419,12 @@ impl Link {
             let stop = sockets.clone();
             let cipher = c.clone();
             thread::spawn(move || {
-                let _ = write_loop(&mut writer, &cipher, queue);
+                let _ = write_loop(&mut writer, &cipher, queue, &stop.clipboard);
                 stop.close();
             });
             let stop = sockets.clone();
             let state = ReceiverState {
+                clipboard: sockets.clipboard.clone(),
                 wake: wake.clone(),
                 events: events.clone(),
                 video: video.clone(),
@@ -428,6 +455,11 @@ impl Link {
 
     pub fn paired(&self) -> bool {
         self.sent && self.agreed
+    }
+
+    pub(crate) fn clipboard(&self) -> Clipboard {
+        assert!(self.paired());
+        self.sockets.clipboard.clone()
     }
 
     pub fn approve(&mut self) {

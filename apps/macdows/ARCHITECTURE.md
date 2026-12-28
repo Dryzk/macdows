@@ -10,6 +10,7 @@ Start at [main.rs](src/main.rs). The dashboard and the desktop session run indep
 | Device control | [session](src/session/mod.rs) | Pointer ownership, pressed keys, focus and disconnect handling |
 | Window transfer | [session/transfer](src/session/transfer/mod.rs) | Source, viewer, drag, resize, minimize and recovery |
 | Peer connection | [wire](src/wire/mod.rs) | Discovery, pairing, ordered control messages, video and acknowledgements |
+| Clipboard | [worker](src/clipboard/mod.rs) and [records](src/wire/clipboard.rs) | Local consent, revisions, image conversion and bounded transfers |
 | Image updates | [media](src/media/mod.rs) | Pixel comparisons, encoding, reconstruction and bounds checks |
 | Desktop adapter | [platform](src/platform/mod.rs) | The Desktop interface, capture workers and recovery |
 | Native interface | [native](src/native/mod.rs) | Rust bindings and the [shared C header](src/native/native.h) |
@@ -21,7 +22,13 @@ Start at [main.rs](src/main.rs). The dashboard and the desktop session run indep
 
 The [frame pool](src/wire/frames.rs) keeps a decoder and pending image per ID. Retiring an ID discards late packets from the independent media socket. All capture workers share the two transport credits. Native views use a token derived from the transfer ID, reserving 0 for the control panel and 1 for standalone tests.
 
-The [settings page](src/app/ui/settings.rs) stores the [language](src/app/language.rs) in a device-local file. Screen arrangement, capacity, frame rate and transfer enablement use the same versioned layout on both endpoints. Protocol v11 requires both endpoints to upgrade.
+The [settings page](src/app/ui/settings.rs) stores the [language](src/app/language.rs) in a device-local file. Screen arrangement, capacity, frame rate and transfer enablement use the same versioned layout on both endpoints. Protocol v12 requires both endpoints to upgrade.
+
+## Clipboard sharing
+
+Each endpoint stores its own default-on preference. After both approvals, a Ready message on the control socket allows the media writer to announce the local preference. Every toggle advances an epoch. A transfer is valid only for the current pair of enabled epochs. The clipboard worker takes a fresh OS revision as its baseline on activation. It reads only later changes, ignores file lists and recognized private formats, and checks the revision again before replacing the clipboard. A private format and the newly written OS revision prevent echoes.
+
+Clipboard records use their own credits on the media socket. The writer coalesces notifications into one extra queue entry, leaving two for video. A newer item supersedes older fragments or a pending write. Logical revisions order concurrent changes, with a device bit for ties. Peers exchange bounded UTF-8 or PNG payloads. Receivers decode and rebuild PNG data before publishing it, with a DIBV5 alternative on Windows. Disconnect invalidates pending data. Native tests use a named AppKit pasteboard and a Windows memory model. The LAN test exercises bulk records alongside synthetic video and pointer traffic without accessing either system clipboard.
 
 ## Following a window across screens
 

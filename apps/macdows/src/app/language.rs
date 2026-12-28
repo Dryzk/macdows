@@ -257,6 +257,26 @@ fn translate(label: &str) -> &str {
         "窗口管理" => "Windows",
         "仅共享键鼠" => "Input only",
         "语言" => "Language",
+        "剪贴板共享" => "Share clipboard",
+        "剪贴板已开启" => "Clipboard on",
+        "剪贴板已暂停" => "Clipboard off",
+        "双向共享新复制的文字和图片。复制敏感信息前请关闭。" => {
+            "Share new text and images both ways. Pause before copying secrets."
+        }
+        "两端都开启时，共享新复制的文字和图片。" => {
+            "New text and images are shared when enabled on both computers."
+        }
+        "本机已关闭剪贴板共享。" => "Clipboard sharing is off on this device.",
+        "此设备不会发送或接收剪贴板内容。" => {
+            "This device will not send or receive clipboard data."
+        }
+        "已在本机开启，等待另一台电脑开启。" => {
+            "Enabled here. Waiting for the other computer to enable sharing."
+        }
+        "剪贴板内容太大，未同步。" => "Clipboard item too large to share.",
+        "剪贴板未能同步，请重新复制。" => {
+            "Clipboard unavailable. Copy again to retry."
+        }
         "跟随系统" => "System",
         "窗口传送" => "Share windows",
         "允许拖动" => "Enabled",
@@ -264,8 +284,8 @@ fn translate(label: &str) -> &str {
         "画面帧率上限" => "Frame rate limit",
         "恢复默认设置" => "Reset defaults",
         "当前没有跨屏窗口" => "No shared windows",
-        "只共享键鼠，窗口保留在原电脑。" => {
-            "Input sharing only. Windows stay on the original computer."
+        "窗口传送已关闭，键鼠仍可跨屏使用。" => {
+            "Window sharing is off. The mouse and keyboard still work across displays."
         }
         "已关闭窗口传送，可在设置中开启。" => {
             "Window sharing is off. Enable it in Settings."

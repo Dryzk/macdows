@@ -25,12 +25,47 @@ pub(super) fn actions(
     .flatten()
 }
 
-fn section(ui: &Ui, w: f32, y: f32, title: &str) {
-    label(ui, 36., y, title, 14., GRAY);
-    ui.painter().line_segment(
-        [pos2(36., y + 19.), pos2(w - 36., y + 19.)],
-        Stroke::new(1.0f32, BORDER),
+use icons::Icon;
+
+fn row(ui: &Ui, w: f32, y: f32, name: &str, icon: Icon, separator: bool) {
+    if separator {
+        ui.painter()
+            .hline(44. ..=w - 44., y - 26., Stroke::new(1.0f32, BORDER));
+    }
+    icons::draw(ui, pos2(56., y), icon, BLUE, 19.);
+    label(ui, 76., y, name, 15., INK);
+}
+
+fn toggle(ui: &mut Ui, w: f32, y: f32, label: &str, selected: &mut bool) {
+    let r = rect(w - 90., y - 12., 44., 24.);
+    let response = action(ui, r.expand(5.), label);
+    if response.clicked() {
+        *selected = !*selected;
+    }
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(response.id, *selected, 0.12);
+    let p = ui.painter();
+    let fill = if *selected {
+        BLUE
+    } else {
+        C::from_rgb(182, 189, 207)
+    };
+    p.rect_filled(
+        r,
+        12,
+        if response.hovered() {
+            fill.gamma_multiply(0.89)
+        } else {
+            fill
+        },
     );
+    let at = pos2(r.left() + 12. + 20. * t, y);
+    p.circle_filled(at + vec2(0., 1.), 9., C::from_black_alpha(20));
+    p.circle_filled(at, 9., C::WHITE);
+    if *selected {
+        icons::draw(ui, at, Icon::Check, BLUE, 11.);
+    }
 }
 
 fn choices<T: Copy + PartialEq>(
@@ -41,14 +76,34 @@ fn choices<T: Copy + PartialEq>(
     selected: &mut T,
     options: &[(T, &str)],
 ) {
-    label(ui, 36., y, title, 16., INK);
-    let width = (w - 277.).min(388.);
-    let step = (width + 6.) / options.len() as f32;
+    let width = (w - 303.).min(378.);
+    let track = rect(w - 45. - width, y - 17.5, width, 35.);
+    ui.painter()
+        .rect_filled(track, 10, C::from_rgb(241, 243, 249));
+    let step = (width - 6.) / options.len() as f32;
     for (i, (value, name)) in options.iter().enumerate() {
-        let r = rect(w - 36. - width + step * i as f32, y - 18., step - 6., 36.);
-        if button(ui, r, name, if *selected == *value { BLUE } else { INK }) {
+        let r = rect(track.left() + 3. + step * i as f32, y - 14.5, step, 29.);
+        let res = action(ui, r, (title, i));
+        if res.clicked() {
             *selected = *value;
         }
+        let on = *selected == *value;
+        let p = ui.painter();
+        if on {
+            p.rect_filled(r.translate(vec2(0., 1.)), 8, C::from_black_alpha(12));
+            p.rect_filled(r, 8, C::WHITE);
+            p.rect_stroke(r, 8, Stroke::new(1.0f32, BORDER), egui::StrokeKind::Inside);
+        } else if res.hovered() {
+            p.rect_filled(r, 8, PALE);
+        }
+        center(
+            ui,
+            r.center().x,
+            y,
+            name,
+            14.,
+            if on || res.hovered() { BLUE } else { GRAY },
+        );
     }
 }
 
@@ -56,20 +111,25 @@ impl App {
     pub(super) fn settings_page(&mut self, ui: &mut Ui, w: f32) {
         let mut language = self.language;
         let mut options = self.layout.options;
-        section(
+        let mut share = self.share_clipboard;
+        label(
             ui,
-            w,
-            94.,
+            32.,
+            84.,
             if english() {
                 "On this device"
             } else {
                 "仅本机"
             },
+            14.,
+            GRAY,
         );
+        panel(ui, rect(26., 102., w - 52., 137.), 16, C::WHITE);
+        row(ui, w, 129., "语言", Icon::Language, false);
         choices(
             ui,
             w,
-            150.,
+            129.,
             "语言",
             &mut language,
             &[
@@ -78,61 +138,59 @@ impl App {
                 (Language::English, "English"),
             ],
         );
-        section(
+        row(ui, w, 182., "剪贴板共享", Icon::Clipboard, true);
+        toggle(ui, w, 187., "剪贴板共享", &mut share);
+        let hint = if !share {
+            "此设备不会发送或接收剪贴板内容。"
+        } else if self.service.as_ref().is_some_and(|s| !s.sharing()) {
+            "已在本机开启，等待另一台电脑开启。"
+        } else {
+            "双向共享新复制的文字和图片。复制敏感信息前请关闭。"
+        };
+        label(ui, 76., 211., hint, 13., GRAY);
+        label(
             ui,
-            w,
-            210.,
+            32.,
+            265.,
             if english() {
                 "Shared between computers"
             } else {
                 "两台电脑同步"
             },
+            14.,
+            GRAY,
         );
-        choices(
-            ui,
-            w,
-            265.,
-            "窗口传送",
-            &mut options.enabled,
-            &[(true, "允许拖动"), (false, "仅共享键鼠")],
-        );
+        panel(ui, rect(26., 282., w - 52., 156.), 16, C::WHITE);
+        row(ui, w, 308., "窗口传送", Icon::Window, false);
+        toggle(ui, w, 308., "窗口传送", &mut options.enabled);
         const LIMITS: [(u8, &str); wire::MAX_WINDOWS] =
             [(1, "1"), (2, "2"), (3, "3"), (4, "4"), (5, "5"), (6, "6")];
+        row(ui, w, 360., "每个方向的窗口上限", Icon::Layers, true);
         choices(
             ui,
             w,
-            321.,
+            360.,
             "每个方向的窗口上限",
             &mut options.limit,
             &LIMITS,
         );
+        row(ui, w, 412., "画面帧率上限", Icon::Speed, true);
         choices(
             ui,
             w,
-            377.,
+            412.,
             "画面帧率上限",
             &mut options.fps,
             &[(30, "30 fps"), (45, "45 fps"), (60, "60 fps")],
         );
-        label(
-            ui,
-            36.,
-            425.,
-            if english() {
-                "Limits apply to new transfers. Shared windows stay open."
-            } else {
-                "调整传送开关或上限只影响新传送，已经移出的窗口会保留。"
-            },
-            14.,
-            GRAY,
-        );
-        if button(ui, rect(36., 456., 148., 36.), "恢复默认设置", INK) {
+        if button(ui, rect(28., 457., 155., 36.), "恢复默认设置", INK) {
             options = Default::default();
             language = Language::System;
+            share = true;
         }
         text(
             ui,
-            pos2(w - 36., 474.),
+            pos2(w - 32., 475.),
             Align2::RIGHT_CENTER,
             if english() {
                 "Changes are saved automatically"
@@ -148,6 +206,15 @@ impl App {
                 self.note("语言设置未能保存。");
             }
             ui.ctx().request_repaint();
+        }
+        if self.share_clipboard != share {
+            self.share_clipboard = share;
+            if let Some(service) = &self.service {
+                service.share_clipboard(share);
+            }
+            if !layout::store("clipboard.json", &share) {
+                self.note("设置未能保存。");
+            }
         }
         if options != self.layout.options {
             self.layout = layout::update(self.layout, self.layout.mac);

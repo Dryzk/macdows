@@ -65,14 +65,19 @@ pub enum WindowAction {
 }
 
 pub struct Service {
+    clipboard: crate::wire::Clipboard,
+    notices: mpsc::Receiver<crate::clipboard::Notice>,
     status: Arc<Mutex<Status>>,
     tx: mpsc::Sender<Command>,
     worker: Option<thread::JoinHandle<()>>,
 }
 
 impl Service {
-    pub fn start(link: Link, layout: Layout) -> Self {
+    pub fn start(link: Link, layout: Layout, share: bool) -> Self {
         assert!(link.paired());
+        let clipboard = link.clipboard();
+        clipboard.enable(share);
+        let notices = crate::clipboard::start(clipboard.clone());
         let status = Arc::new(Mutex::new(Status::new(layout)));
         let (tx, rx) = mpsc::channel();
         let state = status.clone();
@@ -93,6 +98,7 @@ impl Service {
                     session.event(event);
                 }
                 if !session.step() {
+                    session.link.clipboard().close();
                     return;
                 }
                 if reported.elapsed() > Duration::from_millis(40) {
@@ -120,6 +126,8 @@ impl Service {
             }
         });
         Self {
+            clipboard,
+            notices,
             status,
             tx,
             worker: Some(worker),
@@ -133,6 +141,21 @@ impl Service {
         Some(self.status.lock().ok()?.clone())
     }
 
+    pub fn share_clipboard(&self, on: bool) {
+        self.clipboard.enable(on);
+    }
+
+    pub fn sharing(&self) -> bool {
+        self.clipboard.epoch().is_some()
+    }
+
+    pub fn clipboard_notice(&self) -> Option<&'static str> {
+        self.notices.try_recv().ok().map(|notice| match notice {
+            crate::clipboard::Notice::TooLarge => "剪贴板内容太大，未同步。",
+            crate::clipboard::Notice::Unavailable => "剪贴板未能同步，请重新复制。",
+        })
+    }
+
     pub fn send(&self, cmd: Command) {
         let _ = self.tx.send(cmd);
     }
@@ -140,6 +163,7 @@ impl Service {
 
 impl Drop for Service {
     fn drop(&mut self) {
+        self.clipboard.close();
         self.send(Command::Stop);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();

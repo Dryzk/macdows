@@ -102,6 +102,7 @@ END
     for name in [
         "application",
         "camera",
+        "clipboard",
         "desktop",
         "recovery",
         "surface",
@@ -145,6 +146,7 @@ END
         "CoreText",
         "CoreGraphics",
         "CoreImage",
+        "ImageIO",
         "ApplicationServices",
         "ScreenCaptureKit",
         "CoreMedia",
@@ -161,6 +163,7 @@ fn native_windows() {
     println!("cargo:rerun-if-changed=src/native/windows");
     for (file, lib) in [
         ("capture", "capture"),
+        ("clipboard", "macdows_clipboard"),
         ("desktop", "desktop"),
         ("surface", "surface"),
         ("display", "extension"),
