@@ -107,7 +107,7 @@ You can skip the driver if you only want to share your keyboard, mouse and clipb
 | Keep Macdows running in the background | Click **×** on the dashboard. Reopen it from the Windows tray or Mac menu bar. |
 | Bring every window home | Choose **Return all windows** in the tray or menu bar. The connection stays open. |
 | Close one shared window | Click the window’s own close button to send a close request to the original app. |
-| Paste a screenshot | Capture with **Win + Shift + S** or **Control + Shift + Command + 4**, then paste on the other computer. |
+| Share a screenshot | Copy a screenshot to the clipboard with your screenshot tool, then paste it on the other computer. |
 | Adjust window count and frame rate | In **Settings**, choose 1–6 windows per direction (default 3) and 30, 45 or 60 fps. |
 | End a session | **Disconnect** returns the windows. **Quit Macdows** also closes the client. |
 
