@@ -1,0 +1,16 @@
+* text=auto
+.gitattributes text eol=lf
+.clang-format text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+*.lock text eol=lf
+*.md text eol=lf
+*.sh text eol=lf
+*.m text eol=lf
+*.cpp text eol=lf
+*.h text eol=lf
+*.hpp text eol=lf
+*.plist text eol=lf
+*.png binary
+*.ico binary
+*.gif binary

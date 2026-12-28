@@ -1,0 +1,37 @@
+[package]
+name = "macdows"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+desktop-test = []
+
+[[example]]
+name = "desktop"
+required-features = ["desktop-test"]
+
+[[example]]
+name = "edge"
+required-features = ["desktop-test"]
+
+[dependencies]
+macdows-core = { path = "../../crates/macdows-core" }
+eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+raw-window-handle = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+snow = "0.10.3"
+if-addrs = "0.16.0"
+jpeg-encoder = { version = "0.7.1", features = ["simd"] }
+zune-jpeg = "0.5.19"
+lz4_flex = { version = "1.0", default-features = false, features = ["std"] }
+
+[target.'cfg(windows)'.build-dependencies]
+cc = "1.16"
+
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.31.1", default-features = false, features = ["wgpu"] }
+wgpu = { version = "24", default-features = false, features = ["dx12"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Dwm", "Win32_UI_HiDpi","Win32_Graphics_Gdi"] }
