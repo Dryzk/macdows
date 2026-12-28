@@ -3,37 +3,73 @@
 </p>
 
 <p align="center">
-  <img src="docs/media/walkthrough-zh.gif" width="100%" alt="Macdows 功能演示。将 Windows 窗口拖到 Mac，输入文字，复制到 Windows，再把窗口拖回。" />
+  <img src="docs/media/walkthrough-zh.gif" width="100%" alt="Macdows 功能演示。Windows 笔记窗口拖到 Mac，Mac 画室窗口拖到 Windows，再在两者之间复制粘贴。" />
 </p>
 
 <p align="center">
   <strong>Windows x64 &nbsp; × &nbsp; Apple 芯片 Mac，macOS 14 及以上</strong><br>
-  预览版 0.7.0 &nbsp; · &nbsp; 第 31 版 &nbsp; · &nbsp; Rust、Win32、AppKit
+  预览版 0.7.0 &nbsp; · &nbsp; 第 31 版 &nbsp; · &nbsp; Rust、Win32、AppKit &nbsp; · &nbsp; <a href="LICENSE">MIT</a>
 </p>
 <p align="center">
   <a href="#快速开始">快速开始</a> &nbsp; · &nbsp;
   <a href="#日常操作">日常操作</a> &nbsp; · &nbsp;
   <a href="#虚拟显示器">虚拟显示器</a> &nbsp; · &nbsp;
   <a href="docs/DEVELOPMENT.zh-CN.md">开发与测试</a> &nbsp; · &nbsp;
-  <a href="README.md">English</a>
+  <a href="https://github.com/Dryzk/macdows/commits/main/">开发历程</a>
 </p>
 
 # Macdows
 
 把 Windows 窗口拖到 Mac，用触控板接着操作。也可以把 Mac 应用拖到 Windows，用台式机的键盘打字。应用和文件留在原电脑，Macdows 通过局域网传输窗口画面，把操作送回原应用。
 
-上方动图使用虚构文档绘制，展示一次完整的跨屏操作。
+动图中，先把 **Windows 的「灵感笔记」拖到 Mac**，再把 **Mac 的「画室」拖到 Windows**，最后把画集名称从笔记复制到画室。两个窗口均为演示绘制。
 
 ## 快速开始
 
-**当前仓库提供预览版源码。** 在两台电脑上[下载源码](https://github.com/Dryzk/macdows/archive/refs/heads/main.zip)或克隆项目，使用稳定版 Rust 分别构建同一个版本。
+**从源码构建时，两台电脑都需要安装 [Rust](https://rust-lang.org/tools/install/)。** 推荐通过 rustup 安装稳定版，其中包含 Rust 编译器和构建工具 Cargo。构建完成后，运行客户端无需安装开发工具。
 
-| 设备 | 还需安装 | 在仓库根目录执行 | 生成文件 |
-| --- | --- | --- | --- |
-| Windows x64 | MSVC C++ 工具和 Windows SDK | PowerShell 中执行 `.\packaging\windows.ps1` | `dist/Macdows.exe` |
-| Apple 芯片 Mac | Xcode 命令行工具 | `bash packaging/macos.sh` | `dist/Macdows-macOS-arm64.zip` |
+| 构建平台 | 系统开发工具 | 详细步骤 |
+| --- | --- | --- |
+| Windows x64 | Visual Studio Build Tools，勾选「使用 C++ 的桌面开发」、MSVC x64/x86 工具和 Windows SDK | [Windows 环境安装与构建](docs/DEVELOPMENT.zh-CN.md#windows) |
+| Apple 芯片 Mac，macOS 14 及以上 | 执行 `xcode-select --install` 安装 Apple 命令行工具 | [Mac 环境安装与构建](docs/DEVELOPMENT.zh-CN.md#macos) |
 
-1. **打开两端客户端。** 接入同一可信局域网。Mac 端解压后把应用移入「应用程序」，按提示允许本地网络、辅助功能。要把 Mac 窗口拖出去，还需允许录制屏幕。
+### 获取源码
+
+安装 [Git](https://git-scm.com/downloads) 和上表中的工具后，在两台电脑上分别执行以下命令。也可以只[下载一次源码 ZIP](https://github.com/Dryzk/macdows/archive/refs/heads/main.zip)，两端分别解压，在包含 `Cargo.toml` 的目录中打开终端，直接进入对应平台的构建步骤。
+
+```sh
+git clone https://github.com/Dryzk/macdows.git
+cd macdows
+git rev-parse --short HEAD
+rustc --version
+cargo --version
+```
+
+两台电脑的 Git 提交号应当一致。每台电脑只需构建本机客户端。首次构建需要联网下载依赖。
+
+### Windows
+
+在 PowerShell 中执行第一行，看到 **Built** 后再执行第二行，启动生成的便携版客户端。
+
+```powershell
+.\packaging\windows.ps1
+.\dist\Macdows.exe
+```
+
+### macOS
+
+在终端中运行打包脚本，再用第二行在访达中定位已验签的 ZIP。解压后将 `Macdows.app` 移入「应用程序」并打开。
+
+```sh
+bash packaging/macos.sh
+open -R dist/Macdows-macOS-arm64.zip
+```
+
+[构建排错](docs/DEVELOPMENT.zh-CN.md#构建排错) · [Mac 签名和升级](docs/DEVELOPMENT.zh-CN.md#签名和升级)
+
+### 配对使用
+
+1. **打开两端客户端。** 接入同一可信局域网。Mac 端按提示允许本地网络和辅助功能。要把 Mac 窗口拖出去，还需允许录制屏幕。
 2. **选择屏幕位置。** 按实际摆放，选择 Mac 在 Windows 的左、右、上或下方。两端会同步排列。
 3. **从 Windows 发起配对。** 选择自动发现的 Mac，或输入 Mac 客户端显示的地址。核对两边的四组配对码，只在完全一致且信任对方时分别确认。
 4. **试着拖一个空白窗口。** 按住标题栏穿过相邻边缘，松手后点进窗口打字，再拖回来。鼠标原路移回或按 **Esc** 即可回到本机。
@@ -63,7 +99,9 @@
 | 已占用 / 需要单屏 | 结束其他占用虚拟屏的串流，或只保留一块活动屏幕，再点「重新检测」。 |
 | 未检测到 / 未启用 / 无法确认 | 键鼠与剪贴板仍可使用。Windows 窗口传送会使用兼容模式，部分应用可能拒绝后台输入。 |
 
-Macdows 无需安装 Sunshine，不会自动安装驱动或更改证书信任。单独安装驱动前，请先了解上游项目的驱动签名和安装要求。**Mac** 使用系统临时软件显示器，无需额外驱动。部分显示和输入功能依赖未公开的 macOS 接口，系统升级后可能需要重新适配。
+Macdows 不依赖 Sunshine 或它的安装目录，也不会自动安装驱动或更改证书信任。如果检测显示「已安装，可用」，就不用重复安装。若想单独安装，请先了解 [ZakoVDD 的安装和证书信任要求](https://github.com/qiin2333/zako-vdd#readme)。
+
+**Mac** 使用系统临时软件显示器，无需额外驱动。部分显示和输入功能依赖未公开的 macOS 接口，系统升级后可能需要重新适配。
 
 ## 隐私与限制
 
@@ -71,5 +109,13 @@ Macdows 无需安装 Sunshine，不会自动安装驱动或更改证书信任。
 - 剪贴板仅在两端都开启时同步，暂停期间的内容不会补发。收到的内容会覆盖本机剪贴板，也可能进入系统历史。单条 UTF-8 文字最多 1 MiB，图片最多 1677 万像素，编码后最多 20 MiB。
 - 暂不支持文件、富文本和音频传输。受保护画面、提权应用和独占全屏应用可能无法使用。独立对话框或过大的菜单可能被裁剪，遇到问题可先将窗口送回原电脑。
 - 升级时请保留 Mac 应用的安装路径和签名身份。临时签名的版本可能需要重新授权。
+
+## 致谢
+
+感谢 [qiin2333](https://github.com/qiin2333) 和 [ZakoVDD 项目的贡献者](https://github.com/qiin2333/zako-vdd) 开发了 Windows 虚拟显示器驱动。把 Windows 窗口拖到 Mac 时，Macdows 可以通过它的接口创建临时扩展屏，让原窗口在 Windows 上继续运行。该驱动为可选组件，由上游项目单独发布。
+
+## 开源协议
+
+Macdows 采用 [MIT 协议](LICENSE)。第三方项目各自遵循原有许可协议。
 
 [开发与测试](docs/DEVELOPMENT.zh-CN.md) · [客户端架构](apps/macdows/ARCHITECTURE.md) · [反馈问题](https://github.com/Dryzk/macdows/issues)
