@@ -19,6 +19,33 @@ fn dragging_can_reverse_before_button_up() {
 }
 
 #[test]
+fn delayed_mac_seam_position_during_title_return_does_not_request_control_again() {
+    for side in Edge::ALL {
+        let mut p = Pair::new(false, side);
+        p.transfer();
+        let r = p.b.view.as_ref().unwrap().rect;
+        p.steer(Point::new(r.x + 180, r.y + 14));
+        p.hold(true);
+        p.steer(p.b.edge().at(p.b.d.s, 300, 24));
+        p.until(|p| p.b.hand.is_some());
+        p.b.d.delay_move = true;
+        p.back();
+        assert!(p.a.hand.is_some());
+        let edge = p.b.d.actions.last().unwrap().0;
+        assert_eq!(p.b.edge().depth(edge, p.b.d.s), 0);
+        p.b.d.delay_move = false;
+        p.b.d.move_window(edge);
+        assert!(p.b.step());
+        assert!(matches!(p.b.role, Role::Local) && !p.b.d.captured);
+        p.a.d.hardware = Point::new(720, 388);
+        p.a.d.buttons = 0;
+        p.until(|p| p.a.out.is_none() && p.b.view.is_none());
+        assert_eq!(p.a.d.moves.last().unwrap().1, Placement::Restore);
+        assert!(p.a.d.foreground.unwrap().contains(p.a.d.hardware));
+    }
+}
+
+#[test]
 fn drag_a_remote_native_window_back_through_the_entry_edge() {
     for mac in [false, true] {
         let mut p = Pair::new(mac, Edge::Right);

@@ -94,6 +94,11 @@ struct Camera : WindowReader {
                     v->device = device;
                     v->ctx = ctx;
                     v->interop = interop;
+                    // A layered menu painted with GDI can be an opaque
+                    // black rectangle for one frame. Start WGC immediately
+                    // and allow the normal fallback only if it stays silent.
+                    v->preview = true;
+                    v->last = now;
                     layers.insert(layers.begin() + index, Layer{std::move(v), area});
                 } else {
                     std::iter_swap(layers.begin() + index, prior);
@@ -112,6 +117,28 @@ struct Camera : WindowReader {
         }
         inspectAt = now + (layers.empty() ? 45 : 16);
         return changed;
+    }
+
+    // The encoder and the peer consume an opaque image. Flatten the
+    // premultiplied shadow onto the application before dropping alpha.
+    // Compute from the clean base every frame so a shadow never accumulates.
+    static void blend(uint8_t *dst, const uint8_t *src, int count, bool alpha) {
+        if (!alpha) {
+            memcpy(dst, src, size_t(count) * 4);
+            return;
+        }
+        for (int i = 0; i < count; ++i, dst += 4, src += 4) {
+            const int a = src[3];
+            if (!a)
+                continue;
+            if (a == 255) {
+                memcpy(dst, src, 4);
+                continue;
+            }
+            for (int c = 0; c < 3; ++c)
+                dst[c] = uint8_t(std::min(255, int(src[c]) + (dst[c] * (255 - a) + 127) / 255));
+            dst[3] = 255;
+        }
     }
 
     void composite(MdPixels base, RECT frame, MdPixels *out) {
@@ -136,8 +163,8 @@ struct Camera : WindowReader {
             if (w <= 0 || h <= 0)
                 continue;
             for (int row = 0; row < h; row++)
-                memcpy(composed.data() + size_t(row + y) * pitch + x * 4,
-                       src.pixels + size_t(row + v) * src.stride + u * 4, w * 4);
+                blend(composed.data() + size_t(row + y) * pitch + x * 4,
+                      src.pixels + size_t(row + v) * src.stride + u * 4, w, item.alpha);
         }
         *out = {composed.data(), base.w, base.h, pitch};
     }

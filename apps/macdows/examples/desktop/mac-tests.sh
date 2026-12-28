@@ -16,7 +16,7 @@ case "${1:-}" in
         exec "$out/dock" ;;
     *) echo "Usage: $0 [--sanitize | --dock]" >&2; exit 2 ;;
 esac
-for model in ime_model motion stream_model drag_model camera_model scroll_model recovery_model; do
+for model in ime_model motion stream_model drag_model camera_model scroll_model recovery_model detail_model; do
     clang -mmacosx-version-min=14.0 -fobjc-arc -Wall -Werror "$@" \
         -framework AppKit -framework CoreImage -framework QuartzCore \
         -framework Carbon -framework ApplicationServices -framework ScreenCaptureKit \

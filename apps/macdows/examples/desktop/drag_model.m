@@ -438,10 +438,17 @@ static void viewerTest(void) {
     assert(!dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)));
     printf("Viewer: stalled queue, hit test returned a miss after %.1f ms\n", waited);
     [jobs removeAllObjects];
+    // A focus-only drop must preserve the settled scaling path. A restore
+    // at identical dimensions needs it rearmed even if AppKit notifies inline.
+    NSUInteger revision = selectedSurface->pictureRevision;
+    md_view_position((MdRect){200, 100, 760, 400}, MD_DROP, "focus");
+    drain();
+    assert(selectedSurface->pictureRevision == revision);
     panel.mini = YES;
     md_view_position((MdRect){200, 100, 760, 400}, MD_DROP, "same");
     drain();
     assert(panel.restored == 1 && !panel.mini);
+    assert(selectedSurface->pictureRevision > revision);
     panel.mini = YES;
     md_view_pixels(pixels, 8, 8);
     md_view_hide();

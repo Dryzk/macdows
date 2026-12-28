@@ -36,22 +36,30 @@ fn physical_touchpad_can_take_over_and_cross_back() {
 
 #[test]
 fn a_late_mac_exit_move_does_not_start_a_second_trip() {
-    for side in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
+    for (side, held) in Edge::ALL
+        .into_iter()
+        .flat_map(|side| [(side, false), (side, true)])
+    {
         let mut pair = Pair::new(false, side);
         pair.enter();
         let mac = &mut pair.b;
-        let Role::Guest(guest) = mac.role else {
+        let Role::Guest(mut guest) = mac.role else {
             panic!("expected guest")
         };
         let edge = mac.edge().at(mac.d.s, 300, 0);
-        mac.exit(guest, edge, false);
-        assert!(mac.exit_move.is_some());
+        // A returning title drag also places the pointer at the seam.
+        // Its final asynchronous cursor update can lag behind the release.
+        guest.buttons = u8::from(held);
+        mac.exit(guest, edge, held);
         let inside = mac.edge().at(mac.d.s, 300, 38);
         mac.d.hardware = inside;
         mac.local();
         mac.d.hardware = edge;
         mac.local();
-        assert!(matches!(mac.role, Role::Local));
+        assert!(
+            matches!(mac.role, Role::Local),
+            "spurious trip for {side:?}, held={held}"
+        );
         // No blanket cooldown. A fresh physical trip can follow immediately.
         mac.d.hardware = inside;
         mac.local();

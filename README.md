@@ -1,10 +1,10 @@
-# Macdows 0.5.2 预览版
+# Macdows 0.5.3 预览版
 
 Windows 和 Mac 各打开一个客户端。配对后把鼠标移过相邻边缘就能操作另一台电脑，按住应用标题栏可以连窗口一起拖过去。应用、文件和进程继续留在原电脑。
 
 ## 从旧版升级
 
-Windows 和 Mac 请同步更新到 0.5.2（第 26 版）。本版改进了用 Windows 鼠标操作移到 Mac 的资源管理器和设置窗口时的悬停、点击、右键菜单与焦点切换。请先取回窗口并退出两端旧版，再从原安装位置打开新版，核对左上角的版本号和构建号。原来的屏幕排列会保留。
+Windows 和 Mac 请同步更新到 0.5.3（第 27 版）。本版修复了 Windows 右键菜单透明阴影出现黑边、Mac 上静止窗口随输入光标闪烁的问题。关闭最后一个传送窗口再打开新窗口时，Windows 也能重新启动采集。请先取回窗口并退出两端旧版，再从原安装位置打开新版，核对左上角的版本号和构建号。原来的屏幕排列会保留。
 
 ## 设置与窗口管理
 
@@ -86,14 +86,14 @@ cargo clippy --release --workspace --all-targets --all-features --locked -- -D w
 
 在 Visual Studio 的 x64 开发者 PowerShell 中运行 `./apps/macdows/examples/desktop/windows-tests.ps1`。`display_model.cpp`、`pointer_model.cpp`、`wheel_model.cpp` 和 `surface_model.cpp` 分别用模拟接口检查显示器、指针、滚轮和接收窗口，不操作桌面。滚轮测试覆盖拆分上报、横纵方向、精度和前台切换。接收窗口测试覆盖移动、最小化、直接最大化和任务栏还原。显示器测试覆盖四个方向、驱动拒绝设置、主屏变化、出现其他虚拟屏以及清理失败时的保护。加上 `-BuildManualWindow` 还会编译 Windows 空白测试窗口，脚本不会打开它。手动运行测试窗口时可加 `--ime-report`，将标准输出重定向到测试日志。报告只记录测试框的点击轮次、焦点所在位置，以及是否收到本机按键、本机组词或跨屏提交，不记录按键值、输入内容和坐标。
 
-Mac 在仓库根目录运行 `sh apps/macdows/examples/desktop/mac-tests.sh`。七个模型分别验证输入法组词与提交、失焦、连续拖动和更换最小化窗口、输入线程反复启停、窗口位置与悬浮、采集尺寸变化、滚轮的窗口编号和局部坐标，以及重开的窗口能否安全回到主屏。模型用合成事件和图像，不会接入临时屏或操作桌面上的应用。滚轮模型还会验证序列化和进程内 AppKit 队列。跨进程投递效果另用安装版和空白窗口验证。加上 `--sanitize` 可启用地址和未定义行为检查。
+Mac 在仓库根目录运行 `sh apps/macdows/examples/desktop/mac-tests.sh`。八个模型分别验证输入法组词与提交、失焦、连续拖动和更换最小化窗口、输入线程反复启停、窗口位置与悬浮、采集尺寸变化、滚轮的窗口编号和局部坐标、重开窗口能否安全回到主屏，以及 Retina 窗口中输入光标闪动时其他区域的清晰度。模型用合成事件和图像，不会接入临时屏或操作桌面上的应用。滚轮模型还会验证序列化和进程内 AppKit 队列。跨进程投递效果另用安装版和空白窗口验证。加上 `--sanitize` 可启用地址和未定义行为检查。
 
 ### 单独验证 Windows 右键菜单
 
-在 Windows 桌面执行以下命令。测试会短暂打开两个同进程、完全重叠的空白窗口，分别在其中一个窗口中间和右下角弹出标准菜单。它只统计测试窗口的像素差异、命中和关闭后的恢复结果，不会注入键鼠事件或保存图片。
+在 Windows 桌面执行以下命令。测试会短暂打开两个同进程、完全重叠的空白窗口，分别在其中一个窗口中间和右下角弹出标准菜单。接下来，测试会在白底空窗上打开带透明边距和半透明阴影的菜单，关闭后重启采集并重复一次。测试只统计自建窗口的像素差异、命中和关闭后的恢复结果，不会注入键鼠事件或保存图片。
 
 ```powershell
-cargo test --release --locked --all-features -p macdows --bin macdows native_menu_visible_in_own_capture -- --ignored --test-threads=1 --nocapture
+cargo test --release --locked --all-features -p macdows --bin macdows native::tests::stack_windows:: -- --ignored --skip overlapping_native_windows --skip paired_client_recovers --test-threads=1 --nocapture
 ```
 
 ### 单独验证 Mac Dock
@@ -107,12 +107,12 @@ Macdows 断开连接后，在 Mac 登录桌面的终端运行 `sh apps/macdows/e
 3. 先让普通应用位于 Macdows 前面。用触控板和鼠标分别过界、停留、返回。然后用同一台电脑的鼠标或触控板从标题栏一次拖过接缝，在另一端松手。先用刚才拖动的设备点击蓝色区域，松开后轻移一点，确认指针从刚才的位置继续移动。点标题栏空白处，移回内容区，确认仍在目标屏。再换用接收端本机设备点按钮、右键、拖选、滚动和输入测试文字。检查每次点击只计一次，输入框有插入光标。
 4. 鼠标悬停时蓝色区域应变绿，移开后恢复蓝色。拖动边缘，观察区域内的实际尺寸读数跟着改变。在接收端最小化，直接点「最大化」再点「还原大小」。再次最小化，用 Dock、任务栏或「恢复窗口」还原。用标题栏拖回，换方向重复。最后将空白窗口留在另一端，断开连接，确认窗口回到原主屏、临时屏消失。
 
-请先传送 Windows 文件资源管理器，再传送 Windows 设置。在 Mac 上让两个窗口各露出一部分，先用 Windows 鼠标，再用 Mac 触控板交替悬停、单击和滚动两边的内容区。在资源管理器空白位置右击，检查菜单是否在 Mac 对应的窗口内，移到菜单项应显示高亮。单击空白处关闭菜单后应能继续操作另一个窗口。
+请先传送 Windows 文件资源管理器，再传送 Windows 设置。在 Mac 上让两个窗口各露出一部分，先用 Windows 鼠标，再用 Mac 触控板交替悬停、单击和滚动两边的内容区。在资源管理器空白位置右击，检查菜单是否在 Mac 对应的窗口内，菜单边缘应保留阴影，移到菜单项应显示高亮。单击空白处关闭菜单后应能继续操作另一个窗口。点入搜索框后让光标闪几次，确认其他文字没有随之闪烁或变模糊。
 
 配对后的多窗口回归测试需要两端均已连接，Windows 使用本次会话创建的临时屏，且没有正在传送的窗口。运行以下命令只会创建测试用空白窗口，检查重叠时的命中、未传送窗口的遮挡保护，以及受保护的原窗口和同进程新窗口的找回结果。主屏会短暂出现空白窗口。不要同时操作测试窗口。
 
 ```powershell
-cargo test --release --locked -p macdows --bin macdows --features desktop-test native::tests::stack_windows:: -- --ignored --skip native_menu_visible_in_own_capture --nocapture --test-threads=1
+cargo test --release --locked -p macdows --bin macdows --features desktop-test native::tests::stack_windows:: -- --ignored --skip native_menu_visible_in_own_capture --skip transparent_menu_edges --nocapture --test-threads=1
 ```
 
 独立的扩展屏检查请与配对测试分开进行。先取回窗口并断开两端连接。`display_probe.cpp` 默认只读，以 `--temporary-left` 启动才会请求管理员许可，短暂接入 Windows 左侧扩展屏，检查自建测试窗口后移除。Mac 安装版以 `--diagnostics` 启动可读取权限状态，以 `--self-test` 启动仅测试自己创建的临时编辑器。传送前先模拟系统在重连时把窗口移到临时屏，检查 `reconnect_on_aux=true` 和 `reconnect_returned=true`。在空白编辑器里的插入点应随输入和换行移动，检查 `caret_empty=true advances=true newline=true chinese=true`。窗口内点击、拖动和右键自检应显示 `roundtrip_mask=31`、`exact=true`、`pointer_stationary=true`。滚轮自检分别在点击后、悬停时和桌面路径检查方向、净移动量和绝对移动量。一格滚轮对应 40 个逻辑点。`observed_ms` 包含编辑器处理和自检轮询时间。分栏和菜单测试应显示 `split_right=true split_left=true popup=true selected_second=true dismissed=true`。最后，编辑器在临时屏关闭并重建窗口，`original_protected`、`replacement_on_aux`、`replacement_returned` 和 `same_display` 都应为 `true`。

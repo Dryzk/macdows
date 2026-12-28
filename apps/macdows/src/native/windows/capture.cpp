@@ -32,6 +32,7 @@ struct WindowReader {
     ULONGLONG last{};
     bool gpu = false, preview = false, attempted = false, delivered = false;
     MdPixels latest{};
+    bool alpha = false;
     com_ptr<ID3D11Device> device;
     com_ptr<ID3D11DeviceContext> ctx;
     com_ptr<ID3D11Texture2D> staging;
@@ -43,7 +44,15 @@ struct WindowReader {
     bool mapped = false;
 
     void start(HWND hwnd) {
-        if (!GraphicsCaptureSession::IsSupported())
+        // Each capture thread owns a short-lived WinRT apartment. The default
+        // process-wide factory cache can point into an unloaded module after
+        // the last camera closes. Resolve factories just for this start.
+        auto support =
+            try_get_activation_factory<GraphicsCaptureSession, IGraphicsCaptureSessionStatics>();
+        auto api = try_get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
+        auto pools = try_get_activation_factory<Direct3D11CaptureFramePool,
+                                                IDirect3D11CaptureFramePoolStatics2>();
+        if (!support || !api || !pools || !support.IsSupported())
             throw hresult_error(E_NOTIMPL);
         if (!interop) {
             check_hresult(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
@@ -54,12 +63,11 @@ struct WindowReader {
             check_hresult(CreateDirect3D11DeviceFromDXGIDevice(dxgi.get(), obj.put()));
             interop = obj.as<IDirect3DDevice>();
         }
-        auto api = get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
         check_hresult(api->CreateForWindow(hwnd, guid_of<GraphicsCaptureItem>(), put_abi(item)));
         size = item.Size();
         if (size.Width <= 0 || size.Height <= 0 || size.Width > 16384 || size.Height > 16384)
             throw hresult_error(E_INVALIDARG);
-        pool = Direct3D11CaptureFramePool::CreateFreeThreaded(interop, format, 2, size);
+        pool = pools.CreateFreeThreaded(interop, format, 2, size);
         session = pool.CreateCaptureSession(item);
         try {
             session.IsCursorCaptureEnabled(false);
@@ -125,6 +133,9 @@ struct WindowReader {
         int height = std::min<int>(h - top, frame.bottom - frame.top);
         if (width <= 0 || height <= 0)
             return 0;
+        // A GDI DIB is normally BGRX. Its unused byte can be zero even
+        // when the menu is opaque. Only WGC guarantees premultiplied BGRA.
+        alpha = false;
         *out = {static_cast<uint8_t *>(pixels) + (top * w + left) * 4, width, height, w * 4};
         return 1;
     }
@@ -231,6 +242,7 @@ struct WindowReader {
         D3D11_MAPPED_SUBRESOURCE data{};
         check_hresult(ctx->Map(staging.get(), 0, D3D11_MAP_READ, 0, &data));
         mapped = true;
+        alpha = true;
         *out = {static_cast<const uint8_t *>(data.pData), std::min(size.Width, (int)desc.Width),
                 std::min(size.Height, (int)desc.Height), (int)data.RowPitch};
         return 1;

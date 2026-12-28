@@ -87,6 +87,60 @@ fn cropped_delta_changes_only_the_dirty_pixels() {
 }
 
 #[test]
+fn quiet_text_stays_exact_while_a_caret_and_a_menu_toggle() {
+    let (w, h) = (1250, 750);
+    let mut pixels = vec![255; w * h * 4];
+    for y in 0..h {
+        for x in (0..100).step_by(7) {
+            let pos = (y * w + x) * 4;
+            pixels[pos..pos + 3].fill(31);
+        }
+    }
+    let mut enc = Encoder::default();
+    let mut dec = Decoder::default();
+    let send = |enc: &mut Encoder, buf: &[u8]| {
+        enc.encode(&Shot {
+            w,
+            h,
+            bytes: buf,
+            stride: w * 4,
+        })
+        .unwrap()
+    };
+    let initial = send(&mut enc, &pixels).unwrap();
+    let base = dec.decode(&initial).unwrap();
+    assert_eq!(*base.pixels, pixels);
+    let mut largest_caret = 0;
+    for pressure in 0..=3 {
+        enc.set_pressure(pressure);
+        for (width, height) in [(2, 24), (336, 230)] {
+            for tone in [38, 255] {
+                for y in 320..320 + height {
+                    let start = (y * w + 720) * 4;
+                    for pixel in pixels[start..start + width * 4].as_chunks_mut::<4>().0 {
+                        pixel[..3].fill(tone);
+                    }
+                }
+                enc.mark_recent();
+                let packet = send(&mut enc, &pixels).unwrap();
+                assert_eq!(packet[0], LZ);
+                if width == 2 {
+                    largest_caret = largest_caret.max(packet.len());
+                }
+                let decoded = dec.decode(&packet).unwrap();
+                assert_eq!((decoded.w, decoded.h), (w, h));
+                assert!(decoded.dirty.unwrap().x > 100);
+                assert_eq!(*decoded.pixels, pixels);
+                assert!(send(&mut enc, &pixels).is_none());
+                assert!(enc.refine().is_none());
+            }
+        }
+    }
+    assert_eq!(*base.pixels, pixels);
+    assert!(largest_caret < 256);
+}
+
+#[test]
 fn text_survives_full_retina_at_native_resolution() {
     let (w, h) = (2940, 1912);
     let mut v = vec![255u8; w * h * 4];

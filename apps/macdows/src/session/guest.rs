@@ -174,7 +174,10 @@ impl<D: Desktop> Session<D> {
             None
         };
         self.release_guest(&mut g);
-        if self.mac && !held && self.edge().depth(p, self.here.screen) == 0 {
+        // The final Mac move is asynchronous for a returning title drag
+        // as well as an empty crossing. Ignore only that exact echo. A new
+        // physical press still cancels the guard immediately in local().
+        if self.mac && self.edge().depth(p, self.here.screen) == 0 {
             self.exit_move = Some((p, Instant::now()));
         }
         self.probe = None;

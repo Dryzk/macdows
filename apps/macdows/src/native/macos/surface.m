@@ -89,6 +89,7 @@ static void activeBeat(void) {
     BOOL queued;
     uint64_t frameEpoch;
     NSUInteger pictureRevision;
+    BOOL detailReady, detailBusy;
     id sourcePicture;
 }
 @end
@@ -673,7 +674,9 @@ static int specialKey(int vk) {
         [((MDTextSurface *)self.contentView) cancelComposition];
     MDSurface *slot = self.surface;
     atomic_store(&slot->viewNumber, self.isMiniaturized ? 0 : (int)self.windowNumber);
-    if (!self.isMiniaturized)
+    if (self.isMiniaturized)
+        cancelDetail(slot);
+    else
         stillDetail(slot);
     md_emit(self.transferToken, MD_MINIMIZED, self.isMiniaturized, 0, 0, 0, NULL);
 }
@@ -1106,8 +1109,12 @@ void md_view_position(MdRect r, int phase, const char *name) {
             if (title && ![slot->view.title isEqualToString:title])
                 slot->view.title = title;
             BOOL transit = phase == MD_TRANSIT;
-            if (transit && slot->view.phase != MD_TRANSIT)
+            BOOL entering = slot->view.phase != MD_WINDOW;
+            BOOL restoring = phase == MD_DROP && slot->view.isMiniaturized;
+            if (transit && !entering) {
+                cancelDetail(slot);
                 [slot->textView cancelComposition];
+            }
             if (slot->view.ignoresMouseEvents != transit)
                 slot->view.ignoresMouseEvents = transit;
             if (slot->view.hasShadow == transit)
@@ -1122,7 +1129,7 @@ void md_view_position(MdRect r, int phase, const char *name) {
             else
                 [slot->view setFrameOrigin:target.origin];
             if (phase == MD_DROP) {
-                if (slot->view.isMiniaturized)
+                if (restoring)
                     [slot->view deminiaturize:nil];
                 [slot->view makeKeyAndOrderFront:nil];
                 [slot->view makeFirstResponder:slot->textView];
@@ -1132,7 +1139,7 @@ void md_view_position(MdRect r, int phase, const char *name) {
             } else if (!slot->view.isVisible && !slot->view.isMiniaturized)
                 [slot->view orderFrontRegardless];
             atomic_store(&slot->viewNumber, transit ? 0 : (int)slot->view.windowNumber);
-            if (!transit && (resized || phase == MD_DROP))
+            if (!transit && (resized || entering || restoring))
                 stillDetail(slot);
         });
     }
@@ -1185,13 +1192,8 @@ void md_view_pixels(const uint8_t *bgra, int w, int h) {
                 return;
             if (!slot->view)
                 slot->view = makeView(slot);
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            slot->sourcePicture = (__bridge id)img;
-            slot->textView.imageLayer.contents = slot->sourcePicture;
-            [CATransaction commit];
+            presentSource(slot, img);
             CGImageRelease(img);
-            stillDetail(slot);
         });
     }
 }
@@ -1299,6 +1301,7 @@ void md_view_conceal(void) {
     atomic_store(&slot->viewNumber, 0);
     dispatch_async(dispatch_get_main_queue(), ^{
         [slot->textView cancelComposition];
+        cancelDetail(slot);
         slot->view.phase = MD_TRANSIT;
         [slot->view orderOut:nil];
     });

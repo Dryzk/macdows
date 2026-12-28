@@ -58,6 +58,7 @@ struct SavedSurface {
 struct Mock {
     s: Screen,
     hardware: Point,
+    delay_move: bool,
     buttons: u8,
     relative: Point,
     captured: bool,
@@ -122,6 +123,7 @@ impl Mock {
         Self {
             s: if mac { MACBOOK } else { WIN },
             hardware: Point::new(553, 414),
+            delay_move: false,
             buttons: 0,
             relative: ZERO,
             captured: false,
@@ -316,6 +318,7 @@ impl Desktop for Mock {
     fn input(&mut self, p: Point, held: u8, action: Option<&Input>) {
         self.actions.push((p, held, action.cloned()));
         match action {
+            None if self.delay_move => (),
             None => self.move_window(p),
             Some(Input::Button(0, true)) => {
                 if let Some(r) = self.foreground

@@ -2,6 +2,8 @@
 //! intentionally overlaps the other on the active test display. Only query
 //! hits, never inject input or bring another user's process to the front.
 use super::*;
+#[path = "../../examples/desktop/menu_shadow.rs"]
+mod shadow;
 use std::{ptr::null_mut, sync::mpsc, thread};
 use windows_sys::Win32::{
     Foundation::HWND,
@@ -61,8 +63,19 @@ impl Panel {
                 pid: std::process::id(),
             })
             .unwrap();
+            let mut layer: HWND = null_mut();
             let mut msg = MSG::default();
             while IsWindow(hwnd) != 0 && GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                if msg.hwnd == hwnd && msg.message == shadow::SHOW {
+                    assert!(layer.is_null());
+                    layer = shadow::show(hwnd, slot);
+                    continue;
+                }
+                if msg.hwnd == hwnd && msg.message == shadow::DISMISS {
+                    assert_ne!(DestroyWindow(layer), 0);
+                    layer = null_mut();
+                    continue;
+                }
                 if msg.message == TEST_MENU && msg.hwnd == hwnd {
                     let menu = CreatePopupMenu();
                     assert!(!menu.is_null());
