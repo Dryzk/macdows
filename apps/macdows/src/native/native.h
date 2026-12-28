@@ -5,6 +5,23 @@
 extern "C" {
 #endif
 
+// The dashboard owns one menu on the UI thread. The native layer copies all
+// labels during a refresh and drops the callback before returning from stop.
+typedef void (*MdTrayCallback)(const void *context, int action);
+typedef struct {
+    const char *label;
+    int action, enabled, checked;
+} MdTrayItem;
+int md_tray_start(void *window, const void *context, MdTrayCallback callback);
+void md_tray_update(const char *tip, const MdTrayItem *items, size_t count);
+int md_tray_show(int visible);
+void md_tray_stop(void);
+#ifdef _WIN32
+int md_tray_reopen(void);
+void md_tray_wake(void);
+void md_tray_pairing_tick(void);
+#endif
+
 // Clipboard data is borrowed only for the duration of the callback.
 enum { MD_CLIP_TEXT = 1, MD_CLIP_PNG = 2, MD_CLIP_DIB = 3 };
 

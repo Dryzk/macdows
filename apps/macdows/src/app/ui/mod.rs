@@ -143,7 +143,11 @@ impl App {
                     if home { "设置" } else { "返回" },
                     INK,
                 ) {
-                    self.page = if home { Page::Settings } else { Page::Home };
+                    if home {
+                        self.open_settings();
+                    } else {
+                        self.page = Page::Home;
+                    }
                 }
                 #[cfg(windows)]
                 if home && button(ui, rect(w - 405., 17., 161., 34.), "找回屏外窗口", INK) {
@@ -245,7 +249,7 @@ impl App {
                         color,
                     );
                     if resp.clicked() {
-                        self.page = Page::Settings;
+                        self.open_settings();
                     }
                 }
                 text(

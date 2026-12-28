@@ -124,12 +124,17 @@ impl App {
             14.,
             GRAY,
         );
-        panel(ui, rect(26., 102., w - 52., 137.), 16, C::WHITE);
-        row(ui, w, 129., "语言", Icon::Language, false);
+        panel(
+            ui,
+            rect(26., 101., w - 52., if MAC { 137. } else { 161. }),
+            16,
+            C::WHITE,
+        );
+        row(ui, w, 126., "语言", Icon::Language, false);
         choices(
             ui,
             w,
-            129.,
+            126.,
             "语言",
             &mut language,
             &[
@@ -138,8 +143,8 @@ impl App {
                 (Language::English, "English"),
             ],
         );
-        row(ui, w, 182., "剪贴板共享", Icon::Clipboard, true);
-        toggle(ui, w, 187., "剪贴板共享", &mut share);
+        row(ui, w, 176., "剪贴板共享", Icon::Clipboard, true);
+        toggle(ui, w, 178., "剪贴板共享", &mut share);
         let hint = if !share {
             "此设备不会发送或接收剪贴板内容。"
         } else if self.status.as_ref().is_some_and(|s| !s.sharing) {
@@ -147,11 +152,31 @@ impl App {
         } else {
             "双向共享新复制的文字和图片。复制敏感信息前请关闭。"
         };
-        label(ui, 76., 211., hint, 13., GRAY);
+        label(ui, 76., 197., hint, 13., GRAY);
+        #[cfg(windows)]
+        {
+            use extension::Adapter;
+            row(ui, w, 238., "虚拟显示器", Icon::Monitor, true);
+            if button(ui, rect(w - 152., 222., 106., 32.), "重新检测", INK) {
+                self.extension.refresh();
+            }
+            let driver = if self.status.as_ref().is_some_and(|s| s.display.is_some()) {
+                Adapter::Active
+            } else {
+                self.extension.adapter
+            };
+            let color = match driver {
+                Adapter::Available | Adapter::Active => GREEN,
+                Adapter::Unknown | Adapter::Inactive => RED,
+                _ => GRAY,
+            };
+            ui.painter().circle_filled(pos2(239., 238.), 4., color);
+            label(ui, 251., 238., driver.label(), 14., color);
+        }
         label(
             ui,
             32.,
-            265.,
+            282.,
             if english() {
                 "Shared between computers"
             } else {
@@ -160,25 +185,25 @@ impl App {
             14.,
             GRAY,
         );
-        panel(ui, rect(26., 282., w - 52., 156.), 16, C::WHITE);
-        row(ui, w, 308., "窗口传送", Icon::Window, false);
-        toggle(ui, w, 308., "窗口传送", &mut options.enabled);
+        panel(ui, rect(26., 300., w - 52., 138.), 16, C::WHITE);
+        row(ui, w, 322., "窗口传送", Icon::Window, false);
+        toggle(ui, w, 322., "窗口传送", &mut options.enabled);
         const LIMITS: [(u8, &str); wire::MAX_WINDOWS] =
             [(1, "1"), (2, "2"), (3, "3"), (4, "4"), (5, "5"), (6, "6")];
-        row(ui, w, 360., "每个方向的窗口上限", Icon::Layers, true);
+        row(ui, w, 368., "每个方向的窗口上限", Icon::Layers, true);
         choices(
             ui,
             w,
-            360.,
+            368.,
             "每个方向的窗口上限",
             &mut options.limit,
             &LIMITS,
         );
-        row(ui, w, 412., "画面帧率上限", Icon::Speed, true);
+        row(ui, w, 415., "画面帧率上限", Icon::Speed, true);
         choices(
             ui,
             w,
-            412.,
+            415.,
             "画面帧率上限",
             &mut options.fps,
             &[(30, "30 fps"), (45, "45 fps"), (60, "60 fps")],
@@ -207,20 +232,8 @@ impl App {
             }
             ui.ctx().request_repaint();
         }
-        if self.share_clipboard != share {
-            self.share_clipboard = share;
-            if let Some(service) = &self.service {
-                service.share_clipboard(share);
-            }
-            if !layout::store("clipboard.json", &share) {
-                self.note("设置未能保存。");
-            }
-        }
-        if options != self.layout.options {
-            self.layout = layout::update(self.layout, self.layout.mac);
-            self.layout.options = options;
-            self.publish_settings();
-        }
+        self.set_sharing(share);
+        self.set_options(options);
     }
 
     pub(super) fn window_page(&self, ui: &mut Ui, w: f32, h: f32) {

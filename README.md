@@ -1,131 +1,75 @@
-# Macdows 0.6.1 预览版
+<p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-Windows 和 Mac 各打开一个客户端。配对后把鼠标移过相邻边缘就能操作另一台电脑，按住应用标题栏可以连窗口一起拖过去。应用、文件和进程继续留在原电脑。
+<p align="center">
+  <img src="docs/media/walkthrough.gif" width="100%" alt="Macdows demo. A window travels from Windows to macOS, accepts text, shares a selection with Windows, and returns." />
+</p>
 
-## 从旧版升级
+<p align="center">
+  <strong>Windows x64 &nbsp; × &nbsp; macOS 14+ on Apple silicon</strong><br>
+  Preview 0.7.0 &nbsp; · &nbsp; Build 31 &nbsp; · &nbsp; Rust, Win32 and AppKit
+</p>
+<p align="center">
+  <a href="#get-started">Get started</a> &nbsp; · &nbsp;
+  <a href="#everyday-controls">Controls</a> &nbsp; · &nbsp;
+  <a href="#virtual-displays">Virtual displays</a> &nbsp; · &nbsp;
+  <a href="apps/macdows/ARCHITECTURE.md">Architecture</a> &nbsp; · &nbsp;
+  <a href="README.zh-CN.md">中文说明</a>
+</p>
 
-Windows 和 Mac 请同步更新到 0.6.1（第 30 版）。Windows 主窗口优先使用 DirectX 12，减少空闲时的重复重绘，改善偶发的整窗闪白或闪黑。请先取回窗口并退出两端旧版，从原安装位置打开新版。两端版本号和构建号应当一致。原来的屏幕排列会保留。
+# Macdows
 
-## 设置与窗口管理
+Drag a Windows app onto your Mac and keep working with the trackpad. Drag a Mac app back and type with your Windows keyboard. Each app keeps running on its original computer. Macdows streams the window over your local network and sends your input back to it.
 
-- 右上角「设置」在连接前后都可以用。语言默认跟随本机系统，中文系统显示简体中文，其他系统显示英文。可以单独在任一端选择「简体中文」或「English」，立即切换并记住选择。系统授权对话框的语言由操作系统决定。
-- 每个方向默认同时传送 3 个窗口，可以在 1 到 6 之间调整。最小化的窗口仍计入数量。调低上限或关闭「窗口传送」会保留现有窗口，只限制新传送。此时仍可共享键鼠和剪贴板。
-- 帧率上限可选 30、45、60 fps，默认 60。多窗口同时播放视频会增加处理器和网络负担，可以调低帧率。两台电脑同步窗口传送开关、数量上限、帧率和屏幕排列。连接前两端分别改动时，以较新的设置为准。
-- 有多个跨屏窗口时点「窗口管理」。按方向、编号和标题找到对应窗口，就能单独取回或送回。在接收端可以显示、恢复或最大化该窗口。「恢复默认设置」重置本机语言、剪贴板开关和传送偏好，并保留屏幕排列。
+The animation above is an illustrated walkthrough using fictional documents.
 
-Mac 首次改用固定签名或更换签名身份时，可能需要重新授权。客户端只显示缺少的权限，已显示「已就绪」时无需操作。如果系统开关已打开，退出重开仍未生效，在对应权限列表选中旧版 Macdows，点减号移除，再从当前客户端重新申请。详情见 [Apple 关于代码身份与隐私授权的说明](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/)。
+## Get started
 
-## 剪贴板共享
+**This repository is a source preview.** [Download the source](https://github.com/Dryzk/macdows/archive/refs/heads/main.zip) or clone it on both computers. Build the same revision on each machine with a current stable Rust toolchain.
 
-两端默认开启。确认配对后在一台电脑复制，在另一台电脑直接粘贴。支持纯文字、表情、多行文本和静态图片。Windows 可用 Win + Shift + S 截图，Mac 可用 Control + Shift + ⌘ + 4 把截图复制到剪贴板。把图片文件选中后复制属于文件操作，请在应用里选择「复制图像」。
+| Computer | Also install | Run from the repository root | Output |
+| --- | --- | --- | --- |
+| Windows x64 | MSVC C++ tools and Windows SDK | `.\packaging\windows.ps1` in PowerShell | `dist/Macdows.exe` |
+| Apple silicon Mac | Xcode Command Line Tools | `bash packaging/macos.sh` | `dist/Macdows-macOS-arm64.zip` |
 
-- 在任一端点右上角「设置」或底栏剪贴板状态，关闭「剪贴板共享」就会停止两个方向的同步。开关保存在本机。只有两端都开启才会同步。
-- 只处理开启后新复制的内容。断开、重新配对或重新开启不会补发旧内容。收到新内容会替换本机剪贴板，断开不会清空电脑上已有的内容。
-- 不同步文件、富文本格式和剪贴板历史。单条 UTF-8 文字上限为 1 MiB，图片每边最多 8192 像素，总量最多 16,777,216 像素，传输包最多 20 MiB。大图转换和传输需要时间。
-- 复制密码、验证码等敏感信息前请先关闭共享。应用会跳过带有已识别保密标记的项目，普通文本可能没有标记。Macdows 不把剪贴板内容写入日志或设置文件。系统和其他应用仍可能保留剪贴板历史。
+1. **Open both clients** on a trusted LAN. Unzip the Mac app and move it to Applications. Grant Local Network and Accessibility when prompted. Screen Recording is needed to send Mac windows.
+2. **Arrange the screens.** Choose where the Mac sits relative to Windows. Both clients use the same arrangement.
+3. **Pair from Windows.** Select the discovered Mac or enter the address shown on the Mac. Compare all four code groups on both screens. Approve only if they match and you trust the other device.
+4. **Try a blank window.** Drag its title bar through the shared edge and let go. Click inside, type, then drag it back. Move the pointer back across the edge or press **Esc** to regain local control.
 
-## 第一次连接
+> Both computers can send input after pairing. Clipboard sharing starts on by default. Turn it off on either device before copying passwords or other sensitive material.
 
-1. Windows 双击 `dist/Macdows.exe`。Mac 打开 `~/Applications/Macdows.app`。若使用压缩包，请先解压，再把应用移入「应用程序」。日常使用无需 SSH、Git、Rust 或单独安装服务。
-2. 两台电脑接入同一个受信任的局域网。Mac 按系统提示允许本地网络。在 Macdows 里点「允许辅助功能」，以便接收键鼠操作。要把 Mac 的应用拖到 Windows，还需点「允许录制屏幕」。在「系统设置 → 隐私与安全性」核对应用并授权，按系统提示退出再打开。
-3. Windows 会自动发现 Mac。核对地址后点「发起配对」。找不到时，输入 Mac 客户端下方的局域网 IPv4 地址。
-4. 核对两边的四组配对码。仅在两端完全一致且确认是自己的电脑时，才在两边点「配对码一致，允许连接」。配对后双方均可操作对方已登录的桌面，拖向接缝的窗口会开始传输。
-5. Windows 如果检测到空闲的 Zako 虚拟显示适配器，会在本机点确认时请求管理员许可。允许后，本次连接可以临时增加扩展屏。取消系统提示仍可用兼容模式。两端确认后等「正在接入两端的屏幕」消失。
-6. 只需选择 Mac 在 Windows 的左边、右边、上方或下方，默认在右边。任一端修改后都会同步并记住排列。改变排列会取回已移出的窗口。新连接需要重新确认配对。
+## Everyday controls
 
-## 两块临时扩展屏
+| You want to… | Do this |
+| --- | --- |
+| Keep working with the dashboard closed | Click its **×**. On Windows, left-click the notification icon to reopen or right-click for actions. On macOS, use the overlapping rectangles in the menu bar. |
+| End a session | Choose **Disconnect** to keep the app running, or **Quit Macdows** to exit. Both try to return transferred windows first. |
+| Bring every window home | Choose **Return all windows** from the tray or menu bar. The connection stays open. Closing an individual transferred window asks the original app to close it. |
+| Type in another language | Click the text field. The computer displaying the window handles composition, even with the other computer's keyboard. |
+| Paste a screenshot | Copy with **Win + Shift + S** or **Control + Shift + Command + 4**, then paste on the other computer. Only newly copied plain text and static images sync. |
+| Reduce traffic | In **Settings**, lower the cap from 60 to 45 or 30 fps. Set a limit of 1–6 windows per direction. The default is 3. Lowering it keeps existing windows open. |
 
-例如 Mac 在左、Windows 在右，Windows 在主屏左边接入一块临时屏，Mac 则在主屏右边接入一块。鼠标穿过这条接缝就进入另一台电脑。创建或移除时，系统可能短暂闪动或重排画面。退出或断开连接时先取回原窗口，再释放临时屏。
+Interface language and clipboard consent are local. Screen placement, window transfer, window limits and frame rate are shared. The app follows the system language by default and supports English and Simplified Chinese.
 
-- 用 Windows 键鼠操作移到 Mac 的 Windows 窗口时，Mac 接收按键，处理组词和选字。普通编辑框和浏览器沿用控制条转发。进入资源管理器、系统设置等原生内容区时，Windows 会核对临时屏和原窗口，把实际指针放到对应位置，支持悬停、点击、滚动和拖动。悬停经过另一个窗口不会切换输入框。
-- Mac 负责窗口移动、双击标题栏缩放和边框调整。用 Windows 鼠标单击顶部标签页或右击顶部时，松开后 Windows 会再次核对窗口和点击位置，再交给原应用处理。按住时移开、目标被遮挡或连接断开都会取消待处理的点击。系统菜单打开时控制条会等菜单关闭再恢复焦点。
-- Windows 控制条或移入窗口在前台时，客户端会同时处理鼠标的原始滚轮报告和普通滚轮消息，按方向和距离去重。移入窗口在前台时，程序还会判断本机鼠标近期是否确实移动过，避免一次坐标校正打断触控板。离开前台时恢复原有鼠标注册。
-- 滚动 Mac 桌面时由系统分发事件，用 Windows 鼠标滚动移入 Windows 的 Mac 应用时，客户端会先核对指针下的原窗口，再让 Mac 系统选择相应的滚动区域。遮挡、按住按键拖动或由 Mac 触控板控制时，滚轮事件直接定位到窗口内。小于一个像素的滚动量会在同一目标上短暂累积。Mac 端发送已换算的连续滚动样本，以兼容 [Mos 的滚轮识别规则](https://github.com/Caldis/Mos/blob/35ce46ca26b937ba22c380cfb6e467deecde978e/Mos/ScrollCore/ScrollEvent.swift#L61-L84)。无需安装 Mos，已经安装的也无需修改其配置。
-- Mac 触控板过界后，客户端只在控制 Windows 期间接收鼠标移动、鼠标按键和滚轮事件。正常接管时，指针保持在过界的位置，底部提示条负责接收键盘输入。进入来自 Mac 的窗口时，客户端按原窗口坐标投递悬浮、按下、拖动、松开和滚动事件。Mac 系统指针留在原处，触控板继续控制 Windows 上的位置。控制条失焦时释放之前按下的键，指针仍可以移动。这条监听路径不订阅键盘事件。系统无法建立监听时回退到控制条和坐标采样。
-- 多个 Windows 应用拖到 Mac 后，客户端会尽量让它们在 Windows 临时屏上分开摆放。大窗口放不下时，点选和滚动前会核对目标。遇到未传送的窗口或弹窗挡住目标时，会放弃这次操作，避免点错应用。
-- 用 Mac 触控板点 Windows 移入的窗口时，Windows 会核对临时屏、窗口和命中位置，再将这次输入交给原窗口。用 Windows 鼠标点 Mac 移入的窗口时，Mac 负责相应检查。鼠标短暂借给原应用时，避免两边同时按住鼠标。
-- Windows 客户端不会安装驱动。扩展屏模式当前支持单主屏且已有空闲 [ZakoVDD](https://github.com/qiin2333/zako-vdd/blob/main/tools/vdd_command/README.md) 的电脑。管理员权限只用于同一个 EXE 的本地显示器辅助进程。它不联网、不处理键鼠，不会改动主屏、永久显示设置或其他串流配置。使用时请勿同时启动依赖同一驱动的其他串流。驱动不支持单独移除指定显示器，发现其他虚拟屏时程序会拒绝批量移除。
-- Mac 使用系统的临时软件显示器，依赖未公开的 `CGVirtualDisplay` 接口，系统升级可能改变兼容性。Mac 无需额外驱动。
+## Virtual displays
 
-## 使用方法
+**Windows** · Open **Settings → Virtual display → Check again**. The check reads local adapter and display state without changing your desktop. Macdows can use an existing, idle [ZakoVDD](https://github.com/qiin2333/zako-vdd) adapter with one active screen. Confirm the Windows elevation prompt at pairing time to create a temporary display. Avoid running another stream on that driver concurrently.
 
-- **移动鼠标**。直接穿过相邻边缘。沿原路移回即可返回，也可以按 Esc。两边的鼠标、触控板都能发起跨屏操作。
-- **窗口显示在哪台电脑，就用那台电脑的输入法。** Windows 窗口拖到 Mac 后，用 Windows 键鼠也在 Mac 上组词、选字。Mac 窗口拖到 Windows 后则用 Windows 输入法。点击输入框确定输入位置，移动鼠标不会换输入框。只有确认后的文字和编辑命令会发回原应用。输入法候选框跟随文字插入点，切换输入框后会丢弃上一处的位置。原应用不提供插入点位置时，候选框用最近一次点击位置。切换窗口、最小化或断开连接时，未确认的组词会取消。Windows 鼠标跨到 Mac 后，可在 Windows 底部查看键盘归属。松开鼠标后显示「键盘在 Mac」表示按键发往 Mac，输入语言以 Mac 当前选择为准。若持续显示「键盘在 Windows」，请先关闭弹出的菜单，再点一下输入框。受系统保留快捷键、窗口权限和第三方应用实现影响，部分按键可能不可用。
-- **移动窗口**。按住普通应用标题栏的空白处往相邻边缘拖。Mac 识别到窗口跟随标题栏向接缝移动后，会提前在本机为这个窗口准备采集，窗口到达接缝才开始发送。拖动时两边分别显示对应的部分。指针过界后松手，目标端会显示无额外边框的窗口。反向拖动标题栏可以取回。
-- **关闭和送回**。点窗口上的叉，原应用会收到正常的关闭请求。如果应用要求保存或者拒绝关闭，窗口会继续留在当前屏幕。遇到看不见的确认框，可在 Macdows 点「送回窗口」回到原电脑处理。只想把窗口移回去时，直接拖回或点「送回窗口」。
-- **调整尺寸**。拖动窗口边缘或角落，原应用会按所在显示器的缩放比例跟随调整。松手后再核对实际尺寸。应用有最小尺寸、固定宽高比或拒绝调整时，客户端按原应用允许的大小显示。双击标题栏空白处，或在接收端的 Macdows 里点「最大化」「还原大小」。
-- **最小化和恢复**。最小化会同时收起原窗口并暂停采集。把 Edge 送到 Mac 后最小化，在 Windows 任务栏点这个窗口即可恢复到 Mac，保留之前的位置、大小和最大化状态。任务栏有多个同组窗口时，请选对应的缩略图。也可以在 Macdows 点「恢复窗口」或「最大化」。 关闭、取回或送回窗口后，本次传送结束。下次拖过来的窗口从屏幕边缘进入，不沿用上一扇窗口在 Dock 中的状态。
-- **Windows 临时屏上的窗口找回**。有些应用会在上次关闭的位置重新创建窗口。连接期间，Windows 客户端会把完全落在本次临时屏、位置稳定且没有处于传送中的普通窗口移回主屏，并更新下次打开的位置。最小化、隐藏、正在移动或有活动弹窗的窗口暂不处理。若应用拒绝移动，可以点「找回屏外窗口」手动选择。
-- **Mac 临时屏上的窗口找回**。Mac 接入临时屏前会在本机记下主屏普通窗口的编号和位置。如果系统在重连时把已有窗口移到临时屏，或应用把新建窗口放到临时屏，客户端会尝试将它们移回主屏。没有原位置时会尽量居中。只有完全落入 Macdows 临时屏的普通窗口才会被移回。正在传送、最小化、全屏和跨屏拖动中的窗口会保留原样。关闭最后一个标签页导致窗口关闭时，该窗口的传送也会结束。新窗口不会自动发送给对端。断开后不保存这些位置。个别应用拒绝移动时，可以断开连接移除临时屏。
-- **取回和断开**。在源端点「取回窗口」或在接收端点「送回窗口」。正常退出或断开连接会尝试把原窗口放回工作区。Windows 传送期间会从同一个可执行文件为每个移出的窗口启动一个临时恢复进程，主进程异常退出后也会检查原窗口的可见位置和下次还原位置。不安装常驻服务。
-- **找回旧版遗留的屏外窗口**。Windows 上即使没有连接，也能点「找回屏外窗口」。先从任务栏或托盘打开原应用，选择对应的程序和尺寸，再点「移回主屏」。只移动选中的窗口，无需重新启动原应用。
+| Status | What to do |
+| --- | --- |
+| Ready / in use by Macdows | Pair to request a temporary display, or keep working if it is already active. |
+| Busy / multiple screens | Stop the other virtual display session or use a single active screen, then check again. |
+| Missing / inactive / unknown | Keyboards, pointers and the clipboard still work. Windows window transfers fall back to compatibility mode. Some apps reject background input. |
 
-## 工作方式和限制
+Macdows does not install a driver, require Sunshine or change certificate trust. Review the upstream driver's signing and installation requirements before deciding to use it. **Mac** creates a temporary software display without an extra driver. Some macOS display and input APIs are private and may change with OS updates.
 
-- 当前支持 Windows x64 和 Apple 芯片 Mac，macOS 14 起。两台电脑各使用主屏，每台同时最多移出 6 个窗口。两端版本不匹配时无法配对。
-- Windows 通过系统窗口捕获和目标窗口绘制取得画面，Mac 使用 ScreenCaptureKit。原窗口收到首帧显示确认后才完成移交。两端会尽量把同进程中归属于原窗口的右键菜单显示在窗口内。菜单本身大于窗口时，部分选项可能被裁剪。独立进程的菜单、自绘菜单和对话框可能无法显示。部分游戏、提权应用、受保护画面和独占全屏窗口仍不适用。
-- 键鼠与画面分别走两条加密 TCP 连接，使用同一个监听端口，配对码同时绑定两条连接。移动、悬停和滚轮用紧凑的二进制消息，与按键和点击按顺序发送。剪贴板数据和窗口画面复用加密的媒体连接。剪贴板独立分片、确认和限流。画面按 32 KiB 分片传输，同时最多有两帧等待确认。接收端解码确认变慢时，发送端会降低高细节动态图的预览质量。
-- 图像按实际像素采集，单边至多 4096 像素，总量至多 4096 × 2160 像素。文字和小区域优先无损传输。滚动时可以直接复用上一帧中像素完全相同的行。画面静止约 0.2 秒且传输队列清空后，开始按原尺寸分块补回无损像素。若源应用只提供低分辨率画面，放到 Retina 屏时清晰度仍受源像素限制。帧率随网络和重绘开销变化。暂不支持跨机音频或文件拖放。
-- Windows 兼容模式会把原窗口暂放在屏幕以外，使用窗口消息和控件接口。部分应用会拒绝后台输入。Mac 的窗口内事件投递使用原窗口编号和未公开的 `CGEventSetWindowLocation` 接口。系统升级后需要复测。部分直接读取系统指针位置的应用可能忽略这种输入。建议优先测试普通可移动窗口。
-- 自动发现使用 UDP 45967，Mac 监听 TCP 45967。配对码由当次 Noise 握手生成。只保存显示器排列，Windows 位于 `%LOCALAPPDATA%\Macdows\layout.json`，Mac 位于 `~/Library/Application Support/Macdows/layout.json`。客户端不保存配对密钥、画面或输入记录。
-- 本地开发可使用专用的 Mac 签名证书。公开分发还需要发行签名与公证，Windows 预览版未做发行签名。
+## Privacy and limits
 
-## 开发与检查
+- Discovery uses UDP 45967. The Mac listens for encrypted TCP sessions on the same port. Pairing requires confirmation on both computers for each session. No cloud account is needed.
+- Sharing requires both clipboard switches. Disabled content is never queued for later. Synced content replaces the local clipboard and may remain in OS history. The limits are 1 MiB of UTF-8 text, 16 megapixels and 20 MiB per encoded image.
+- Files, rich text, audio, protected video, privileged windows and exclusive full-screen apps are outside the preview's scope. Separate dialogs and oversized menus may be clipped. If an app appears stuck, return it to its original screen.
+- Keep the Mac app at the same path with the same signing identity across builds. Ad-hoc builds may require new permissions.
 
-两台电脑使用同一份源码。切换电脑前请提交改动，并在另一端同步。
-
-几何计算和边界判断在 `crates/macdows-core`。客户端从 [main.rs](apps/macdows/src/main.rs) 启动，各目录的入口、线程和窗口生命周期见[客户端代码导览](apps/macdows/ARCHITECTURE.md)。
-
-- `app/` 负责启动、配对界面、设备排列和自检。
-- `session/` 处理键鼠归属、切换和输入法。`session/transfer/` 负责拖动、缩放、最小化、关闭和取回。
-- `wire/` 负责发现、配对、连接和流量控制。`media/` 负责图像差分、压缩和解码。
-- `platform/` 统一桌面操作和采集接口。`native/windows/` 和 `native/macos/` 分别实现两套系统的窗口、输入、显示器和渲染逻辑。
-
-Windows 安装 Rust、MSVC 和 Windows SDK，运行 `./packaging/windows.ps1`。Mac 安装 Rust 和 Apple 命令行开发工具，运行 `bash packaging/macos.sh`。构建产物在各自的 `dist` 下。Mac 只保留 `Macdows-macOS-arm64.zip`，打包时会解压验签并清理临时副本。升级时退出旧版，解压后用新版替换原应用。
-
-两端从同一提交打包。构建会校验 Cargo 版本与 `packaging/Info.plist`，Windows 文件属性与 Mac 应用信息使用同一版本和构建号。Mac 优先使用 `MACDOWS_SIGN_IDENTITY`，其次使用本机 `~/Library/Developer/Macdows/signing-identity` 中的 40 位证书指纹。指纹对应的私钥留在登录钥匙串，在已登录的 Mac 会话中打包。配置失效时打包会报错，只有未配置时才默认使用临时签名。升级时保持同一签名身份和应用标识，详见 [Apple 的签名说明](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac/)。
-
-```sh
-cargo fmt --all --check
-cargo test --release --workspace --all-features --locked
-cargo clippy --release --workspace --all-targets --all-features --locked -- -D warnings
-```
-
-### 无需接入显示器的检查
-
-在 Visual Studio 的 x64 开发者 PowerShell 中运行 `./apps/macdows/examples/desktop/windows-tests.ps1`。`display_model.cpp`、`pointer_model.cpp`、`wheel_model.cpp` 和 `surface_model.cpp` 分别用模拟接口检查显示器、指针、滚轮和接收窗口，不操作桌面。滚轮测试覆盖拆分上报、横纵方向、精度和前台切换。接收窗口测试覆盖移动、最小化、直接最大化和任务栏还原。显示器测试覆盖四个方向、驱动拒绝设置、主屏变化、出现其他虚拟屏以及清理失败时的保护。加上 `-BuildManualWindow` 还会编译 Windows 空白测试窗口，脚本不会打开它。手动运行测试窗口时可加 `--ime-report`，将标准输出重定向到测试日志。报告只记录测试框的点击轮次、焦点所在位置，以及是否收到本机按键、本机组词或跨屏提交，不记录按键值、输入内容和坐标。
-
-Mac 在仓库根目录运行 `sh apps/macdows/examples/desktop/mac-tests.sh`。八个模型分别验证输入法组词与提交、失焦、连续拖动和更换最小化窗口、输入线程反复启停、窗口位置与悬浮、采集尺寸变化、滚轮的窗口编号和局部坐标、重开窗口能否安全回到主屏，以及 Retina 窗口中输入光标闪动时其他区域的清晰度。模型用合成事件和图像，不会接入临时屏或操作桌面上的应用。滚轮模型还会验证序列化和进程内 AppKit 队列。跨进程投递效果另用安装版和空白窗口验证。加上 `--sanitize` 可启用地址和未定义行为检查。
-
-### 单独验证 Windows 右键菜单
-
-在 Windows 桌面执行以下命令。测试会短暂打开两个同进程、完全重叠的空白窗口，分别在其中一个窗口中间和右下角弹出标准菜单。接下来，测试会在白底空窗上打开带透明边距和半透明阴影的菜单，关闭后重启采集并重复一次。测试只统计自建窗口的像素差异、命中和关闭后的恢复结果，不会注入键鼠事件或保存图片。
-
-```powershell
-cargo test --release --locked --all-features -p macdows --bin macdows native::tests::stack_windows:: -- --ignored --skip overlapping_native_windows --skip paired_client_recovers --test-threads=1 --nocapture
-```
-
-### 单独验证 Mac Dock
-
-Macdows 断开连接后，在 Mac 登录桌面的终端运行 `sh apps/macdows/examples/desktop/mac-tests.sh --dock`。这一项会显示短暂的测试窗口并切换焦点，不需要临时屏或配对。窗口 A 最小化、还原，再次最小化后结束传送。窗口 B 随后从拖动状态落下。输出应是 `minimized=2 restored=1 replacement=visible-without-restore`。
-
-### 在两台电脑上检查窗口
-
-1. 在 Windows 打开 `target/Macdows-WindowTest.exe`。在 Mac 工作目录执行 `clang -fobjc-arc apps/macdows/examples/desktop/interactive.m -framework AppKit -o target/md-window-test`，再打开 `target/md-window-test`。这两个可选的空白窗口只统计各自收到的操作，不保存输入内容，均不随客户端安装。
-2. 打开两端客户端，核对配对码、确认连接和排列。检查两端是否显示「临时扩展屏」。如果 Windows 显示「兼容模式」，请单独记录，不能据此判断扩展屏上的原生输入。
-3. 先让普通应用位于 Macdows 前面。用触控板和鼠标分别过界、停留、返回。然后用同一台电脑的鼠标或触控板从标题栏一次拖过接缝，在另一端松手。先用刚才拖动的设备点击蓝色区域，松开后轻移一点，确认指针从刚才的位置继续移动。点标题栏空白处，移回内容区，确认仍在目标屏。再换用接收端本机设备点按钮、右键、拖选、滚动和输入测试文字。检查每次点击只计一次，输入框有插入光标。
-4. 鼠标悬停时蓝色区域应变绿，移开后恢复蓝色。拖动边缘，观察区域内的实际尺寸读数跟着改变。在接收端最小化，直接点「最大化」再点「还原大小」。再次最小化，用 Dock、任务栏或「恢复窗口」还原。用标题栏拖回，换方向重复。最后将空白窗口留在另一端，断开连接，确认窗口回到原主屏、临时屏消失。
-
-请先传送 Windows 文件资源管理器，再传送 Windows 设置。在 Mac 上让两个窗口各露出一部分，先用 Windows 鼠标，再用 Mac 触控板交替悬停、单击和滚动两边的内容区。在资源管理器空白位置右击，检查菜单是否在 Mac 对应的窗口内，菜单边缘应保留阴影，移到菜单项应显示高亮。单击空白处关闭菜单后应能继续操作另一个窗口。交替测试移入后立即右击、停住再右击和按住一秒后松开。检查菜单和指针都留在对应窗口，随后试一次正常跨屏返回。点入搜索框后让光标闪几次，确认其他文字没有随之闪烁或变模糊。
-
-配对后的多窗口回归测试需要两端均已连接，Windows 使用本次会话创建的临时屏，且没有正在传送的窗口。运行以下命令只会创建测试用空白窗口，检查重叠时的命中、未传送窗口的遮挡保护，以及受保护的原窗口和同进程新窗口的找回结果。主屏会短暂出现空白窗口。不要同时操作测试窗口。
-
-```powershell
-cargo test --release --locked -p macdows --bin macdows --features desktop-test native::tests::stack_windows:: -- --ignored --skip native_menu_visible_in_own_capture --skip transparent_menu_edges --nocapture --test-threads=1
-```
-
-独立的扩展屏检查请与配对测试分开进行。先取回窗口并断开两端连接。`display_probe.cpp` 默认只读，以 `--temporary-left` 启动才会请求管理员许可，短暂接入 Windows 左侧扩展屏，检查自建测试窗口后移除。Mac 安装版以 `--diagnostics` 启动可读取权限状态，以 `--self-test` 启动仅测试自己创建的临时编辑器。传送前先模拟系统在重连时把窗口移到临时屏，检查 `reconnect_on_aux=true` 和 `reconnect_returned=true`。在空白编辑器里的插入点应随输入和换行移动，检查 `caret_empty=true advances=true newline=true chinese=true`。窗口内点击、拖动和右键自检应显示 `roundtrip_mask=31`、`exact=true`、`pointer_stationary=true`。滚轮自检分别在点击后、悬停时和桌面路径检查方向、净移动量和绝对移动量。一格滚轮对应 40 个逻辑点。`observed_ms` 包含编辑器处理和自检轮询时间。分栏和菜单测试应显示 `split_right=true split_left=true popup=true selected_second=true dismissed=true`。最后，编辑器在临时屏关闭并重建窗口，`original_protected`、`replacement_on_aux`、`replacement_returned` 和 `same_display` 都应为 `true`。
-
-排查触控板过界后弹回或滚轮无响应时，先退出 Macdows。Mac 用 `open --stderr "$HOME/Library/Logs/Macdows-routing.log" "$HOME/Applications/Macdows.app" --args --routing-check` 启动。Windows 可在仓库根目录的 PowerShell 中用 `Start-Process -FilePath .\dist\Macdows.exe -ArgumentList '--routing-check' -RedirectStandardError .\target\routing.log` 启动。诊断行以 `route` 开头，包含控制权变更原因、滚动经过的路径与相对时间，不记录坐标、按键、滚动方向和距离、画面或应用名称。按正常方式重开即可停止诊断。排查后可删除该日志。
-
-局域网合成画面测试使用独立的 45969 端口。两端先用相同参数编译测试程序。先在 Mac 执行 `cargo test --release lan_roundtrip -- --ignored --nocapture`，Windows 把环境变量 `MACDOWS_TEST_IP` 设为 Mac 的局域网地址，再执行相同命令。两端都设置 `MACDOWS_TEST_RETINA=1` 可测 2940 × 1912，设置 `MACDOWS_TEST_COMPLEX=1` 可测复杂动态图。比较时两端使用相同的合成画面参数。这项测试报告移动和两种滚轮消息的往返时间、平均编码帧大小以及解码帧数，不包括实际输入设备和最终显示延迟。原生窗口集成测试代码在 `apps/macdows/examples`，需要显式启用 `desktop-test` 功能，发行包不包含双机测试入口。
+[Build and test notes](docs/DEVELOPMENT.md) · [Client architecture](apps/macdows/ARCHITECTURE.md) · [Report a problem](https://github.com/Dryzk/macdows/issues)

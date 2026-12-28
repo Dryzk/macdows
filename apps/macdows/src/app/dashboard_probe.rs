@@ -126,32 +126,7 @@ pub(super) fn run() -> std::process::ExitCode {
                 observer.done.store(true, Ordering::Relaxed);
                 ctx.request_repaint();
             });
-            let app = App {
-                page: Page::Home,
-                language: Language::System,
-                share_clipboard: true,
-                missing: None,
-                discovery: std::sync::mpsc::channel().1,
-                found: vec![],
-                addr: String::new(),
-                local: "192.0.2.10".into(),
-                incoming: None,
-                pending: None,
-                link: None,
-                msg: String::new(),
-                notice: Instant::now(),
-                service: None,
-                extension: extension::ScreenLease::new(),
-                status: None,
-                layout: Layout {
-                    mac: Edge::Left,
-                    options: Default::default(),
-                    revision: 0,
-                },
-                access: true,
-                screen: true,
-                checked: Instant::now(),
-            };
+            let app = super::tray_probe::fixture();
             Ok(Box::new(TestPanel { app, state: panel }))
         }),
     )

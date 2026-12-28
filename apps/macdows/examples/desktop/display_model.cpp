@@ -216,8 +216,17 @@ LONG apply(UINT32 count, DISPLAYCONFIG_PATH_INFO *paths, UINT32 n, DISPLAYCONFIG
     return ERROR_SUCCESS;
 }
 
-CONFIGRET noInterface() {
-    return CR_FAILURE;
+bool installed = true;
+CONFIGRET interfaceSize(ULONG *size, const GUID *, const wchar_t *, ULONG) {
+    *size = installed ? 3 : 1;
+    return CR_SUCCESS;
+}
+
+CONFIGRET interfaceList(const GUID *, const wchar_t *, wchar_t *path, ULONG size, ULONG) {
+    assert(installed && size == 3);
+    path[0] = L'X';
+    path[1] = path[2] = 0;
+    return CR_SUCCESS;
 }
 
 BOOL noLaunch() {
@@ -240,8 +249,8 @@ void noCursor(int, int) {
 
 #define CM_Get_Device_ID_List_SizeW fake::idLength
 #define CM_Get_Device_ID_ListW fake::idList
-#define CM_Get_Device_Interface_List_SizeW(...) fake::noInterface()
-#define CM_Get_Device_Interface_ListW(...) fake::noInterface()
+#define CM_Get_Device_Interface_List_SizeW fake::interfaceSize
+#define CM_Get_Device_Interface_ListW fake::interfaceList
 #define EnumDisplayMonitors fake::enumerate
 #define GetMonitorInfoW fake::info
 #define EnumDisplayDevicesW fake::display
@@ -262,6 +271,18 @@ void noCursor(int, int) {
 int main() {
     using fake::Mode;
     using fake::world;
+    fake::installed = false;
+    assert(md_display_state() == 0);
+    fake::installed = true;
+    assert(md_display_state() == 1);
+    world.other = true;
+    assert(md_display_state() == 3);
+    world.listed = 1;
+    assert(md_display_state() == 2);
+    world.present = false;
+    assert(md_display_state() == -1);
+    assert(!world.creates && !world.destroys && !world.changes && !world.moves);
+    fake::installed = false;
     for (int edge : {MD_WEST, MD_EAST, MD_NORTH, MD_SOUTH}) {
         for (auto mode : {Mode::Normal, Mode::RequireSeparateOrigin, Mode::IgnoreOrigin, Mode::Reject,
                           Mode::NoResolution}) {

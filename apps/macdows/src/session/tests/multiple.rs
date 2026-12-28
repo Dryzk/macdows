@@ -18,6 +18,22 @@ fn two(mac: bool) -> (Pair, u64, u64) {
 }
 
 #[test]
+fn tray_returns_all_windows_without_ending_the_session() {
+    for mac in [false, true] {
+        for sender in [false, true] {
+            let (mut p, _, _) = two(mac);
+            if sender {
+                p.a.command(Command::ReturnAll);
+            } else {
+                p.b.command(Command::ReturnAll);
+            }
+            p.until(|p| p.a.window_list().is_empty() && p.b.window_list().is_empty());
+            assert!(p.a.ready() && p.b.ready());
+        }
+    }
+}
+
+#[test]
 fn an_early_frame_survives_a_sibling_visit_before_the_first_placement() {
     for mac in [false, true] {
         let mut p = Pair::new(mac, Edge::Right);

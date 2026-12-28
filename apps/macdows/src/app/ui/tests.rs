@@ -21,6 +21,7 @@ fn dashboard() -> App {
         })
         .collect();
     App {
+        tray: None,
         share_clipboard: true,
         #[cfg(windows)]
         missing: None,
@@ -38,7 +39,7 @@ fn dashboard() -> App {
         msg: String::new(),
         notice: Instant::now(),
         service: None,
-        status: Some(status),
+        status: Some(status.into()),
         layout,
         access: false,
         screen: false,
@@ -92,6 +93,10 @@ fn translated_labels_fit_at_minimum_size() {
         lang.apply();
         for (page, expected) in [
             (Page::Home, "设置"),
+            #[cfg(windows)]
+            (Page::Settings, "虚拟显示器"),
+            #[cfg(windows)]
+            (Page::Settings, "重新检测"),
             (Page::Settings, "剪贴板共享"),
             (Page::Settings, "画面帧率上限"),
             (Page::Windows, "窗口管理"),

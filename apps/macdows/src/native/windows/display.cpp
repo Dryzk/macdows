@@ -207,8 +207,21 @@ bool arrange(Layout &s, int side, int width, int height) {
 }
 } // namespace
 
-extern "C" int md_display_supported() {
-    return hasDriver();
+// The status row must never open the control device or attach a screen.
+// The caller probes the PnP adapter separately if no interface is enabled.
+extern "C" int md_display_state() {
+    std::vector<WCHAR> path;
+    const int result = Lease::interfacePath(path);
+    if (result == 12)
+        return 0;
+    if (result)
+        return -1;
+    const auto layout = read();
+    if (!layout.valid)
+        return -1;
+    if (layout.present || layout.zako)
+        return 2;
+    return standalone(layout) ? 1 : 3;
 }
 
 extern "C" void md_lease_stop() {

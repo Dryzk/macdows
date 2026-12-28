@@ -7,6 +7,9 @@ mod dashboard_probe;
 mod extension;
 mod language;
 mod layout;
+mod tray;
+#[cfg(feature = "desktop-test")]
+mod tray_probe;
 use language::Language;
 #[cfg(target_os = "macos")]
 mod self_test;
@@ -29,6 +32,10 @@ const PEER: &str = if MAC { "Windows" } else { "Mac" };
 
 pub fn run() -> std::process::ExitCode {
     if let Some(arg) = std::env::args_os().nth(1) {
+        #[cfg(feature = "desktop-test")]
+        if arg == "--tray-probe" {
+            return tray_probe::run();
+        }
         #[cfg(all(windows, feature = "desktop-test"))]
         if arg == "--dashboard-probe" {
             return dashboard_probe::run();
@@ -42,6 +49,8 @@ pub fn run() -> std::process::ExitCode {
             return recovery::run_guard();
         }
         if arg == "--diagnostics" {
+            #[cfg(windows)]
+            println!("ZakoVDD: {:?}", extension::Adapter::detect());
             println!(
                 "Macdows {} build={} unlocked={} accessibility={} capture={}",
                 env!("CARGO_PKG_VERSION"),
@@ -59,6 +68,10 @@ pub fn run() -> std::process::ExitCode {
         if arg == "map-edge" {
             return cli::run();
         }
+    }
+    #[cfg(windows)]
+    if tray::reopen() {
+        return std::process::ExitCode::SUCCESS;
     }
     match launch() {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -105,7 +118,10 @@ fn launch() -> eframe::Result {
             options,
             Box::new(|cc| {
                 ui::style(&cc.egui_ctx);
-                Ok(Box::new(App::new(cc.egui_ctx.clone())))
+                let mut app = App::new(cc.egui_ctx.clone());
+                app.tray = tray::Tray::install(cc);
+                app.refresh_menu();
+                Ok(Box::new(app))
             }),
         )
     };
@@ -131,6 +147,7 @@ enum Page {
 }
 
 struct App {
+    tray: Option<tray::Tray>,
     share_clipboard: bool,
     page: Page,
     language: Language,
@@ -148,7 +165,7 @@ struct App {
     service: Option<Service>,
     #[cfg(windows)]
     extension: extension::ScreenLease,
-    status: Option<Status>,
+    status: Option<std::sync::Arc<Status>>,
     layout: Layout,
     access: bool,
     screen: bool,
@@ -159,13 +176,15 @@ impl App {
     fn new(ctx: egui::Context) -> Self {
         let mut msg = String::new();
         let incoming = if MAC {
-            wire::listen()
+            let wake = ctx.clone();
+            wire::listen(move || wake.request_repaint())
                 .map_err(|_| msg = "端口不可用，检查是否已经打开 Macdows。".into())
                 .ok()
         } else {
             None
         };
         Self {
+            tray: None,
             #[cfg(windows)]
             missing: None,
             page: Page::Home,
@@ -218,7 +237,7 @@ impl App {
         };
         let wake = ctx.clone();
         let service = Service::start(link, self.layout, self.share_clipboard, move || {
-            wake.request_repaint()
+            tray::wake(&wake)
         });
         self.status = service.snapshot();
         self.service = Some(service);
@@ -246,7 +265,30 @@ impl App {
         self.command(Command::Layout(self.layout));
     }
 
+    fn set_sharing(&mut self, share: bool) {
+        if self.share_clipboard == share {
+            return;
+        }
+        self.share_clipboard = share;
+        if let Some(service) = &self.service {
+            service.share_clipboard(share);
+        }
+        if !layout::store("clipboard.json", &share) {
+            self.note("设置未能保存。");
+        }
+    }
+
+    fn set_options(&mut self, options: wire::TransferOptions) {
+        if options != self.layout.options {
+            self.layout = layout::update(self.layout, self.layout.mac);
+            self.layout.options = options;
+            self.publish_settings();
+        }
+    }
+
     fn connect(&mut self) {
+        #[cfg(windows)]
+        self.extension.refresh();
         if let Ok(ip) = self.addr.trim().parse::<Ipv4Addr>()
             && wire::lan(ip)
         {
@@ -255,6 +297,12 @@ impl App {
         } else {
             self.note("请输入 Mac 显示的局域网 IPv4 地址。");
         }
+    }
+
+    fn open_settings(&mut self) {
+        #[cfg(windows)]
+        self.extension.refresh();
+        self.page = Page::Settings;
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -292,6 +340,7 @@ impl App {
                     self.page = Page::Home;
                     self.link = Some(link);
                     self.msg.clear();
+                    self.reveal();
                     ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(
                         egui::UserAttentionType::Informational,
                     ));
@@ -341,23 +390,32 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
+        if !self.handle_menu(ctx) {
+            self.refresh_menu();
+            if self.pending.is_some() || self.link.is_some() {
+                #[cfg(windows)]
+                unsafe {
+                    tray::md_tray_pairing_tick()
+                };
+                #[cfg(target_os = "macos")]
+                ctx.request_repaint_after(Duration::from_millis(85));
+            }
+            return;
+        }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.page = Page::Home;
             self.command(Command::Local);
         }
         self.draw(ctx);
+        self.refresh_menu();
         // Windows discovery and the session worker wake the dashboard when
         // their visible state changes. egui schedules its own caret and hover.
         if self.link.is_some() || self.pending.is_some() {
             ctx.request_repaint_after(Duration::from_millis(85));
         } else if MAC {
-            // The Mac listener accepts incoming pair requests. Permissions
-            // may also change while System Settings is in front.
-            ctx.request_repaint_after(Duration::from_millis(if self.paired() {
-                2000
-            } else {
-                320
-            }));
+            // The Mac listener wakes us on a pairing request. Poll permission
+            // changes only while the dashboard is visible.
+            ctx.request_repaint_after(Duration::from_secs(2));
         }
         if !self.msg.is_empty() {
             let remaining = Duration::from_secs(8).saturating_sub(self.notice.elapsed());

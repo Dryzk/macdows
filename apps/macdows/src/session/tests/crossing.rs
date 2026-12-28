@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn only_a_stationary_local_pointer_away_from_the_edge_can_back_off() {
+    for mac in [true, false] {
+        let mut p = Pair::new(mac, Edge::Right);
+        let idle = Instant::now() - Duration::from_secs(1);
+        let interior = p.at(180);
+        p.a.still_pointer = Some((p.at(1), idle));
+        assert!(!p.a.idle_pointer());
+        p.a.still_pointer = Some((interior, idle));
+        assert!(p.a.idle_pointer());
+        p.a.d.hardware = p.at(150);
+        p.a.local();
+        assert!(!p.a.idle_pointer());
+        p.a.still_pointer = Some((p.a.d.hardware, idle));
+        p.a.d.buttons = 1;
+        p.a.local();
+        assert!(!p.a.idle_pointer());
+    }
+}
+
+#[test]
 fn immediate_crossings_and_reversals_both_devices_all_edges() {
     for mac in [false, true] {
         for edge in Edge::ALL {

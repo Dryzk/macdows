@@ -152,9 +152,13 @@ fn repeated_announcements_do_not_wake_a_static_dashboard() {
     assert!(list.changed(&NetworkChange::Local("192.0.2.3".into())));
 }
 
-pub fn listen() -> io::Result<Receiver<std::result::Result<Link, String>>> {
+pub fn listen(
+    wake: impl Fn() + Send + 'static,
+) -> io::Result<Receiver<std::result::Result<Link, String>>> {
     let sock = TcpListener::bind(("0.0.0.0", PORT))?;
-    let (tx, rx) = mpsc::sync_channel(0);
+    // Queue before waking the UI. A rendezvous channel cannot wake a
+    // dashboard that has stopped rendering while in the menu bar.
+    let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
         for stream in sock.incoming().flatten() {
             let Ok(SocketAddr::V4(peer)) = stream.peer_addr() else {
@@ -168,6 +172,7 @@ pub fn listen() -> io::Result<Receiver<std::result::Result<Link, String>>> {
             if tx.send(result).is_err() {
                 break;
             }
+            wake();
         }
     });
     Ok(rx)

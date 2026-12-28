@@ -3,6 +3,22 @@
 use super::*;
 
 impl<D: Desktop> Session<D> {
+    // Incoming traffic and menu commands unpark the worker immediately.
+    // Back off only for a stationary local pointer away from the seam.
+    pub(super) fn idle_pointer(&self) -> bool {
+        matches!(self.role, Role::Local)
+            && self.out.is_none()
+            && self.view.is_none()
+            && self.probe.is_none()
+            && self.hand.is_none()
+            && self.gesture.is_none()
+            && self.pending_return.is_none()
+            && self.still_pointer.is_some_and(|(at, since)| {
+                self.edge().depth(at, self.here.screen) > self.here.screen.px(48)
+                    && since.elapsed() >= Duration::from_millis(450)
+            })
+    }
+
     pub(super) fn local(&mut self) {
         // A short-lived native click on a transferred source cannot also
         // initiate a crossing back to the viewer.
@@ -10,6 +26,11 @@ impl<D: Desktop> Session<D> {
             return;
         }
         let (raw, buttons) = self.d.sample();
+        if buttons != 0 {
+            self.still_pointer = None;
+        } else if self.still_pointer.is_none_or(|(at, _)| at != raw) {
+            self.still_pointer = Some((raw, Instant::now()));
+        }
         if let Some((edge_point, sent)) = self.exit_move {
             if buttons != 0 || sent.elapsed() > Duration::from_millis(60) {
                 self.exit_move = None;

@@ -55,6 +55,7 @@ pub enum Command {
     Layout(Layout),
     Window(u64, WindowAction),
     Local,
+    ReturnAll,
     Stop,
 }
 
@@ -66,7 +67,7 @@ pub enum WindowAction {
     Return,
 }
 
-type SharedStatus = Arc<Mutex<Option<Status>>>;
+type SharedStatus = Arc<Mutex<Option<Arc<Status>>>>;
 
 // A worker can exit while the dashboard is asleep. Publish disconnection
 // before waking the UI, even if the worker thread has not returned yet.
@@ -78,10 +79,10 @@ struct Reporter<F: Fn()> {
 impl<F: Fn()> Reporter<F> {
     fn publish(&self, value: Option<Status>) {
         let mut current = self.status.lock().unwrap();
-        if *current == value {
+        if current.as_deref() == value.as_ref() {
             return;
         }
-        *current = value;
+        *current = value.map(Arc::new);
         drop(current);
         (self.wake)();
     }
@@ -111,7 +112,7 @@ impl Service {
         let clipboard = link.clipboard();
         clipboard.enable(share);
         let notices = crate::clipboard::start(clipboard.clone());
-        let status = Arc::new(Mutex::new(Some(Status::new(layout))));
+        let status = Arc::new(Mutex::new(Some(Arc::new(Status::new(layout)))));
         let (tx, rx) = mpsc::channel();
         let state = status.clone();
         let worker = thread::spawn(move || {
@@ -157,6 +158,8 @@ impl Service {
                         || session.view.is_some()
                     {
                         Duration::from_micros(2000)
+                    } else if session.idle_pointer() {
+                        Duration::from_millis(8)
                     } else {
                         Duration::from_micros(3400)
                     }
@@ -176,7 +179,7 @@ impl Service {
         }
     }
 
-    pub fn snapshot(&self) -> Option<Status> {
+    pub fn snapshot(&self) -> Option<Arc<Status>> {
         self.status.lock().ok()?.clone()
     }
 
@@ -185,7 +188,11 @@ impl Service {
     }
 
     pub fn send(&self, cmd: Command) {
-        let _ = self.tx.send(cmd);
+        if self.tx.send(cmd).is_ok()
+            && let Some(worker) = &self.worker
+        {
+            worker.thread().unpark();
+        }
     }
 }
 
@@ -209,7 +216,7 @@ fn only_changed_status_and_disconnect_wake_the_dashboard() {
         revision: 0,
     });
     let count = Cell::new(0);
-    let shared = Arc::new(Mutex::new(Some(value.clone())));
+    let shared = Arc::new(Mutex::new(Some(Arc::new(value.clone()))));
     let reporter = Reporter {
         status: shared.clone(),
         wake: || {

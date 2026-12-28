@@ -108,6 +108,7 @@ END
         "surface",
         "display",
         "self_test",
+        "tray",
     ] {
         let src = format!("src/native/macos/{name}.m");
         let obj = format!("{out}/{name}.o");
@@ -167,6 +168,8 @@ fn native_windows() {
         ("desktop", "desktop"),
         ("surface", "surface"),
         ("display", "extension"),
+        ("adapter", "adapter_probe"),
+        ("tray", "macdows_tray"),
     ] {
         let src = format!("src/native/windows/{file}.cpp");
         println!("cargo:rerun-if-changed={src}");
@@ -200,6 +203,7 @@ fn native_windows() {
         "oleacc",
         "cfgmgr32",
         "shell32",
+        "comctl32",
     ] {
         println!("cargo:rustc-link-lib={lib}");
     }

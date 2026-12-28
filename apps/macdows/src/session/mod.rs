@@ -165,6 +165,7 @@ pub(crate) struct Session<D: Desktop> {
     peer_ready: Option<Layout>,
     waiting: Instant,
     last_buttons: u8,
+    still_pointer: Option<(Point, Instant)>,
     seam_release: Option<(Point, Instant)>,
     pending_return: Option<(u64, Instant)>,
     // The final posted Quartz move may reach the edge after the session
@@ -192,6 +193,7 @@ impl<D: Desktop> Session<D> {
         link.video.set_fps(layout.options.fps);
         let session = Self {
             last_buttons: d.sample().1,
+            still_pointer: None,
             seam_release: None,
             d,
             link,
@@ -311,6 +313,7 @@ impl<D: Desktop> Session<D> {
                 }
             }
             Command::Local => self.stop_motion(true),
+            Command::ReturnAll => self.reset(),
             Command::Stop => {}
         }
     }
@@ -382,8 +385,12 @@ impl<D: Desktop> Session<D> {
         }
         match self.role {
             Role::Local => self.local(),
-            Role::Drive(driver) => self.drive(driver),
+            Role::Drive(driver) => {
+                self.still_pointer = None;
+                self.drive(driver)
+            }
             Role::Guest(mut guest) => {
+                self.still_pointer = None;
                 self.flush_keys(&mut guest);
                 self.role = Role::Guest(guest);
                 self.receiving(guest);

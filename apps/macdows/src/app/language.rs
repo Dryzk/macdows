@@ -91,6 +91,15 @@ fn translate(label: &str) -> &str {
         "没有发现可找回的屏外窗口。" => "No offscreen windows found.",
         "移回主屏" => "Move to main display",
         "刷新" => "Refresh",
+        "虚拟显示器" => "Virtual display",
+        "重新检测" => "Check again",
+        "未检测到 ZakoVDD" => "ZakoVDD not detected",
+        "ZakoVDD 已安装，未启用" => "ZakoVDD installed · Inactive",
+        "ZakoVDD 已安装，可用" => "ZakoVDD installed · Ready",
+        "ZakoVDD 已安装，已占用" => "ZakoVDD installed · Busy",
+        "已安装，需要单屏" => "Installed · Use one screen",
+        "无法确认驱动状态" => "Could not check driver",
+        "Macdows 正在使用 ZakoVDD" => "ZakoVDD in use by Macdows",
         "关闭" => "Close",
         "已请求把窗口移回主屏，请检查原应用。" => {
             "Check the original window on the main display."

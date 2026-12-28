@@ -160,7 +160,11 @@ fn lan_roundtrip() {
     eprintln!("local {}", local_ip());
     let timeout = Duration::from_secs(22);
     let mut link = if cfg!(target_os = "macos") {
-        listen().unwrap().recv_timeout(timeout).unwrap().unwrap()
+        listen(|| {})
+            .unwrap()
+            .recv_timeout(timeout)
+            .unwrap()
+            .unwrap()
     } else {
         let ip: Ipv4Addr = std::env::var("MACDOWS_TEST_IP").unwrap().parse().unwrap();
         assert!(lan(ip));
