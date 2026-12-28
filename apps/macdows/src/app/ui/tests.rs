@@ -46,6 +46,41 @@ fn dashboard() -> App {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn disconnected_dashboard_sleeps_until_an_event_or_deadline() {
+    use eframe::App as _;
+
+    let ctx = egui::Context::default();
+    style(&ctx);
+    let mut app = dashboard();
+    app.status = None;
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut render = |app: &mut App| {
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(rect(0., 0., 736., 568.)),
+                ..Default::default()
+            },
+            |ctx| app.update(ctx, &mut frame),
+        );
+        output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+    };
+    // Allow font loading and layout to settle before checking for polling.
+    for _ in 0..4 {
+        render(&mut app);
+    }
+    assert_eq!(render(&mut app), Duration::MAX);
+    app.note("temporary notice");
+    assert!(render(&mut app) <= Duration::from_secs(8));
+    app.notice = Instant::now() - Duration::from_secs(9);
+    assert_eq!(render(&mut app), Duration::MAX);
+    assert!(app.msg.is_empty());
+    let (_tx, rx) = std::sync::mpsc::channel();
+    app.pending = Some(rx);
+    assert!(render(&mut app) <= Duration::from_millis(85));
+}
+
 #[test]
 fn translated_labels_fit_at_minimum_size() {
     let ctx = egui::Context::default();

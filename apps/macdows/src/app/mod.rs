@@ -1,6 +1,8 @@
 //! Startup, device discovery, pairing and the dashboard lifecycle.
 
 mod cli;
+#[cfg(all(windows, feature = "desktop-test"))]
+mod dashboard_probe;
 #[cfg(windows)]
 mod extension;
 mod language;
@@ -27,6 +29,10 @@ const PEER: &str = if MAC { "Windows" } else { "Mac" };
 
 pub fn run() -> std::process::ExitCode {
     if let Some(arg) = std::env::args_os().nth(1) {
+        #[cfg(all(windows, feature = "desktop-test"))]
+        if arg == "--dashboard-probe" {
+            return dashboard_probe::run();
+        }
         #[cfg(windows)]
         if arg == "--display-lease" {
             return extension::run();
@@ -54,7 +60,19 @@ pub fn run() -> std::process::ExitCode {
             return cli::run();
         }
     }
-    let opts = eframe::NativeOptions {
+    match launch() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+// Keep dashboard rendering independent from the D3D11 window streams.
+// The Windows swap chain presents an opaque frame after the entire UI pass.
+fn dashboard_options() -> eframe::NativeOptions {
+    let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([736., 568.])
             .with_min_inner_size([660., 568.])
@@ -63,18 +81,44 @@ pub fn run() -> std::process::ExitCode {
         centered: true,
         ..Default::default()
     };
-    if let Err(err) = eframe::run_native(
-        "Macdows",
-        opts,
-        Box::new(|cc| {
-            ui::style(&cc.egui_ctx);
-            Ok(Box::new(App::new()))
-        }),
-    ) {
-        eprintln!("{err}");
-        return std::process::ExitCode::FAILURE;
+    #[cfg(windows)]
+    {
+        let mut options = options;
+        options.renderer = eframe::Renderer::Wgpu;
+        if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup
+        {
+            setup.instance_descriptor.backends = wgpu::Backends::DX12;
+            setup.power_preference = wgpu::PowerPreference::LowPower;
+        }
+        options.wgpu_options.present_mode = wgpu::PresentMode::Fifo;
+        options.wgpu_options.desired_maximum_frame_latency = Some(2);
+        options
     }
-    std::process::ExitCode::SUCCESS
+    #[cfg(not(windows))]
+    options
+}
+
+fn launch() -> eframe::Result {
+    let open = |options| {
+        eframe::run_native(
+            "Macdows",
+            options,
+            Box::new(|cc| {
+                ui::style(&cc.egui_ctx);
+                Ok(Box::new(App::new(cc.egui_ctx.clone())))
+            }),
+        )
+    };
+    let result = open(dashboard_options());
+    // An older driver or a remote session may have no compatible DX12
+    // adapter. Keep the previous startup path available on those systems.
+    #[cfg(windows)]
+    if matches!(result, Err(eframe::Error::Wgpu(_))) {
+        let mut fallback = dashboard_options();
+        fallback.renderer = eframe::Renderer::Glow;
+        return open(fallback);
+    }
+    result
 }
 
 type Connecting = Receiver<Result<Link, String>>;
@@ -92,7 +136,7 @@ struct App {
     language: Language,
     #[cfg(windows)]
     missing: Option<Vec<recovery::Candidate>>,
-    discovery: Receiver<Ipv4Addr>,
+    discovery: Receiver<wire::NetworkChange>,
     found: Vec<Ipv4Addr>,
     addr: String,
     local: String,
@@ -112,7 +156,7 @@ struct App {
 }
 
 impl App {
-    fn new() -> Self {
+    fn new(ctx: egui::Context) -> Self {
         let mut msg = String::new();
         let incoming = if MAC {
             wire::listen()
@@ -127,10 +171,10 @@ impl App {
             page: Page::Home,
             language: Language::load(),
             share_clipboard: layout::clipboard(),
-            discovery: wire::discover(),
+            discovery: wire::discover(move || ctx.request_repaint()),
             found: vec![],
             addr: String::new(),
-            local: wire::local_ip(),
+            local: if MAC { wire::local_ip() } else { "…".into() },
             incoming,
             pending: None,
             link: None,
@@ -168,11 +212,14 @@ impl App {
         self.note(s);
     }
 
-    fn begin(&mut self) {
+    fn begin(&mut self, ctx: &egui::Context) {
         let Some(link) = self.link.take() else {
             return;
         };
-        let service = Service::start(link, self.layout, self.share_clipboard);
+        let wake = ctx.clone();
+        let service = Service::start(link, self.layout, self.share_clipboard, move || {
+            wake.request_repaint()
+        });
         self.status = service.snapshot();
         self.service = Some(service);
         self.msg.clear();
@@ -211,7 +258,7 @@ impl App {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        if self.checked.elapsed() > Duration::from_secs(2) {
+        if MAC && self.checked.elapsed() > Duration::from_secs(2) {
             self.checked = Instant::now();
             if !self.paired() {
                 self.local = wire::local_ip();
@@ -222,12 +269,15 @@ impl App {
         if self.notice.elapsed() > Duration::from_secs(8) {
             self.msg.clear();
         }
-        for addr in self.discovery.try_iter() {
-            if !self.found.contains(&addr) && self.found.len() < 16 {
-                if self.addr.is_empty() {
-                    self.addr = addr.to_string();
+        for change in self.discovery.try_iter() {
+            match change {
+                wire::NetworkChange::Local(ip) => self.local = ip,
+                wire::NetworkChange::Peer(addr) => {
+                    if self.addr.is_empty() {
+                        self.addr = addr.to_string();
+                    }
+                    self.found.push(addr);
                 }
-                self.found.push(addr);
             }
         }
         if let Some(result) = self
@@ -256,15 +306,12 @@ impl App {
                 Ok(Msg::Approve) => {
                     link.agreed = true;
                     if link.paired() {
-                        self.begin();
+                        self.begin(ctx);
                     }
                 }
                 Err(TryRecvError::Empty) => {}
                 _ => self.disconnect("配对已取消或超时。"),
             }
-        }
-        if let Some(note) = self.service.as_ref().and_then(Service::clipboard_notice) {
-            self.note(note);
         }
         if let Some(service) = &self.service {
             if let Some(s) = service.snapshot() {
@@ -288,6 +335,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        ui::BACKGROUND.to_normalized_gamma_f32()
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -295,15 +346,22 @@ impl eframe::App for App {
             self.command(Command::Local);
         }
         self.draw(ctx);
-        // Session input and capture have their own event loops. The
-        // dashboard only needs frequent refreshes while pairing.
-        let ms = if self.link.is_some() || self.pending.is_some() {
-            85
-        } else if self.paired() {
-            160
-        } else {
-            320
-        };
-        ctx.request_repaint_after(Duration::from_millis(ms));
+        // Windows discovery and the session worker wake the dashboard when
+        // their visible state changes. egui schedules its own caret and hover.
+        if self.link.is_some() || self.pending.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(85));
+        } else if MAC {
+            // The Mac listener accepts incoming pair requests. Permissions
+            // may also change while System Settings is in front.
+            ctx.request_repaint_after(Duration::from_millis(if self.paired() {
+                2000
+            } else {
+                320
+            }));
+        }
+        if !self.msg.is_empty() {
+            let remaining = Duration::from_secs(8).saturating_sub(self.notice.elapsed());
+            ctx.request_repaint_after(remaining.max(Duration::from_millis(32)));
+        }
     }
 }

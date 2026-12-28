@@ -40,8 +40,13 @@ pub(super) fn panel(ui: &Ui, area: Rect, radius: u8, fill: C) {
 }
 
 pub(super) fn action(ui: &mut Ui, r: Rect, id: impl std::hash::Hash) -> egui::Response {
-    ui.interact(r, ui.id().with(id), egui::Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+    let response = ui
+        .interact(r, ui.id().with(id), egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.clicked() {
+        ui.ctx().request_repaint();
+    }
+    response
 }
 
 pub(super) fn button(ui: &mut Ui, r: Rect, s: &str, color: C) -> bool {

@@ -21,6 +21,7 @@ pub struct WindowInfo {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
+    pub sharing: bool,
     pub activity: Activity,
     pub layout: Layout,
     pub ready: bool,
@@ -36,6 +37,7 @@ impl Status {
     pub(crate) fn new(layout: Layout) -> Self {
         Self {
             layout,
+            sharing: false,
             ready: false,
             display: None,
             preparing: false,
@@ -64,24 +66,59 @@ pub enum WindowAction {
     Return,
 }
 
+type SharedStatus = Arc<Mutex<Option<Status>>>;
+
+// A worker can exit while the dashboard is asleep. Publish disconnection
+// before waking the UI, even if the worker thread has not returned yet.
+struct Reporter<F: Fn()> {
+    status: SharedStatus,
+    wake: F,
+}
+
+impl<F: Fn()> Reporter<F> {
+    fn publish(&self, value: Option<Status>) {
+        let mut current = self.status.lock().unwrap();
+        if *current == value {
+            return;
+        }
+        *current = value;
+        drop(current);
+        (self.wake)();
+    }
+}
+
+impl<F: Fn()> Drop for Reporter<F> {
+    fn drop(&mut self) {
+        self.publish(None);
+    }
+}
+
 pub struct Service {
     clipboard: crate::wire::Clipboard,
-    notices: mpsc::Receiver<crate::clipboard::Notice>,
-    status: Arc<Mutex<Status>>,
+    status: SharedStatus,
     tx: mpsc::Sender<Command>,
     worker: Option<thread::JoinHandle<()>>,
 }
 
 impl Service {
-    pub fn start(link: Link, layout: Layout, share: bool) -> Self {
+    pub fn start(
+        link: Link,
+        layout: Layout,
+        share: bool,
+        wake: impl Fn() + Send + 'static,
+    ) -> Self {
         assert!(link.paired());
         let clipboard = link.clipboard();
         clipboard.enable(share);
         let notices = crate::clipboard::start(clipboard.clone());
-        let status = Arc::new(Mutex::new(Status::new(layout)));
+        let status = Arc::new(Mutex::new(Some(Status::new(layout))));
         let (tx, rx) = mpsc::channel();
         let state = status.clone();
         let worker = thread::spawn(move || {
+            let reporter = Reporter {
+                status: state,
+                wake,
+            };
             link.wake_worker();
             let mut session = Session::new(System::init(), link, layout, crate::MAC);
             let mut reported = Instant::now() - Duration::from_secs(1);
@@ -102,7 +139,13 @@ impl Service {
                     return;
                 }
                 if reported.elapsed() > Duration::from_millis(40) {
-                    *state.lock().unwrap() = session.status();
+                    if let Ok(note) = notices.try_recv() {
+                        session.report(match note {
+                            crate::clipboard::Notice::TooLarge => "剪贴板内容太大，未同步。",
+                            crate::clipboard::Notice::Unavailable => "剪贴板未能同步，请重新复制。",
+                        });
+                    }
+                    reporter.publish(Some(session.status()));
                     reported = Instant::now();
                 }
                 let period = if session.ready() {
@@ -127,7 +170,6 @@ impl Service {
         });
         Self {
             clipboard,
-            notices,
             status,
             tx,
             worker: Some(worker),
@@ -135,25 +177,11 @@ impl Service {
     }
 
     pub fn snapshot(&self) -> Option<Status> {
-        if self.worker.as_ref()?.is_finished() {
-            return None;
-        }
-        Some(self.status.lock().ok()?.clone())
+        self.status.lock().ok()?.clone()
     }
 
     pub fn share_clipboard(&self, on: bool) {
         self.clipboard.enable(on);
-    }
-
-    pub fn sharing(&self) -> bool {
-        self.clipboard.epoch().is_some()
-    }
-
-    pub fn clipboard_notice(&self) -> Option<&'static str> {
-        self.notices.try_recv().ok().map(|notice| match notice {
-            crate::clipboard::Notice::TooLarge => "剪贴板内容太大，未同步。",
-            crate::clipboard::Notice::Unavailable => "剪贴板未能同步，请重新复制。",
-        })
     }
 
     pub fn send(&self, cmd: Command) {
@@ -169,4 +197,37 @@ impl Drop for Service {
             let _ = worker.join();
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn only_changed_status_and_disconnect_wake_the_dashboard() {
+    use std::cell::Cell;
+    let mut value = Status::new(Layout {
+        mac: Edge::Left,
+        options: Default::default(),
+        revision: 0,
+    });
+    let count = Cell::new(0);
+    let shared = Arc::new(Mutex::new(Some(value.clone())));
+    let reporter = Reporter {
+        status: shared.clone(),
+        wake: || {
+            assert!(shared.try_lock().is_ok());
+            count.set(count.get() + 1);
+        },
+    };
+    for _ in 0..1000 {
+        reporter.publish(Some(value.clone()));
+    }
+    assert_eq!(count.get(), 0);
+    value.sharing = true;
+    reporter.publish(Some(value.clone()));
+    value.activity = Activity::Driving;
+    reporter.publish(Some(value.clone()));
+    reporter.publish(Some(value));
+    assert_eq!(count.get(), 2);
+    drop(reporter);
+    assert!(shared.lock().unwrap().is_none());
+    assert_eq!(count.get(), 3);
 }

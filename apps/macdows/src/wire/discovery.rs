@@ -44,8 +44,38 @@ pub fn lan(ip: Ipv4Addr) -> bool {
     ip.is_private() || ip.is_link_local()
 }
 
-pub fn discover() -> Receiver<Ipv4Addr> {
-    let (tx, rx) = mpsc::sync_channel(8);
+#[derive(Debug, PartialEq, Eq)]
+pub enum NetworkChange {
+    Local(String),
+    Peer(Ipv4Addr),
+}
+
+// One broadcast can receive the same answer on several adapters. Only a
+// change to what is visible in the dashboard should wake its renderer.
+#[derive(Default)]
+struct NetworkList {
+    local: Option<String>,
+    peers: Vec<Ipv4Addr>,
+}
+
+impl NetworkList {
+    fn changed(&mut self, event: &NetworkChange) -> bool {
+        match event {
+            NetworkChange::Local(ip) if self.local.as_ref() != Some(ip) => {
+                self.local = Some(ip.clone());
+                true
+            }
+            NetworkChange::Peer(ip) if self.peers.len() < 16 && !self.peers.contains(ip) => {
+                self.peers.push(*ip);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+pub fn discover(wake: impl Fn() + Send + 'static) -> Receiver<NetworkChange> {
+    let (tx, rx) = mpsc::sync_channel(20);
     thread::spawn(move || {
         if cfg!(target_os = "macos") {
             let Ok(s) = UdpSocket::bind(("0.0.0.0", PORT)) else {
@@ -58,14 +88,35 @@ pub fn discover() -> Receiver<Ipv4Addr> {
                 }
             }
         } else {
-            let Ok(s) = UdpSocket::bind("0.0.0.0:0") else {
-                return;
+            let mut list = NetworkList::default();
+            let mut publish = |event: NetworkChange| {
+                if list.changed(&event) {
+                    if tx.send(event).is_err() {
+                        return false;
+                    }
+                    wake();
+                }
+                true
             };
-            let _ = s.set_broadcast(true);
-            let _ = s.set_read_timeout(Some(Duration::from_millis(1200)));
+            let s = UdpSocket::bind("0.0.0.0:0").ok();
+            if let Some(s) = &s {
+                let _ = s.set_broadcast(true);
+                let _ = s.set_read_timeout(Some(Duration::from_millis(1200)));
+            }
             let mut buf = [0; 64];
             loop {
-                for dest in networks().iter().filter_map(|n| n.broadcast) {
+                let adapters = networks();
+                let local = adapters
+                    .first()
+                    .map(|n| n.ip.to_string())
+                    .unwrap_or_else(|| "未接入局域网".to_owned());
+                if !publish(NetworkChange::Local(local)) {
+                    return;
+                }
+                let Some(s) = &s else {
+                    return;
+                };
+                for dest in adapters.iter().filter_map(|n| n.broadcast) {
                     let _ = s.send_to(PROBE, (dest, PORT));
                 }
                 let start = Instant::now();
@@ -73,8 +124,12 @@ pub fn discover() -> Receiver<Ipv4Addr> {
                     let Ok((n, SocketAddr::V4(addr))) = s.recv_from(&mut buf) else {
                         break;
                     };
-                    if lan(*addr.ip()) && addr.port() == PORT && &buf[..n] == ANSWER {
-                        let _ = tx.try_send(*addr.ip());
+                    if lan(*addr.ip())
+                        && addr.port() == PORT
+                        && &buf[..n] == ANSWER
+                        && !publish(NetworkChange::Peer(*addr.ip()))
+                    {
+                        return;
                     }
                 }
                 thread::sleep(Duration::from_secs(2));
@@ -82,6 +137,19 @@ pub fn discover() -> Receiver<Ipv4Addr> {
         }
     });
     rx
+}
+
+#[cfg(test)]
+#[test]
+fn repeated_announcements_do_not_wake_a_static_dashboard() {
+    let mut list = NetworkList::default();
+    let here = NetworkChange::Local("192.0.2.1".into());
+    let peer = NetworkChange::Peer(Ipv4Addr::new(192, 0, 2, 2));
+    assert!(list.changed(&here) && list.changed(&peer));
+    for _ in 0..1000 {
+        assert!(!list.changed(&here) && !list.changed(&peer));
+    }
+    assert!(list.changed(&NetworkChange::Local("192.0.2.3".into())));
 }
 
 pub fn listen() -> io::Result<Receiver<std::result::Result<Link, String>>> {

@@ -12,6 +12,7 @@ use egui::{Align2, Color32 as C, FontId as Font, Pos2, Rect, Stroke, Ui, pos2, v
 use language::{english, tr};
 use widgets::*;
 
+pub(super) const BACKGROUND: C = C::from_rgb(247, 248, 252);
 const INK: C = C::from_rgb(28, 34, 59);
 const GRAY: C = C::from_rgb(91, 101, 127);
 const BORDER: C = C::from_rgb(222, 226, 239);
@@ -107,7 +108,7 @@ impl App {
             .as_ref()
             .is_some_and(|s| s.activity == Activity::Driving);
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(C::from_rgb(247, 248, 252)))
+            .frame(egui::Frame::NONE.fill(BACKGROUND))
             .show(ctx, |ui| {
                 let size = ui.max_rect().size();
                 let w = size.x;
@@ -217,7 +218,7 @@ impl App {
                     );
                 }
                 if self.msg.is_empty() && self.paired() {
-                    let sharing = self.service.as_ref().is_some_and(Service::sharing);
+                    let sharing = self.status.as_ref().is_some_and(|s| s.sharing);
                     let color = if sharing { GREEN } else { GRAY };
                     let entry = rect(x - 71., bottom - 12., 142., 32.);
                     let resp = action(ui, entry, "open-clipboard-settings");
@@ -309,6 +310,9 @@ impl App {
                     }
                 });
             });
+            if refresh || close || result.is_some() {
+                ctx.request_repaint();
+            }
             if refresh {
                 self.missing = Some(recovery::scan());
             }
@@ -421,6 +425,7 @@ impl App {
                             for ip in self.found.iter().take(4) {
                                 if ui.button(ip.to_string()).clicked() {
                                     self.addr = ip.to_string();
+                                    ui.ctx().request_repaint();
                                 }
                             }
                         });
@@ -502,7 +507,7 @@ impl App {
             let l = self.link.as_mut().unwrap();
             l.approve();
             if l.paired() {
-                self.begin();
+                self.begin(ui.ctx());
             }
         }
         if button(ui, rect(x - 55., 458., 110., 32.), "取消", INK) {

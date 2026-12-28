@@ -156,7 +156,7 @@ fn interleaves_small_commands_and_full_images() {
 #[test]
 #[ignore = "opt-in two-machine synthetic test; no user input or real windows"]
 fn lan_roundtrip() {
-    let discovery = discover();
+    let discovery = discover(|| {});
     eprintln!("local {}", local_ip());
     let timeout = Duration::from_secs(22);
     let mut link = if cfg!(target_os = "macos") {
@@ -164,7 +164,15 @@ fn lan_roundtrip() {
     } else {
         let ip: Ipv4Addr = std::env::var("MACDOWS_TEST_IP").unwrap().parse().unwrap();
         assert!(lan(ip));
-        eprintln!("discovery {:?}", discovery.recv_timeout(WAIT));
+        let until = Instant::now() + WAIT;
+        while let Ok(change) =
+            discovery.recv_timeout(until.saturating_duration_since(Instant::now()))
+        {
+            if let NetworkChange::Peer(addr) = change {
+                eprintln!("discovery {addr}");
+                break;
+            }
+        }
         dial(ip).recv_timeout(timeout).unwrap().unwrap()
     };
     link.approve();

@@ -249,6 +249,7 @@ impl<D: Desktop> Session<D> {
 
     pub(crate) fn status(&self) -> Status {
         Status {
+            sharing: self.link.clipboard().epoch().is_some(),
             activity: match self.role {
                 Role::Local => Activity::Local,
                 Role::Drive(_) => Activity::Driving,

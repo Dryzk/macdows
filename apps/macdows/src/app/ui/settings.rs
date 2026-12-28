@@ -142,7 +142,7 @@ impl App {
         toggle(ui, w, 187., "剪贴板共享", &mut share);
         let hint = if !share {
             "此设备不会发送或接收剪贴板内容。"
-        } else if self.service.as_ref().is_some_and(|s| !s.sharing()) {
+        } else if self.status.as_ref().is_some_and(|s| !s.sharing) {
             "已在本机开启，等待另一台电脑开启。"
         } else {
             "双向共享新复制的文字和图片。复制敏感信息前请关闭。"

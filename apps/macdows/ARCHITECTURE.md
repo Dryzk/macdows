@@ -16,6 +16,14 @@ Start at [main.rs](src/main.rs). The dashboard and the desktop session run indep
 | Native interface | [native](src/native/mod.rs) | Rust bindings and the [shared C header](src/native/native.h) |
 | Operating systems | [Windows](src/native/windows) and [macOS](src/native/macos) | Window placement, display leases, capture, rendering and input |
 
+## Dashboard rendering
+
+The Windows dashboard presents opaque frames through a synchronized DirectX 12 swap chain. It retries startup with OpenGL if wgpu initialization fails. This choice does not change the D3D11 capture and viewer paths or the Mac renderer.
+
+Discovery and session workers publish changed state before requesting a repaint. The dashboard also wakes for pairing, temporary notice expiry and egui interaction. The Mac listener still polls for incoming requests and permission changes.
+
+On Windows, run `cargo run --release -p macdows --features desktop-test --bin macdows -- --dashboard-probe` to check an isolated dashboard. The probe samples only its own window during idle and forced redraws, reports counts, then exits. Set `MACDOWS_TEST_GLOW=1` for the OpenGL comparison.
+
 ## Window identity and preferences
 
 [windows.rs](src/session/windows.rs) routes each native event, dashboard action and transfer message by ID. A single gesture owns the pointer. Background updates temporarily select a sibling and then restore the original selection. Each endpoint keeps a separate pool of incoming and outgoing windows. A change in the transfer limit affects admission only. Shutdown drains both pools before releasing the display.
